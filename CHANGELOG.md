@@ -2,6 +2,40 @@
 
 ## v1.6.0 (计划中，2026-09-18 起在本分支累积)
 
+### 重构（PR-2.2：导出入口收敛）
+
+**计划前提已失效，按实际情况收敛（未新建层）。**
+
+计划原文是「把 `ClipExporter` 降为 `ExportService` 的内部实现，只保留一个对外
+导出入口」。但 `ExportService` 在阶段 1 的死代码清理中**已被删除**
+（`CLAUDE.md §11.5`：449 行，真实导出已统一走 `export_handlers` 的 asyncio 队列）。
+实际拓扑是**单链**，并不存在计划所说的"两条并存路径"：
+
+```
+queue_export (export_handlers)
+  → Orchestrator.start_export
+    → HeadlessRecordingController.start_export
+      → ClipExporter.export_clip      ← 唯一生产调用点
+```
+
+因此没有为对齐计划去新建 `ExportService`（那是**新增**一层，与"精简重复实现"的
+初衷相反）。实际收敛的是残留的封装泄漏：
+
+- **`ClipExporter.export_clip` 现在有明确的入口契约**：无论成功、业务失败还是
+  抛异常，永远返回 `ExportResult`，**绝不向调用方抛**。此前没有这条契约，
+  `HeadlessRecordingController.start_export` 必须在自己的工作线程里
+  `import ExportResult` 并手工拼一个失败结果 —— 每个调用方都要重复
+  "兜住异常 + 构造结果"这套逻辑。
+- **controller 不再重复拼装**：删掉那段手工构造（顺带消除一个曾经踩过的坑——
+  按 4 个位置参数构造会把 `""` 塞进 `int` 字段 `clip_index` 并丢掉 `title`）。
+- **`export_all` 明确为门面**：它逐条调用 `export_clip`，自动继承同一契约，
+  不是绕开前一层解析的第二条路径；补了层级说明。
+
+**守卫**：`tests/test_export_entry_convergence.py`（9 条）——覆盖"永不抛"、
+controller 不得构造 `ExportResult`、`export_all` 必须委托、`ClipExporter`
+只允许在 controller 实例化、以及不得重建 `ExportService`。
+有效性已验证：把 controller 的旧拼装逻辑放回去，其中 2 条立即失败。
+
 ### 修复（P0/P1 · 阶段 2：统一编码器探测与导出参数）
 
 计划 PR-2.1 / PR-2.2 / PR-2.3 / PR-2.4 · BUG-04 / BUG-05 / BUG-06 / EXP-01 / S-06 / S-07 / UI-05。

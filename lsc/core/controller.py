@@ -251,8 +251,6 @@ class HeadlessRecordingController:
         def _worker_run() -> None:
             import dataclasses
 
-            from lsc.exporter.clip import ExportResult
-
             def _on_process(p: Any) -> None:
                 with self._export_lock:
                     self._export_processes[export_id] = p
@@ -265,26 +263,12 @@ class HeadlessRecordingController:
             if profile is not None:
                 kwargs["profile"] = profile
 
-            try:
-                result = self._exporter.export_clip(
-                    export_input, start_sec, end_sec, output_dir, **kwargs
-                )
-            except Exception as exc:
-                _log.exception("Headless export_clip raised: %s", exc)
-                # 必须用关键字：位置参数顺序是
-                # (success, output_path, clip_index, title)，此前按 4 个位置传
-                # 把 "" 塞进了 int 字段 clip_index（mypy arg-type 抓到），
-                # 而 title 也丢了。本路径的回调暂时不读这两个字段，所以
-                # 故障没暴露 —— 但类型契约已经破了。
-                result = ExportResult(
-                    success=False,
-                    output_path="",
-                    clip_index=0,
-                    title=name or "clip_0",
-                    error=f"导出异常：{exc}",
-                    file_size_mb=0.0,
-                    thumbnail_path="",
-                )
+            # ClipExporter.export_clip 的契约是「永不抛、永远返回 ExportResult」，
+            # 异常兜底已收进导出器（阶段 2 · PR-2.2 收敛）。这里不再重复拼装
+            # 失败结果 —— 那会让每个调用方都得自己实现一遍同样的兜底。
+            result = self._exporter.export_clip(
+                export_input, start_sec, end_sec, output_dir, **kwargs
+            )
 
             with self._export_lock:
                 was_cancelled = self._cancelled_exports.pop(export_id, False)

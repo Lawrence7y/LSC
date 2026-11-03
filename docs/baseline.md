@@ -24,7 +24,7 @@
 
 | 项 | 基线（本次实测） | 说明 |
 |---|---|---|
-| `pytest` | **2348 passed / 0 failed / 1 skipped**（102s） | 阶段 0 基线 2272 → BUG-02 +9 → BUG-03 +8 → BUG-01 +19 → 阶段 2 +41，1 条修正 |
+| `pytest` | **2357 passed / 0 failed / 1 skipped**（108s） | 阶段 0 基线 2272 → BUG-02 +9 → BUG-03 +8 → BUG-01 +19 → 阶段 2 +41，1 条修正 |
 | Python 覆盖率 | **64.90%**（29700 语句 / 10425 未覆盖） | 合并 `--cov=lsc --cov=python-backend`；`room_handler.py` 40%、`room_utils.py` 18%、`main.py` 34% |
 | `vitest run` | **47 文件 / 566 用例全过**（25s） | 阶段 0 时 44/557；BUG-03 +3、BUG-01 +3、阶段 2 +3 |
 | `tsc --noEmit`（renderer） | **0 错误** | |
@@ -273,3 +273,24 @@ ffmpeg 8.1.1（ffmpeg -encoders + 真实试编码）：
 1. **无 N 卡机器**（BUG-06 的核心场景）—— 本机有 RTX 3060，只能验证探测层逻辑。
 2. 真机导出耗时 / CPU 占用的前后对比（计划要求用 `sample_cpu.py` 附数据）。
 3. 安装包体积变化。
+
+## 11. 阶段 2 · PR-2.2 导出入口收敛（2026-11-03）
+
+**计划前提已失效**：`ExportService` 在阶段 1 死代码清理中已删除，
+`ClipExporter` 在生产代码中**只有一个调用点**（`controller.py`）。
+计划所说的"两条导出路径并存"在当前代码上不成立。
+
+实际拓扑（单链）：
+
+```
+queue_export (export_handlers) → orchestrator.start_export
+  → HeadlessRecordingController.start_export → ClipExporter.export_clip
+```
+
+| 项 | 结果 |
+|---|---|
+| 收敛内容 | `export_clip` 明确「永不抛、永远返回 ExportResult」；controller 删掉重复的失败结果拼装；`export_all` 明确为门面 |
+| 新增守卫 | `tests/test_export_entry_convergence.py`（9 条） |
+| 有效性验证 | 把 controller 旧拼装逻辑放回去 → 2 条立即失败 |
+| 全量 | pytest **2357 passed**；ruff 通过 |
+| **未新建** | `ExportService` —— 重建它与「精简重复实现」的初衷相反 |

@@ -359,6 +359,38 @@ class ClipExporter:
                     profile: ExportProfile | None = None,
                     progress_callback: Callable[..., Any] | None = None,
                     on_process: Callable[[subprocess.Popen], None] | None = None) -> ExportResult:
+        """导出单个片段 —— **本模块唯一的公共导出入口**。
+
+        契约（阶段 2 · PR-2.2 收敛）：无论成功、业务失败还是抛异常，
+        **永远返回 ExportResult，绝不向调用方抛**。
+
+        这条契约此前不存在：`HeadlessRecordingController.start_export` 必须在
+        自己的线程里 `import ExportResult` 并手工拼一个失败结果，等于每个调用方
+        都要重复"兜住异常 + 构造结果"这套逻辑。现在收在这里。
+        """
+        try:
+            return self._export_clip_impl(
+                video_path, start_sec, end_sec, output_dir,
+                title=title, clip_index=clip_index, vertical_crop=vertical_crop,
+                codec=codec, profile=profile,
+                progress_callback=progress_callback, on_process=on_process,
+            )
+        except Exception as exc:  # noqa: BLE001 - 契约要求不向调用方抛
+            _log.exception("export_clip 未捕获异常: %s", exc)
+            return ExportResult(
+                False, "", clip_index, title or f"clip_{clip_index}",
+                error=f"导出异常：{exc}",
+            )
+
+    def _export_clip_impl(self, video_path: str, start_sec: float, end_sec: float,
+                          output_dir: str, *,
+                          title: str = "",
+                          clip_index: int = 0,
+                          vertical_crop: bool = False,
+                          codec: str = "",
+                          profile: ExportProfile | None = None,
+                          progress_callback: Callable[..., Any] | None = None,
+                          on_process: Callable[[subprocess.Popen], None] | None = None) -> ExportResult:
         """从视频中导出单个片段。
 
         FFmpeg 切片命令结构
@@ -839,12 +871,18 @@ class ClipExporter:
 
     def export_all(self, video_path: str, highlights: list, output_dir: str, *,
                    vertical_crop: bool = False) -> Generator[ExportResult, None, None]:
-        """批量导出所有高光片段。
+        """批量导出所有高光片段（`export_clip` 之上的批量门面）。
 
         以生成器逐个产出 :class:`ExportResult`，便于上游流式处理
         （如实时更新 UI 或逐条写入数据库），无需缓存全量结果。
 
         每个片段的标题由轮次（round_number）、得分（score）与描述拼接而成。
+
+        **层级定位（阶段 2 · PR-2.2）**：它逐条调用 :meth:`export_clip`，
+        因此自动继承「永不抛、编码器统一解析、异常兜底」那套契约，不是绕开
+        前一层解析的第二条路径。生产代码目前只走
+        `queue_export → controller.start_export → export_clip`；本方法是
+        离线/批量场景的受支持入口，由 :meth:`export_clip` 的契约保证一致。
         """
         os.makedirs(output_dir, exist_ok=True)
 
