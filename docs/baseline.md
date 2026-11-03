@@ -888,10 +888,16 @@ LEGACY 模式（`shared_ingest_enabled=false`，我当时的测试设置）下�
 独立 FFmpeg 转码 + 两路录制，在这台机器上打到 80% CPU 后预览追不上。
 
 **这不是生产默认形态**：生产 `shared_ingest_enabled=true`（CLAUDE.md §3.2），
-预览与录制共用上游、少一半连接。我随后切到共享进样重试，但
-`shared_ingests` 计数仍为 0 —— 说明当前两路直链没走到共享路径
-（`_shared_ingest_v2_enabled` 里有平台硬拦分支，直链平台的具体行为
-我没查清），**共享进样模式下的 BUG-07/08 验收仍未做**。
+预览与录制共用上游、少一半连接。
+
+我随后切到共享进样重试，`shared_ingests` 仍为 0。查清了原因，**不是缺陷**：
+`room_handler.py:5896` 的共享预览分支要求
+`shared_ingest.recording_active` 为真 —— 即**必须先开始录制，再开预览**
+才会复用上游。我的测试顺序是「先开预览、后录制」，所以走的是独立路径。
+
+⇒ **共享进样模式下的 BUG-07/08 验收仍未做**。下次应按
+「先 `start_recording` → 再 `enable_preview`」的顺序，并确认
+`shared_ingests > 0` 后再开始测量。
 
 #### 卡点 2：BUG-08 需要"同组切片残余 ≤100ms"的稳定闭环
 
