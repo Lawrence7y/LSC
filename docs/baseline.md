@@ -24,7 +24,7 @@
 
 | 项 | 基线（本次实测） | 说明 |
 |---|---|---|
-| `pytest` | **2394 passed / 0 failed / 1 skipped**（180s） | 阶段 0 基线 2272 → BUG-02 +9 → BUG-03 +8 → BUG-01 +19 → 阶段 2 +41，1 条修正 |
+| `pytest` | **2415 passed / 0 failed / 1 skipped**（141s） | 阶段 0 基线 2272 → BUG-02 +9 → BUG-03 +8 → BUG-01 +19 → 阶段 2 +41，1 条修正 |
 | Python 覆盖率 | **64.90%**（29700 语句 / 10425 未覆盖） | 合并 `--cov=lsc --cov=python-backend`；`room_handler.py` 40%、`room_utils.py` 18%、`main.py` 34% |
 | `vitest run` | **50 文件 / 607 用例全过**（26s） | 阶段 0 时 44/557；BUG-03 +3、BUG-01 +3、阶段 2 +3 |
 | `tsc --noEmit`（renderer） | **0 错误** | |
@@ -481,3 +481,27 @@ queue_export (export_handlers) → orchestrator.start_export
 两层刚好到仓库根；移到 `tools/dev/` 后两层只到 `tools/`，`sys.path.insert`
 插错目录 → 后续 import 全部静默失败。已改三层，并加守卫
 （`test_moved_scripts_resolve_repo_root_correctly`）。
+
+## 19. 阶段 5 第三批（2026-11-04）
+
+| 条目 | 结果 |
+|---|---|
+| S-13 平台分级 | 5 个 STABLE（抖音/B站/虎牙/斗鱼/直链）+ 4 个 EXPERIMENTAL（快手/小红书/微博/通用）；不删适配器 |
+| S-16 设置项 | `ocr_accel` 默认 `dml` → `auto`；非 Windows 隐藏 DirectML；`shared_ingest_enabled` 留给 S-08 |
+| S-20 CLAUDE.md | 两块历史复盘（25 KB）迁到 `docs/incidents/`，原位留摘要 + 索引；129.8 KB → 110 KB |
+| 新增守卫 | `test_phase5_platform_and_settings.py`（11）+ `test_phase5_docs.py`（7） |
+| 全量 | pytest **2415 passed**；vitest **50/607**；两个 tsc 0 错误；ruff 通过 |
+
+### 19.1 S-20 未达标的说明
+
+计划要求 CLAUDE.md 精简到 < 30 KB，实际 110 KB。剩余内容**不是历史事故**：
+§8.8 回看方案 A（6.3 KB）、§8.9 回放窗口口径（4.6 KB）、§8.0 三流汇合（4.4 KB）、
+§7.4 资源预算（4.5 KB）—— 都是当前有效契约。删到 30 KB 意味着丢掉它们。
+本轮选择保留内容，并在 CLAUDE.md 头部写明新的文档分工。
+
+### 19.2 顺带修掉一条不稳定用例
+
+`test_clip_exporter_resolves_auto_codec` 全量并发时随机失败：它把 auto 交给
+本机解析，本机解析到 h264_nvenc，而其他用例同时占 GPU 时 NVENC 初始化会失败。
+用例本意是验「auto 被解析」而非「硬件编码器能跑」，已钉到 libx264。
+全量耗时从 516s 回到 141s。

@@ -56,6 +56,8 @@ export const enPartSettings: Record<string, string> = {
   '已从浏览器导入 {count} 条 Cookie': 'Imported {count} cookies from the browser',
   '未能从浏览器读取到 Cookie': 'Could not read cookies from the browser',
   '自动（按本机能力选择）': 'Auto (detect on this machine)',
+  '自动（探测最快可用）': 'Auto (pick the fastest available)',
+  'DirectML（Windows GPU）': 'DirectML (Windows GPU)',
   '首选与实际情况：{actual}': 'Preference and reality: {actual}',
   '自动选择 {codec}': 'Auto-selected {codec}',
   '实际将使用 {codec}': 'Will actually use {codec}',

@@ -162,8 +162,14 @@ export function useAddRoom(opts: {
       }
     }))
 
-    unsubs.push(on('add_room_response', (data: { success?: boolean; error?: string; room_id?: string }) => {
+    unsubs.push(on('add_room_response', (data: {
+      success?: boolean; error?: string; room_id?: string; support_level?: string
+    }) => {
       const failed = data?.success === false || !!data?.error
+      // S-13：实验性平台只提示一次，不阻止添加、不删适配器。
+      if (!failed && data?.support_level === 'EXPERIMENTAL') {
+        message.warning(t('该平台为实验性支持，可能随时失效'), 5)
+      }
       if (failed) {
         pendingAddHadErrorRef.current = true
         if (pendingRoomSavesRef.current > 0) {

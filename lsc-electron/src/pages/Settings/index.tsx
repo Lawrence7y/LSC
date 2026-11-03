@@ -241,6 +241,9 @@ export default function Settings() {
   // ── 编码器能力（阶段 2 / UI-05）────────────────────────────────────
   // 旧后端不返回 encoder_caps 时退化为「全部可选、不显示实际值」，
   // 不能因为字段缺失就把所有硬件选项置灰。
+  // S-16：DirectML 仅 Windows 可用。
+  const isWindows = (window.electronAPI?.getPlatform?.() ?? '') === 'win32'
+
   const encoderCaps = dependencyStatus?.encoder_caps
   const encoderUnavailable = useCallback(
     (name: string): boolean => {
@@ -851,14 +854,16 @@ export default function Settings() {
               <Select
                 size="small"
                 style={SELECT_W}
-                value={settings.ocr_accel || 'dml'}
+                value={settings.ocr_accel || 'auto'}
                 onChange={(v) => {
                   handleRecordChange('ocr_accel', v as RecordSettings['ocr_accel'])
                   message.success(t('OCR 加速已保存（下次识别生效）'), 2)
                 }}
                 options={[
-                  { value: 'dml', label: t('DirectML（Windows GPU，推荐）') },
-                  { value: 'auto', label: t('自动') },
+                  { value: 'auto', label: t('自动（探测最快可用）') },
+                  // S-16：DirectML 是 Windows 专有后端，非 Windows 上隐藏而不是
+                  // 列出来再失败。macOS / Linux 只剩 auto / CPU（CUDA 视驱动可选）。
+                  ...(isWindows ? [{ value: 'dml', label: t('DirectML（Windows GPU）') }] : []),
                   { value: 'cuda', label: t('CUDA（NVIDIA）') },
                   { value: 'cpu', label: t('仅 CPU') },
                 ]}

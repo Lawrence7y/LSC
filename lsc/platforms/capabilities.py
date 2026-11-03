@@ -13,7 +13,8 @@ _QUALITY_MAPPING = {"原画": "origin", "高清": "hd", "标清": "sd", "流畅"
 _CAPABILITIES: dict[str, PlatformCapabilities] = {
     "bilibili": PlatformCapabilities(
         platform="bilibili",
-        support_level="PREVIEW",
+        # 正式支持（S-13 / D-02）：抖音、B站、虎牙、斗鱼、直链为稳定档。
+        support_level="STABLE",
         auth_mode="cookie",
         credential_kinds=("cookie",),
         preferred_protocols=("flv", "hls"),
@@ -29,7 +30,7 @@ _CAPABILITIES: dict[str, PlatformCapabilities] = {
     ),
     "huya": PlatformCapabilities(
         platform="huya",
-        support_level="PREVIEW",
+        support_level="STABLE",
         auth_mode="signed",
         # Public rooms resolve without login. Optional Cookie is used on the
         # room page fetch and does not change anonymous availability.
@@ -61,6 +62,8 @@ _CAPABILITIES: dict[str, PlatformCapabilities] = {
     ),
     "douyu": PlatformCapabilities(
         platform="douyu",
+        # S-13 / D-02：stable 档。
+        support_level="STABLE",
         auth_mode="signed",
         credential_kinds=(),
         preferred_protocols=("flv", "hls"),
@@ -91,6 +94,8 @@ _CAPABILITIES: dict[str, PlatformCapabilities] = {
     ),
     "douyin": PlatformCapabilities(
         platform="douyin",
+        # S-13 / D-02：stable 档。
+        support_level="STABLE",
         auth_mode="cookie",
         supports_anonymous=False,
         credential_kinds=("cookie",),
@@ -103,7 +108,7 @@ _CAPABILITIES: dict[str, PlatformCapabilities] = {
     ),
     "direct": PlatformCapabilities(
         platform="direct",
-        support_level="PREVIEW",
+        support_level="STABLE",
         auth_mode="anonymous",
         credential_kinds=(),
         preferred_protocols=("flv", "hls", "ts"),
@@ -113,6 +118,8 @@ _CAPABILITIES: dict[str, PlatformCapabilities] = {
     ),
     "generic": PlatformCapabilities(
         platform="generic",
+        # S-13 / D-02：通用页面兜底为实验性档。
+        support_level="EXPERIMENTAL",
         auth_mode="anonymous",
         credential_kinds=(),
         preferred_protocols=("hls", "flv", "ts"),
@@ -153,8 +160,33 @@ def all_platform_capabilities() -> dict[str, PlatformCapabilities]:
     return dict(_CAPABILITIES)
 
 
+#: 正式支持档（S-13 / D-02）。其余（快手/小红书/微博/通用页面）为实验性：
+#: 不删代码、不删适配器，只是添加房间时提示「可能随时失效」，且不出现在宣传里。
+STABLE_SUPPORT_LEVELS = frozenset({"STABLE"})
+
+
+def support_level_for(platform: str) -> str:
+    """返回平台的支撑档：``STABLE`` 或 ``EXPERIMENTAL``。
+
+    未知平台（没有声明 capabilities 的）按 EXPERIMENTAL 处理 —— 宁可多提示，
+    也不要让用户误以为一个没维护的适配器是稳定的。
+    """
+    caps = _CAPABILITIES.get(str(platform or "").strip().lower())
+    if caps is None:
+        return "EXPERIMENTAL"
+    level = str(caps.support_level or "").strip().upper()
+    return "STABLE" if level in STABLE_SUPPORT_LEVELS else "EXPERIMENTAL"
+
+
+def is_experimental_platform(platform: str) -> bool:
+    return support_level_for(platform) == "EXPERIMENTAL"
+
+
 __all__ = [
+    "STABLE_SUPPORT_LEVELS",
     "all_platform_capabilities",
+    "is_experimental_platform",
     "get_platform_capabilities",
+    "support_level_for",
     "uses_ingest_probe",
 ]

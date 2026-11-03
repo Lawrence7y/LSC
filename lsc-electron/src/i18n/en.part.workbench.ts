@@ -125,6 +125,7 @@ export const enPartWorkbench: Record<string, string> = {
   '已对齐 {aligned} 个直播间（置信度 {pct}%）': 'Aligned {aligned} live rooms (confidence {pct}%)',
   '详情': 'Details',
   '已录': 'Recorded',
+  '该平台为实验性支持，可能随时失效': 'This platform has experimental support and may stop working at any time',
   '公共轴 · 已漂移': 'Common axis · Drifted',
   '适配回放窗口': 'Fit replay window',
   '当前没有可回放窗口': 'No replay window right now',

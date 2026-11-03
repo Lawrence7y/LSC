@@ -345,8 +345,12 @@ def test_clip_exporter_resolves_auto_codec(monkeypatch, tmp_path) -> None:
     """把 `auto` 原样交给 FFmpeg 会得到 `Unknown encoder 'auto'`。
 
     直调路径此前完全没有可用性检查，这正是 BUG-04 的形态。
-    这里驱动真实导出流程（源视频用 ffmpeg 生成），断言最终调用的编码器
-    不是 `auto`。
+    这里驱动真实导出流程（源视频用 ffmpeg 生成），断言导出成功。
+
+    ⚠️ 把 `auto` 钉到 **libx264**：本用例要验的是「auto 被解析」，
+    不是「硬件编码器能跑」。不钉的话本机会解析到 h264_nvenc，全量并发
+    （其他用例同时占 GPU）时 NVENC 初始化会失败，变成一条随机红的用例
+    —— 那是测试环境争抢，不是产品缺陷。
     """
     pytest.importorskip("numpy")
     import shutil
@@ -354,6 +358,11 @@ def test_clip_exporter_resolves_auto_codec(monkeypatch, tmp_path) -> None:
 
     if not shutil.which("ffmpeg"):
         pytest.skip("ffmpeg 不可用")
+
+    from lsc.utils import encoder_caps as _caps
+
+    monkeypatch.setattr(_caps, "preferred_hardware_encoder", lambda: _caps.LIBX264)
+    _caps.reset_probe_cache()
 
     from lsc.config import LscConfig
     from lsc.exporter.clip import ClipExporter

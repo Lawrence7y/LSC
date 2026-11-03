@@ -2,6 +2,38 @@
 
 ## v1.6.0 (计划中，2026-09-18 起在本分支累积)
 
+### 精简（P2 · 阶段 5 第三批：S-13 平台分级 / S-16 设置项 / S-20 文档）
+
+**S-13 平台分级（完成，按 D-02 推荐）**
+
+`support_level` 此前只有 `PREVIEW` 一档。现在按 D-02 明确：
+- STABLE（正式）：抖音、B站、虎牙、斗鱼、直链
+- EXPERIMENTAL（实验性）：快手、小红书、微博、通用页面
+
+新增 support_level_for() / is_experimental_platform()；add_room 响应带
+support_level，前端对实验性平台提示一次「可能随时失效」。
+不删任何适配器代码（D-02 明确本轮只分级）。
+
+**S-16 设置项精简（完成）**
+
+ocr_accel 默认从 dml 改为 auto —— dml 是 DirectML，在非 Windows / 无 GPU
+机器上是无效默认值，而设置页当时还标着「推荐」。设置页在非 Windows 上隐藏
+DirectML 选项。shared_ingest_enabled 开关未动（属 S-08，依赖 D-04 且是阶段 6）。
+
+**S-20 CLAUDE.md 精简（部分完成）**
+
+两块历史复盘迁到 docs/incidents/，原位只留「当前不变量 + 索引链接」：
+- §8.6.1 Valorant 分层检测（19.5 KB）
+- §7.2.2 预览 backpressure 事故（5.5 KB）
+
+CLAUDE.md 129.8 KB → 110 KB，文档头部写明「这里放当前规则，历史去 docs/incidents/」。
+
+未达成计划目标（< 30 KB），且不打算达成：剩余 110 KB 里最大的是 §8.8 回看方案 A、
+§8.9 回放窗口口径、§7.4 资源预算 —— 这些都是**当前有效的契约，不是历史事故**。
+删掉能把数字做到 30 KB，但那是拿知识换指标。
+
+守卫：test_phase5_platform_and_settings.py（11）+ test_phase5_docs.py（7）。
+
 ### 精简（P2 · 阶段 5 第二批：S-19 设计产物 / S-21 脚本整理）
 
 **S-19 设计产物迁出（✅ 完成）**

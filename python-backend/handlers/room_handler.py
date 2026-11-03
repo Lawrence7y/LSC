@@ -4264,7 +4264,9 @@ def load_settings():
         'dvr_mirror_enabled': True,
         'default_export_preset': 'douyin_vertical',
         'export_max_concurrent': 2,
-        'ocr_accel': 'dml',
+        # S-16：默认 auto（探测最快可用），不再默认 DirectML ——
+        # 那在非 Windows / 无 GPU 机器上是无效默认值。
+        'ocr_accel': 'auto',
         # Jev 高光判决（可选）。默认 off = 不 import 判决模块、零行为变化；
         # 'shadow' 只记录对照，'live' 用判决门控自动导出资格。
         'highlight_judge_mode': 'off',
@@ -4318,7 +4320,7 @@ def _apply_dvr_mirror_from_settings(settings: dict) -> None:
 def _normalize_settings_ocr_accel(settings: dict) -> dict:
     from lsc.analyzer.ocr_accel import normalize_ocr_accel
     out = dict(settings)
-    out['ocr_accel'] = normalize_ocr_accel(out.get('ocr_accel', 'dml'))
+    out['ocr_accel'] = normalize_ocr_accel(out.get('ocr_accel', 'auto'))
     return out
 def _normalize_jianying_draft_dir(settings: dict) -> dict:
     from lsc.exporter.jianying_draft import validate_draft_dir
@@ -4343,13 +4345,13 @@ def save_settings(settings: dict):
     try:
         from lsc.analyzer.ocr_accel import normalize_ocr_accel
         previous = load_settings()
-        prev_ocr_accel = normalize_ocr_accel(previous.get('ocr_accel', 'dml'))
+        prev_ocr_accel = normalize_ocr_accel(previous.get('ocr_accel', 'auto'))
         settings = _normalize_settings_ocr_accel(settings)
         settings = _normalize_jianying_draft_dir(settings)
         settings['timeline_replay_seconds'] = _normalize_timeline_replay_seconds(
             settings.get('timeline_replay_seconds')
         )
-        new_ocr_accel = settings.get('ocr_accel', 'dml')
+        new_ocr_accel = settings.get('ocr_accel', 'auto')
         os.makedirs(os.path.dirname(SETTINGS_FILE), exist_ok=True)
         _atomic_write_json(SETTINGS_FILE, settings)
         global _settings_cache, _settings_cache_mtime, _settings_cache_time
@@ -5584,7 +5586,20 @@ def register_room_handlers(server, bridge):
         _broadcast_rooms()
         _persist_current_rooms(manager)
         _log.info("房间添加成功: room_id=%s, platform=%s, streamer=%s", room.room_id, room.platform, room.streamer_name)
-        return {'success': True, 'room_id': room.room_id}
+        # S-13：告知前端该平台是正式还是实验性支持。
+        # 实验性平台不删代码、不阻止添加，只在添加后提示一次「可能随时失效」。
+        try:
+            from lsc.platforms.capabilities import support_level_for
+
+            support_level = support_level_for(getattr(room, 'platform', ''))
+        except Exception as exc:
+            _log.debug("读取平台分级失败（按实验性处理）: %s", exc)
+            support_level = "EXPERIMENTAL"
+        return {
+            'success': True,
+            'room_id': room.room_id,
+            'support_level': support_level,
+        }
     @server.on('connect_room')
     async def handle_connect_room(data):
         """连接指定房间的直播间。
@@ -6118,7 +6133,7 @@ def register_room_handlers(server, bridge):
                 getattr(load_config(), 'shared_ingest_enabled', False)
             )
         if 'ocr_accel' not in settings:
-            settings['ocr_accel'] = 'dml'
+            settings['ocr_accel'] = 'auto'
         if 'jianying_draft_dir' not in settings:
             settings['jianying_draft_dir'] = ''
         settings['timeline_replay_seconds'] = _normalize_timeline_replay_seconds(

@@ -164,7 +164,9 @@ def test_normalize_settings_ocr_accel() -> None:
 
     assert _normalize_settings_ocr_accel({"ocr_accel": "CPU"})["ocr_accel"] == "cpu"
     assert _normalize_settings_ocr_accel({"ocr_accel": "bogus"})["ocr_accel"] == "auto"
-    assert _normalize_settings_ocr_accel({})["ocr_accel"] == "dml"
+    # S-16：默认改为 auto（探测最快可用），不再默认 DirectML ——
+    # 后者在非 Windows / 无 GPU 机器上是无效默认值。
+    assert _normalize_settings_ocr_accel({})["ocr_accel"] == "auto"
 
 
 def test_load_settings_default_includes_ocr_accel(monkeypatch, tmp_path) -> None:
@@ -177,7 +179,7 @@ def test_load_settings_default_includes_ocr_accel(monkeypatch, tmp_path) -> None
     monkeypatch.setattr(rh, "_settings_cache_time", 0.0)
 
     data = rh.load_settings()
-    assert data.get("ocr_accel") == "dml"
+    assert data.get("ocr_accel") == "auto"
 
 
 def test_save_settings_normalizes_ocr_accel_and_invalidates(monkeypatch, tmp_path) -> None:
@@ -200,21 +202,26 @@ def test_save_settings_normalizes_ocr_accel_and_invalidates(monkeypatch, tmp_pat
     )
 
     base = rh.load_settings()
-    rh.save_settings({**base, "ocr_accel": "bogus"})
+    # S-16 之后默认已是 auto，因此要先用一个**确定不同**的值来验证
+    # "变更触发 invalidate" —— 否则 bogus→auto 是同值，不会 invalidate。
+    rh.save_settings({**base, "ocr_accel": "cpu"})
+    assert called["n"] == 1
+
+    rh.save_settings({**rh.load_settings(), "ocr_accel": "bogus"})
     data = rh.load_settings()
     assert data.get("ocr_accel") == "auto"
-    # default is dml → bogus 归一化为 auto，属于变更，应 invalidate
-    assert called["n"] == 1
+    # cpu → bogus 归一化为 auto，属于变更，应 invalidate
+    assert called["n"] == 2
 
     rh.save_settings({**data, "ocr_accel": "cpu"})
     assert rh.load_settings().get("ocr_accel") == "cpu"
-    assert called["n"] == 2
+    assert called["n"] == 3
 
     # 同值再存不应再次 invalidate（含大小写归一化）
     rh.save_settings({**rh.load_settings(), "ocr_accel": "cpu"})
-    assert called["n"] == 2
+    assert called["n"] == 3
     rh.save_settings({**rh.load_settings(), "ocr_accel": "CPU"})
-    assert called["n"] == 2
+    assert called["n"] == 3
 
 
 def test_run_probe_if_needed_auto_writes_cache(tmp_path, monkeypatch) -> None:
