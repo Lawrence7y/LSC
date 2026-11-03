@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { describe, expect, it, beforeEach, vi } from 'vitest'
 import { renderHook, act } from '@testing-library/react'
 import { useUiPref, readUiPref } from './useUiPref'
@@ -157,5 +159,25 @@ describe('useUndoStack.undoLast', () => {
     expect(result.current.undoLast()).toBe(true)
     expect(order).toEqual(['b', 'a'])
     expect(result.current.canUndo()).toBe(false)
+  })
+})
+
+describe('工作台播放偏好持久化（MNT-03）', () => {
+  const SRC = join(process.cwd(), 'src')
+  const wb = readFileSync(join(SRC, 'pages/Workbench/index.tsx'), 'utf8')
+
+  it('循环播放 / 倍速 / 时间线缩放走 useUiPref', () => {
+    // useUiPref 的 docstring 点名了这三个该持久化，但此前一直是裸 useState，
+    // 重启后全部回默认，用户每次都要重摆。
+    expect(wb).toContain("useUiPref<boolean>('workbench.loopPreview'")
+    expect(wb).toContain("useUiPref<PlaybackRate>('workbench.playbackRate'")
+    expect(wb).toContain("useUiPref<number>('workbench.timelineZoom'")
+  })
+
+  it('倍速必须过 PLAYBACK_RATE_STEPS 校验', () => {
+    // localStorage 里的值可能是旧版本写的（或被人手改过）。
+    // 直接丢给 video.playbackRate 会抛 InvalidStateError，
+    // 且 ControlBar 的下拉只有那几档 —— 非法值会让下拉显示空白。
+    expect(wb).toContain('PLAYBACK_RATE_STEPS.includes(playbackRateRaw)')
   })
 })

@@ -15,6 +15,7 @@ import {
 } from '@/components/RecordingSpecSelector'
 import { useAppStore } from '@/store/appStore'
 import { useKeyboardShortcuts, PLAYBACK_RATE_STEPS, type PlaybackRate } from '@/hooks/useKeyboardShortcuts'
+import { useUiPref } from '@/hooks/useUiPref'
 import { RoomCard } from './components/RoomCard'
 import { ControlBar } from './components/ControlBar'
 import { ClipList, getClipStableId, type ExportProgressInfo } from './components/ClipList'
@@ -420,9 +421,19 @@ export default function Workbench() {
   const syncTargetRoomIdsRef = useRef<string[]>([])
   /** 乐观入队的 job_id，用于导出提交失败时精确回滚 */
   const pendingExportJobIdsRef = useRef<Set<string>>(new Set())
-  const [loopPreview, setLoopPreview] = useState(false)
-  const [playbackRate, setPlaybackRate] = useState<PlaybackRate>(1)
-  const [timelineZoom, setTimelineZoom] = useState(1)
+  // 这三个是**界面偏好**：`useUiPref` 的注释里点名了它们该持久化，
+  // 但此前一直用裸 useState —— 重启后循环播放/倍速/缩放全部回到默认，
+  // 用户每次开应用都要重摆一遍。
+  //
+  // 倍速要过合法性校验：localStorage 里的值可能是旧版本写入的，
+  // 直接传给 `video.playbackRate` 会抛 InvalidStateError（Chrome 只接受
+  // 0.0625~16，且 ControlBar 的下拉只列 PLAYBACK_RATE_STEPS 里的档）。
+  const [loopPreview, setLoopPreview] = useUiPref<boolean>('workbench.loopPreview', false)
+  const [playbackRateRaw, setPlaybackRate] = useUiPref<PlaybackRate>('workbench.playbackRate', 1)
+  const playbackRate: PlaybackRate = PLAYBACK_RATE_STEPS.includes(playbackRateRaw)
+    ? playbackRateRaw
+    : 1
+  const [timelineZoom, setTimelineZoom] = useUiPref<number>('workbench.timelineZoom', 1)
   const [commonMarkIn, setCommonMarkIn] = useState<number | null>(null)
   const [commonMarkOut, setCommonMarkOut] = useState<number | null>(null)
   const commonMarkInRef = useRef<number | null>(null)
