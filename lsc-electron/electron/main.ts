@@ -1246,13 +1246,39 @@ function _isSafePath(p: string): boolean {
   if (!insideWhitelist(resolved) || !insideWhitelist(realResolved)) {
     return false
   }
-  // 扩展名黑名单：拒绝可执行文件类型，防止通过 openPath 触发 RCE。
-  // Win32 ShellExecute 会剥离文件名尾部的点与空格（"file.exe." / "file.exe "
-  // 实际按 .exe 执行），先剥掉再取扩展名，避免黑名单被尾缀绕过。
+  // 目录直接放行：`open-path` 也用于「打开输出文件夹」，目录没有扩展名，
+  // 走下面的扩展名白名单会被误拒。白名单根目录已在上面校验过。
+  try {
+    if (fs.statSync(realResolved).isDirectory()) {
+      return true
+    }
+  } catch {
+    // 路径不存在：继续走扩展名校验，让上层的 openPath 去报"文件不存在"
+  }
+
+  // SEC-05：**扩展名白名单**，取代原来的黑名单。
+  //
+  // 黑名单的问题：只要出一个没想到的可执行后缀（.jse / .wsf / .cpl / .scf /
+  // .url / .settingcontent-ms …）就漏一次，而漏一次的后果是 RCE。白名单反过来
+  // —— 没想到的一律不放行。
+  //
+  // 只列本应用真正会产出的类型：录制/导出视频、缩略图、剪映草稿。
+  //
+  // Win32 ShellExecute 会剥离文件名尾部的点与空格（"file.mp4.exe." 实际按
+  // .exe 执行），所以先剥尾再取扩展名 —— 这条防护保留。
   const strippedName = path.basename(realResolved).replace(/[. ]+$/, '')
   const ext = path.extname(strippedName).toLowerCase()
-  const blockedExts = ['.exe', '.bat', '.ps1', '.cmd', '.vbs', '.scr', '.com', '.pif', '.hta', '.msi', '.reg', '.lnk']
-  if (blockedExts.includes(ext)) {
+  const allowedExts = [
+    // 视频产物
+    '.mp4', '.mov', '.mkv', '.flv', '.ts', '.m4v', '.webm',
+    // 缩略图 / 图片
+    '.jpg', '.jpeg', '.png', '.webp', '.bmp',
+    // 剪映草稿
+    '.draft', '.json',
+    // 日志与诊断包（设置页「打开日志」）
+    '.log', '.zip', '.txt',
+  ]
+  if (!allowedExts.includes(ext)) {
     return false
   }
   return true

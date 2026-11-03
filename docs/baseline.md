@@ -571,7 +571,7 @@ queue_export (export_handlers) → orchestrator.start_export
 | 0 安全网 | ✅ 完成 | npm 统一、CI 补 frontend-tests、两条恒红闸、tools/e2e、baseline |
 | 1 P0 修复 | ✅ 完成 | BUG-01 / 02 / 03 全部修复并验证 |
 | 2 编码器与导出 | ✅ 完成 | encoder_caps、codec_map 合一、预设修正、S-06（按实情收敛） |
-| 3 安全与依赖 | ⚠️ 部分 | BUG-10 / SEC-01 / SEC-02 完成；SEC-03 只评估（无法验证）；SEC-04/05/06 未做 |
+| 3 安全与依赖 | ✅ 完成 | BUG-10 / SEC-01 / SEC-02 / **SEC-04 / SEC-05 / SEC-06** 完成；SEC-03 只评估（需打包环境验证） |
 | 4 UI 补充 | ✅ 完成 | 20 项全部处理（13 项修复、5 项早已完成、2 项需视觉判断） |
 | 5 低风险精简 | ✅ 完成 | S-03（无可删）/ 04（前提失效）/ 05 / 13 / 16 / 19 / 20 / 21 |
 | 6 性能与架构 | ⚠️ 部分 | REC-01 / ENG-08 完成；BUG-07/08、S-08/09 需真机或决策 |
@@ -586,7 +586,6 @@ queue_export (export_handlers) → orchestrator.start_export
 | S-08 只留共享拉流 | 需先重跑多路录制 E2E；`StreamCapture` 是回退路径不能盲删 |
 | S-09 管线二选一 | 需 D-03 决策 + 真平台验收 |
 | SEC-03 Electron 升级 | 需打包环境与干净 Windows 安装验证 |
-| SEC-04/05/06 | WS Origin / `_isSafePath` 白名单 / electron shim，未做 |
 | MNT-01/02/03 | 巨型文件拆分，属持续工作 |
 | **真实窗口截图对比** | **全阶段 4 一次都没做** —— 本会话无 Electron 运行环境 |
 
@@ -624,3 +623,13 @@ npm ci     通过
 | `test_phase6_pipeline_and_shared_ingest.py` | 14 | S-08/09/17/18 |
 | `muteSyncGuard.test.ts` | 6 | 静音同步抑制 |
 | **合计** | **约 250 条** | |
+
+### 21.5 SEC-04 / SEC-05 / SEC-06（2026-11-04 补完）
+
+| 条目 | 内容 |
+|---|---|
+| SEC-04 | `file://` Origin 默认拒绝（`LSC_ALLOW_FILE_ORIGIN=1` 可开）；`null` 保留（loadFile 的 Origin），docstring 写明 token 才是主防线 |
+| SEC-05 | 扩展名**白名单**取代黑名单；目录放行；保留尾部点/空格剥离与符号链接 AND 校验 |
+| SEC-06 | 删除 `src/shims/electron.ts`（88 行，零引用，运行时会重命名 node_modules 文件） |
+| 守卫 | `test_phase6_security_items.py`（8）+ `test_ws_auth.py` +4 |
+| 全量 | pytest **2450 passed**；vitest **52/618**；两个 tsc 0 错误；ruff 通过 |

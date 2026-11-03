@@ -2,6 +2,42 @@
 
 ## v1.6.0 (计划中，2026-09-18 起在本分支累积)
 
+### 安全（SEC-04 / SEC-05 / SEC-06）
+
+**SEC-04 收紧 `file://` Origin**
+
+旧实现对 `null` / `file://` **无条件放行**，于是任何本地 HTML 文件（双击打开即可）
+都能通过 Origin 检查。现在 `file://` 默认拒绝，需显式
+`LSC_ALLOW_FILE_ORIGIN=1`（仅调试）。
+
+`null` **保留放行** —— Electron `loadFile()` 的渲染器就是发 `null`，而且它无法
+区分"我们的界面"与"别的本地页面"。这正是为什么 **token 才是主防线**：首帧
+`auth` + `hmac.compare_digest` + 仅绑定 loopback。Origin 校验是纵深防御，
+不承担鉴权职责 —— 这一点写进了 docstring。
+
+**SEC-05 `_isSafePath` 改扩展名白名单**
+
+原来用 12 种可执行后缀的**黑名单**。黑名单的失败模式很差：漏一个没想到的后缀
+（`.jse` / `.wsf` / `.cpl` / `.scf` / `.url` / `.settingcontent-ms` …）就漏一次，
+而漏一次的后果是 RCE。
+
+现在改为白名单：只放行本应用真正会产出的类型（视频 / 图片 / 剪映草稿 / 日志诊断包）。
+
+顺带两处必要修正：
+- **目录要放行** —— `open-path` 也用于「打开输出文件夹」，目录没有扩展名，
+  走白名单会被误拒。
+- 保留 Win32 尾部点/空格剥离（`file.mp4.exe.` 实际按 `.exe` 执行）与
+  符号链接的 AND 语义校验。
+
+**SEC-06 删除 electron shim**
+
+`src/shims/electron.ts`（88 行）会在运行时**重命名 `node_modules/electron/`
+里的 `package.json` 与 `index.js`** 来绕过模块解析。核实后确认**零引用** ——
+渲染层一直是通过 preload 的 `contextBridge.exposeInMainWorld` 拿 API 的，
+shim 是纯死代码。直接删除。
+
+**守卫**：`tests/test_phase6_security_items.py`（8 条）+ `test_ws_auth.py` +4 条。
+
 ### 文档（MNT-05 核查 / ENG-07 文档-代码一致性）
 
 **MNT-05：事故注释核查后确认已基本达标**
