@@ -26,7 +26,7 @@
 |---|---|---|
 | `pytest` | **2386 passed / 0 failed / 1 skipped**（151s） | 阶段 0 基线 2272 → BUG-02 +9 → BUG-03 +8 → BUG-01 +19 → 阶段 2 +41，1 条修正 |
 | Python 覆盖率 | **64.90%**（29700 语句 / 10425 未覆盖） | 合并 `--cov=lsc --cov=python-backend`；`room_handler.py` 40%、`room_utils.py` 18%、`main.py` 34% |
-| `vitest run` | **49 文件 / 593 用例全过**（32s） | 阶段 0 时 44/557；BUG-03 +3、BUG-01 +3、阶段 2 +3 |
+| `vitest run` | **50 文件 / 607 用例全过**（26s） | 阶段 0 时 44/557；BUG-03 +3、BUG-01 +3、阶段 2 +3 |
 | `tsc --noEmit`（renderer） | **0 错误** | |
 | `tsc --noEmit --project tsconfig.electron.json` | **0 错误** | |
 | `ruff check lsc/ python-backend/ tests/ tools/` | **All checks passed** | CI 阻塞前三处；`tools/` 仅本地检查 |
@@ -425,3 +425,35 @@ queue_export (export_handlers) → orchestrator.start_export
   可运行的 Electron 环境，此项未完成。
 - UI-07（中央时钟标签）、UI-08（时间轴默认缩放）、UI-12（toast 时长）、
   UI-17（漂移状态）仍待视觉判断。
+
+## 17. 阶段 4 第三批（2026-11-03）
+
+计划 UI-07 / UI-08 / UI-12 / UI-17。
+
+| 条目 | 内容 |
+|---|---|
+| UI-07 | 中央时钟在录制跟随时加「已录」标签，避免被误读为播放头位置 |
+| UI-08 | 新增 `zoomToFitReplayWindow()` 与「适配回放窗口」按钮（默认仍 1x） |
+| UI-12 | `TOAST_QUICK_SEC = 3` 常量，收口工作台散落的显式 3 秒 |
+| UI-17 | `detectPreviewDrift()` 按公共轴比较各房离散度，>0.5s 显示「公共轴 · 已漂移」 |
+
+| 项 | 结果 |
+|---|---|
+| 新增守卫 | `src/utils/uiPhase4cGuards.test.ts`（14 条） |
+| 全量 | pytest **2386 passed**；vitest **50 文件 / 607 用例**；两个 tsc 0 错误；ruff 通过 |
+
+### 17.1 取舍说明
+
+- **UI-08 没有改默认缩放**。自动把默认改成「适配回放窗口」会破坏
+  `computeTimelineWindow` 里「1x 时最左边恒定零点」的既有约定
+  （计划 UI-08 原文也是「默认缩放**并加一个小按钮**」，两者取其一即可）。
+  本批做的是按钮。
+- **UI-17 只做报告，不修 BUG-14**。持续锁定需要改播放行为（playbackRate
+  微调 / 大偏差 seek），与 §7.2.2 停滞强扫有交互，必须先有多房间真机验证。
+  当前实现让界面不再宣称一个已经不成立的结论，符合计划对 UI-17 的定位
+  （「BUG-14 落地前的过渡方案」）。
+
+### 17.2 仍未做
+
+- 真实窗口截图对比（累积：UI-14/16/07/08 都改了可见行为）。
+- UI-10 之外仍有 0 项 UI 待做 —— 计划 20 项至此全部处理完毕（含"已做过"与"明确不做"）。

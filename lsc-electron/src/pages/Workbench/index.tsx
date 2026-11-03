@@ -24,6 +24,8 @@ import { ClipSegment, ContinuousAnalysisStatus, TimelineHighlightBand, JianyingD
 import { EXPORT_PRESETS, getDefaultPreset } from '@/services/exportPresets'
 import { formatClipDuration, formatTime } from '@/utils/time'
 import { roomGridSpan } from '@/utils/roomGrid'
+import { TOAST_QUICK_SEC } from '@/utils/toast'
+import { detectPreviewDrift } from '@/utils/previewDrift'
 import { getAligner, type PreviewAudioCaptureDiagnostics } from '@/utils/previewAudioAligner'
 import { applyAlignmentSeek } from '@/utils/previewAlignment'
 import { writePlayhead, writeDisplayPlayhead } from '@/utils/playheadStore'
@@ -3851,11 +3853,11 @@ export default function Workbench() {
           const totalClips = latest.clips.length
           const pendingCount = latest.clips.filter(c => c.confirm_status === 'pending').length
           if (pendingCount > 0) {
-            message.success(t('新增 {count} 个回合（累计 {total} 个，{pending} 个待调整）', { count, total: totalClips, pending: pendingCount }), 3)
+            message.success(t('新增 {count} 个回合（累计 {total} 个，{pending} 个待调整）', { count, total: totalClips, pending: pendingCount }), TOAST_QUICK_SEC)
           } else if (count === 1) {
-            message.success(t('[AI] {label} · {dur}', { label: data.label || t('回合'), dur: formatClipDuration(data.end - data.start) }), 3)
+            message.success(t('[AI] {label} · {dur}', { label: data.label || t('回合'), dur: formatClipDuration(data.end - data.start) }), TOAST_QUICK_SEC)
           } else {
-            message.success(t('[AI] 新增 {count} 个高光回合', { count }), 3)
+            message.success(t('[AI] 新增 {count} 个高光回合', { count }), TOAST_QUICK_SEC)
           }
         },
         800,
@@ -4126,6 +4128,21 @@ export default function Workbench() {
 
   // UI-10：切片列表要显示可读房间名（主播名/标题/平台+房间号），
   // 而不是截断的 UUID。这里把房间信息按 id 索引后传给纯展示组件。
+  // UI-17：已对齐但实测漂移 → 底部状态改为「已漂移」。
+  // BUG-14（持续锁定）未修，对齐只在执行那一刻 seek 一次，之后各路按自己的
+  // CDN 延迟继续走。这里只做如实报告，不改播放行为。
+  const previewDrifted = useMemo(() => {
+    const ctx = useAppStore.getState().timelineContext
+    if (!ctx || !ctx.clip_ready) return false
+    const positioned: Record<string, { currentTime: number; previewToCommonDelta: number }> = {}
+    for (const [rid, snap] of Object.entries(ctx.room_snapshots ?? {})) {
+      const ct = previewPositions[rid]
+      if (ct === undefined || snap?.preview_to_common_delta === undefined) continue
+      positioned[rid] = { currentTime: ct, previewToCommonDelta: snap.preview_to_common_delta }
+    }
+    return detectPreviewDrift(positioned).drifted
+  }, [timelineContext, previewPositions])
+
   const roomsById = useMemo(() => {
     const map: Record<string, {
       streamer_name?: string | null
@@ -4917,6 +4934,7 @@ export default function Workbench() {
             isScrubbing={timelineScrubbing}
             frozenWindowStart={frozenWindowStart}
             alignStatus={alignStatus}
+            previewDrifted={previewDrifted}
             timelineView={timelineView}
             axis={
               isRecordingReviewMode(timelineRoom?.preview_mode)

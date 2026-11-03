@@ -12,6 +12,7 @@ import {
   ZoomInOutlined,
   ZoomOutOutlined,
   CompressOutlined,
+  ColumnWidthOutlined,
 } from '@ant-design/icons'
 import { RoomSession, ClipSegment, TimelineHighlightBand, ContinuousAnalysisStatus, TimelineProgressSummary } from '@/types'
 import type { TimelineAlignStatus } from '@/utils/timelineCoords'
@@ -19,6 +20,7 @@ import { computeRecordedDurationHint, isRecordingReviewMode, previewToRecordingL
 import { computeTimelineWindow } from '@/utils/timelineWindow'
 import { Timeline, type TimelineBufferedRange, type DvrReplayWindow } from '@/components/Timeline'
 import { formatClipDuration, formatTime } from '@/utils/time'
+import { zoomToFitReplayWindow } from '@/utils/timelineWindow'
 import { useI18n } from '@/i18n'
 import { PLAYBACK_RATE_STEPS, type PlaybackRate } from '@/hooks/useKeyboardShortcuts'
 import {
@@ -73,6 +75,8 @@ interface ControlBarProps {
   playbackRate?: PlaybackRate
   onPlaybackRateChange?: (rate: PlaybackRate) => void
   zoomLevel?: number
+  /** UI-17：已对齐但实测预览漂移（由 Workbench 用公共轴位置比较得出） */
+  previewDrifted?: boolean
   onZoomChange?: (zoom: number) => void
   onMarkerDrag?: (type: 'in' | 'out', time: number) => void
   onMarkerDragEnd?: (type: 'in' | 'out', time: number) => void
@@ -213,6 +217,7 @@ export const ControlBar = memo(function ControlBar({
   playbackRate = 1,
   onPlaybackRateChange,
   zoomLevel = 1,
+  previewDrifted = false,
   onZoomChange,
   onMarkerDrag,
   onMarkerDragEnd,
@@ -462,9 +467,23 @@ export const ControlBar = memo(function ControlBar({
     })
   }, [timelineView, currentTime, room, recordedDurationHint, continuousStatus, axis, isRoomRecording, followLive, isScrubbing, recordedDurationNow, isRecordingReview, previewPos, activeRefine])
 
+  // UI-08：适配回放窗口的缩放倍数（会话总长 / 可回放窗口长度）。
+  // contentEnd 是组件 props（轨道总长）；dvrStart 是真实可回放起点。
+  const fitZoom = zoomToFitReplayWindow(contentEndAbs, dvrStart)
+  const fitDisabled = fitZoom <= 1
+
   // 参考系标签：区分多房对齐、对齐失效、文件回看、录制中、以及纯预览未对齐
   const alignBadge = useMemo(() => {
-    if (alignStatus === 'ready') return { tone: 'ready', text: t('公共轴 · 已对齐') }
+    // UI-17：已对齐但实测漂移时，不能再显示「已对齐」。
+    // BUG-14（持续锁定）未实现，对齐只在执行那一刻 seek 一次，之后各路按自己的
+    // CDN 延迟继续走；现场实测 5 分钟后两路又差 2 秒，而底部仍写着「已对齐」。
+    // 这里如实报告：漂移超过阈值 → 「已漂移 · 重新对齐」。
+    if (alignStatus === 'ready') {
+      if (previewDrifted) {
+        return { tone: 'warn', text: t('公共轴 · 已漂移') }
+      }
+      return { tone: 'ready', text: t('公共轴 · 已对齐') }
+    }
     if (alignStatus === 'invalidated') return { tone: 'warn', text: t('预览轴 · 对齐已失效') }
     if (isRecordingReview) return { tone: 'idle', text: t('录制回看轴') }
     if (isRoomRecording) {
@@ -474,7 +493,7 @@ export const ControlBar = memo(function ControlBar({
       return { tone: 'recording', text: t('录制轴') }
     }
     return { tone: 'idle', text: t('预览轴 · 未对齐') }
-  }, [alignStatus, isRecordingReview, isRoomRecording, multiSelectCount, t])
+  }, [alignStatus, isRecordingReview, isRoomRecording, multiSelectCount, t, previewDrifted])
 
   const alignBadgeTip = alignBadge.tone === 'ready'
     ? t('多房间已按音频对齐，时间线为公共轴：各房间的标记与切片可直接互相对照')
@@ -827,6 +846,20 @@ export const ControlBar = memo(function ControlBar({
               </span>
             </Tooltip>
           )}
+          {/* UI-07：录制跟随时这个数字是「已录多久」，不是播放头位置。
+              两者紧挨着显示时用户会读错（现场反馈过），所以显式标出语义。 */}
+          {isRoomRecording && followLive && !isScrubbing && (
+            <span
+              style={{
+                fontSize: 10,
+                color: 'var(--text-tertiary)',
+                letterSpacing: 0.5,
+                whiteSpace: 'nowrap',
+              }}
+            >
+              {t('已录')}
+            </span>
+          )}
         </div>
 
         {/* 右侧：视图控制 + 添加切片主动作 */}
@@ -923,6 +956,20 @@ export const ControlBar = memo(function ControlBar({
               <span style={{ fontSize: 11, fontFamily: 'var(--font-mono)', color: 'var(--text-tertiary)', minWidth: 28, textAlign: 'center', userSelect: 'none' }}>
                 {zoomLevel.toFixed(1)}x
               </span>
+              {/* UI-08：一键把时间线缩放到「可回放窗口」铺满视口。
+                  默认 1x 时整段会话压进视口，实录 55 分钟而可回放只有 5 分钟时，
+                  打点区间会被挤成几个像素。信息不足（拿不到 dvrStart）时置灰。 */}
+              <Tooltip title={fitDisabled ? t('当前没有可回放窗口') : t('适配回放窗口')}>
+                <Button
+                  aria-label={t('适配回放窗口')}
+                  type="text"
+                  size="small"
+                  icon={<ColumnWidthOutlined />}
+                  onClick={() => onZoomChange(fitZoom)}
+                  disabled={fitDisabled}
+                  style={{ width: 26, height: 28, borderRadius: 'var(--radius-xs)' }}
+                />
+              </Tooltip>
               <Tooltip title={t('放大时间线 (Ctrl+滚轮)')}>
                 <Button
                       aria-label={t('放大时间线 (Ctrl+滚轮)')}

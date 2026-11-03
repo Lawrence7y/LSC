@@ -239,3 +239,38 @@ export function computeTimelineWindow(input: TimelineWindowInput): TimelineWindo
 
   return { windowStart: ws, duration: contentEnd, visibleSpan }
 }
+
+/**
+ * 「适配回放窗口」所需的缩放倍数（UI-08）。
+ *
+ * 问题：时间线默认 `zoomLevel = 1`，把**整个会话**压进视口。实录 49–55 分钟
+ * 而可回放窗口只有最右侧约 5 分钟时，打点区间被挤成几个像素，用户必须手动
+ * 放大好几次才能操作。
+ *
+ * 这里算出"让可回放窗口刚好铺满视口"的倍数：
+ *   zoom = 会话总长 / 可回放窗口长度
+ * 上限 `maxZoom` 防止窗口极短时放大到无法拖动（例如刚开播 10 秒）。
+ *
+ * 参数取自然口径：
+ * - `contentEnd`：轨道总长（会话时长）
+ * - `replayStart`：真实可回放起点（ControlBar 的 `dvrStart`；取不到时传 null）
+ *
+ * 返回 >= 1 的倍数；信息不足时返回 1（保持现状，不猜）。
+ */
+export function zoomToFitReplayWindow(
+  contentEnd: number,
+  replayStart: number | null | undefined,
+  maxZoom = 60,
+): number {
+  if (!Number.isFinite(contentEnd) || contentEnd <= 0) return 1
+  if (replayStart === null || replayStart === undefined) return 1
+  if (!Number.isFinite(replayStart)) return 1
+  const start = Math.max(0, replayStart)
+  const windowLen = contentEnd - start
+  // 窗口本身为空/极短（<1s）或几乎等于全长时，不需要放大
+  if (windowLen <= 1) return 1
+  if (windowLen >= contentEnd) return 1
+  const zoom = contentEnd / windowLen
+  if (!Number.isFinite(zoom) || zoom <= 1) return 1
+  return Math.min(Math.max(1, zoom), Math.max(1, maxZoom))
+}
