@@ -24,7 +24,7 @@
 
 | 项 | 基线（本次实测） | 说明 |
 |---|---|---|
-| `pytest` | **2415 passed / 0 failed / 1 skipped**（141s） | 阶段 0 基线 2272 → BUG-02 +9 → BUG-03 +8 → BUG-01 +19 → 阶段 2 +41，1 条修正 |
+| `pytest` | **2420 passed / 0 failed / 1 skipped**（165s） | 阶段 0 基线 2272 → BUG-02 +9 → BUG-03 +8 → BUG-01 +19 → 阶段 2 +41，1 条修正 |
 | Python 覆盖率 | **64.90%**（29700 语句 / 10425 未覆盖） | 合并 `--cov=lsc --cov=python-backend`；`room_handler.py` 40%、`room_utils.py` 18%、`main.py` 34% |
 | `vitest run` | **50 文件 / 607 用例全过**（26s） | 阶段 0 时 44/557；BUG-03 +3、BUG-01 +3、阶段 2 +3 |
 | `tsc --noEmit`（renderer） | **0 错误** | |
@@ -505,3 +505,24 @@ queue_export (export_handlers) → orchestrator.start_export
 本机解析，本机解析到 h264_nvenc，而其他用例同时占 GPU 时 NVENC 初始化会失败。
 用例本意是验「auto 被解析」而非「硬件编码器能跑」，已钉到 libx264。
 全量耗时从 516s 回到 141s。
+
+## 20. 阶段 6 起步（2026-11-04）
+
+| 条目 | 结果 |
+|---|---|
+| REC-01 批量停止 | 新增 `stop_recording_batch`，N 房合并为**一次** `manager.call`；根因是服务端串行处理消息而非前端 |
+| ENG-08 启动噪声 | 前 4 次重连降为 debug，之后才 warn；退避策略不变 |
+| S-10 libmpv 残留 | **核实后不动**：20 处 `preview_widget` 全是 `if widget is not None` 的空操作 |
+| 稳定性 | 修掉 2 条全量并发下随机红的用例（超时余量不足）；全量耗时 339s → 165s |
+| 新增守卫 | `test_rec01_batch_stop.py`（5）+ `startupNoise.test.ts`（5） |
+
+### 20.1 未做（按风险/收益判断跳过）
+
+- **BUG-08 PTS 锚定时间模型**（L 级）：需要改录制 sink 的时间戳记录方式 + 切片换算，
+  且验收要求「导出的同组切片残余 ≤ 100ms」——本机没有多路真机录制环境，改完无法验证。
+  当前 `precision: 'exact'` 的措辞问题已在 UI-03 处理（不再宣称"精确"）。
+- **BUG-07 预览直通重封装**（M–L）：验收要求「2 路 720p 预览 CPU 从 87% 降到 10% 以下」，
+  同样需要真机测量闭环。
+- **S-08 只留共享拉流**：依赖 D-04 决策（用户未确认）。
+- **S-09 平台管线二选一**：依赖 D-03 决策。
+- **S-17/S-18**：都要求 `sample_cpu.py` 实测数据，需真机。

@@ -72,7 +72,9 @@ def fake_cdn():
 )
 def test_fake_cdn_fault_matrix(fake_cdn, route, expected):
     try:
-        with urlopen(f"{fake_cdn}/{route}", timeout=0.05) as response:
+        # 50ms 在全量 pytest 并发下连本机回环都可能挤爆（实测随机失败）。
+        # 这里验的是状态码分类，不是超时行为 —— 「slow」分支另有断言。
+        with urlopen(f"{fake_cdn}/{route}", timeout=5.0) as response:
             status = response.status
     except TimeoutError:
         status = None
@@ -117,8 +119,11 @@ def test_probe_service_classifies_http_faults(fake_cdn, route, expected):
         f"{fake_cdn}/{route}",
         protocol="flv",
     )
+    # 超时给足余量：全量 pytest 并发时，ffprobe 子进程要排 spawn 闸
+    # （LSC_MAX_CONCURRENT_SPAWNS 默认 2）。1.0s 在全量跑时会被排队挤爆，
+    # 表现成随机失败 —— 那是测试环境争抢，不是探测逻辑的问题。
     result = ProbeService(shutil.which("ffprobe") or "ffprobe").probe(
-        ProbeRequest(candidate=candidate, timeout_sec=1.0)
+        ProbeRequest(candidate=candidate, timeout_sec=5.0)
     )
     assert not result.ok
     assert result.failure_kind == expected

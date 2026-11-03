@@ -2,6 +2,40 @@
 
 ## v1.6.0 (计划中，2026-09-18 起在本分支累积)
 
+### 修复（P2 · 阶段 6：ENG-08 启动噪声 + 两条不稳定用例）
+
+**ENG-08 启动 WS 连接噪声**
+
+后端进程要先 spawn、再绑端口，渲染层通常在它之前就开始连了。原实现在这个窗口里
+每次失败都打 error/warn（`onerror` + `onclose` 各一条），加上每次重连一条
+`console.log`，启动日志全被连接失败刷满 —— 分不清「启动中的正常等待」还是
+「后端真挂了」。
+
+现在：前 4 次重连（覆盖 150/300/600/1000ms 那四档 ≈2s 窗口）只打 `debug`，
+之后仍失败才升级为 `warn`。**退避策略没变**（启动期仍快速探测首屏），只是
+不再刷屏。`websocketUrl.ts` 的 IPC 回退也从 `warn` 降为 `debug` —— 它本来就是
+正常时序，不是故障。
+
+守卫：`src/services/startupNoise.test.ts`（5 条），其中一条断言「抑制不等于静音」
+（必须有阈值判断，之后仍要 warn）与「退避仍保留快速档」。
+
+**顺带修掉两条不稳定用例（全量并发下随机红）**
+
+1. `test_probe_service_classifies_http_faults`：`timeout_sec=1.0` 在全量并发时不够
+   —— ffprobe 子进程要排 spawn 闸（`LSC_MAX_CONCURRENT_SPAWNS` 默认 2）。放宽到 5s。
+2. `test_fake_cdn_fault_matrix`：`urlopen(timeout=0.05)` 在并发下连本机回环都可能
+   超时，`status` 变成 `None` 而非 500。这里验的是状态码分类不是超时行为，
+   「slow」分支另有断言，放宽到 5s。
+
+全量耗时也回到 165s（此前被重试拖到 339s）。
+
+**S-10 libmpv 残留：核实后不动**
+
+`orchestrator.py` 有 20 处 `preview_widget`，但 `_create_preview()` 在 Electron
+路径下恒返回 `None`，所有使用点都是 `if widget is not None:` 保护的空操作。
+删除它们**不改变任何行为**，纯粹是 20 处改动的代码整洁。计划把它列在阶段 6 末尾
+与 S-17/S-18 同批，本轮按「风险/收益不划算」跳过，结论记在 baseline。
+
 ### 修复（P2 · 阶段 6 起步：REC-01 批量停止并行）
 
 计划 REC-01。**根因与计划描述不同**，计划说「批量停止是串行的」，实测发现：

@@ -24,9 +24,12 @@ export async function resolveWebSocketUrl(
       resolvedUrl = backendUrl
     } else {
       // IPC 返回 null（后端 URL 尚未就绪）时降级尝试默认 URL，
-      // 避免 Electron 模式下因后端 URL 检测延迟而完全无法连接
-      if (typeof console !== 'undefined' && console.warn) {
-        console.warn('[resolveWebSocketUrl] Backend WS URL not ready via IPC, fallback to default:', DEFAULT_WS_URL)
+      // 避免 Electron 模式下因后端 URL 检测延迟而完全无法连接。
+      //
+      // ENG-08：这是**正常**的启动时序（后端进程还没绑端口），不是故障 ——
+      // 原来打 console.warn，启动日志里每次都要刷一条，误导排查。
+      if (typeof console !== 'undefined' && console.debug) {
+        console.debug('[resolveWebSocketUrl] Backend WS URL not ready via IPC, fallback to default:', DEFAULT_WS_URL)
       }
       resolvedUrl = DEFAULT_WS_URL
     }

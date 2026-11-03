@@ -131,6 +131,28 @@ export class WebSocketClient {
   private manualClose = false
   // 重连尝试次数，用于计算指数退避延迟
   private reconnectAttempts = 0
+  /**
+   * ENG-08：启动阶段的重连噪声抑制。
+   *
+   * 后端进程要先被 spawn、再绑定端口，渲染层通常在它之前就开始连了。
+   * 于是启动时会连打若干次 error/warn（每次 onerror + onclose 各一条），
+   * 日志里全是 `fallback to default` 与连接失败 —— 用户与排查者都分不清
+   * 这是「启动中的正常等待」还是「后端真的挂了」。
+   *
+   * 判定：前 `QUIET_RECONNECT_ATTEMPTS` 次重连（覆盖上面 150/300/600/1000ms
+   * 那四档 ≈2s 窗口）只打 debug；之后仍失败才升级为 warn —— 那时才值得注意。
+   */
+  private static readonly QUIET_RECONNECT_ATTEMPTS = 4
+
+  private get _inStartupWindow(): boolean {
+    return this.reconnectAttempts <= WebSocketClient.QUIET_RECONNECT_ATTEMPTS
+  }
+
+  /** 启动窗口内降到 debug，之后正常 warn/error。 */
+  private _logConnIssue(message: string): void {
+    if (this._inStartupWindow) console.debug(message)
+    else console.warn(message)
+  }
   // 最大重连次数上限，超出后停止重连，避免后端不可用时永久重连
   private readonly maxReconnectAttempts = 20
   // 断连期间的消息队列（上限 100）
@@ -348,7 +370,7 @@ export class WebSocketClient {
 
         socket.onclose = (event) => {
           clearTimeout(connectTimeout)
-          console.warn(
+          this._logConnIssue(
             `[WebSocket] disconnected ${describeWebSocketError(event, socket)} `
             + `reconnect_attempt=${this.reconnectAttempts}`,
           )
@@ -365,7 +387,7 @@ export class WebSocketClient {
 
         socket.onerror = (error) => {
           clearTimeout(connectTimeout)
-          console.error(
+          this._logConnIssue(
             `[WebSocket] error ${describeWebSocketError(error, socket)} `
             + `reconnect_attempt=${this.reconnectAttempts}`,
           )
@@ -404,7 +426,7 @@ export class WebSocketClient {
     this.reconnectAttempts++
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null
-      console.log(`Attempting to reconnect (${this.reconnectAttempts}/${this.maxReconnectAttempts}, delay=${delay}ms)...`)
+      console.debug(`Attempting to reconnect (${this.reconnectAttempts}/${this.maxReconnectAttempts}, delay=${delay}ms)...`)
       this.connect().catch(() => {})
     }, delay)
   }
