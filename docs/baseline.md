@@ -917,3 +917,65 @@ LEGACY 模式（`shared_ingest_enabled=false`，我当时的测试设置）下�
   冻结 —— 这与 CLAUDE.md §7.4「FFmpeg 进程总数没有全局上界」一致，
   但**本轮没有做归因实验**（没分离录制/预览各自的功耗），不能断言是
   "进程数无上界"导致的。
+
+### 21.14 共享进样实机验证（2026-11-04）——又抓到两个 P0
+
+前几轮所有验证都跑在 LEGACY 路径上（我的测试设置写了
+`shared_ingest_enabled=false`）。切到生产默认（`true`）后一次暴露两个
+只在生产路径上存在的缺陷。
+
+#### 21.14.1 共享进样的录制 sink 缺 `aac_adtstoasc`（生产录制起不来）
+
+```
+shared ingest recording failed room=...:
+  recording ffmpeg input failed: [Errno 32] Broken pipe | stderr:
+  [mp4 @ ...] Malformed AAC bitstream detected: use the audio bitstream
+              filter 'aac_adtstoasc' to fix it
+shared ingest unavailable, falling back to regular recording: ...
+```
+
+与 §21.10.2 是**同一个坑、两条独立代码路径**：上一轮只修了
+`capture.py`（LEGACY），漏了 `shared_ingest.build_recording_command`。
+而后者是生产默认 ⇒ **生产环境共享进样录制永远起不来**，每次静默回落到
+独立录制（用户看到的只是"共享进样开了但没用"）。
+
+修复后实测：
+
+```
+shared recording started room=c138248f... upstream_pid=30532 recording_pid=3568
+shared recording started room=f7ec0ec7... upstream_pid=36540 recording_pid=41180
+get_system_stats: shared=2 sinks=2 preview=2
+两路文件 39.8 MB / 38.5 MB 持续增长（修复前 1.2 KB 即退出）
+```
+
+#### 21.14.2 并发导出同组切片互相覆盖
+
+对齐成功（`offset=2.148s`）、创建同组两条切片、依次导出，两条都
+`success: True`，但目录里**只有一个文件**。根因是"先查后用"的竞态：
+开头 `os.path.exists` 挑名字 → 跑完十几秒 FFmpeg → `os.replace`，
+并发时两条都选中同一个名字。
+
+修复：`_reserve_output_path()` 用 `O_CREAT|O_EXCL` 在 rename 前再抢一次。
+
+**第一版修复是错的**，被自己的用例抓到：抢到后立刻删占位文件 → 并发又抢到
+同一个名字。占位必须留到 rename。
+
+#### 21.14.3 顺带确认的事实
+
+| 项 | 结果 |
+|---|---|
+| 共享进样模式下的一键对齐 | ✅ `offset=2.148s`（真值 2.0s，误差 148ms），`clip_ready=true` |
+| 共享进样的预览降级 | 首次跑出 `640×360@15fps degraded=True reason=系统资源不足`；清理后 `1280×720 degraded=False` |
+| 2 路共享进样 + 2 路预览的负载 | 录像稳定（两路各 230 MB / 11 分钟）；但浏览器渲染最终卡死（截图超时） |
+
+**BUG-07 / BUG-08 仍未完成**：本条链路的最后一步（测量同组切片残余偏移）
+被浏览器渲染卡死打断。下次应在**无浏览器**的条件下（纯 WS 脚本）跑完，
+`tools/e2e/measure_clip_offset.py` 只依赖文件与 numpy，不需要前端。
+
+#### 21.14.4 本轮测试规模
+
+| 套件 | 数值 |
+|---|---|
+| pytest | 2573 passed / 1 skipped |
+| vitest | 58 files / 672 tests |
+| ruff / tsc | 全绿 |
