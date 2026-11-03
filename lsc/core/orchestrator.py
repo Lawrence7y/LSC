@@ -4563,7 +4563,7 @@ class RoomOrchestrator:
                 tick_fn = getattr(controller, "tick", None)
                 if callable(tick_fn):
                     try:
-                        tick_fn()
+                        crash_error = tick_fn()
                     except Exception as exc:
                         # 单个 controller 的计时异常不得杀死 RoomOrchestrator；
                         # 否则所有房间的预览重连、磁盘守卫和持续分析状态都会冻结。
@@ -4572,6 +4572,16 @@ class RoomOrchestrator:
                             room.room_id,
                             exc,
                         )
+                        crash_error = None
+                    # 2026-11-04：`tick()` 返回错误串 = 这一轮刚发现 FFmpeg 崩了。
+                    # 必须在这里写进 room 并交给统一的重连线程，否则会退化成
+                    # 「文件冻结、UI 仍显示录制中、后端一直报 recording_elapsed」
+                    # 的静默失败（实测现场：文件停在 79 KB，后端报了 240 秒）。
+                    if crash_error:
+                        room.last_error = crash_error
+                        self._dirty_recording = True
+                        if not room.is_reconnecting:
+                            self._start_recording_reconnect_thread(room, crash_error)
                 elif room.room_id not in self._missing_controller_tick_warned:
                     self._missing_controller_tick_warned.add(room.room_id)
                     _log.warning(

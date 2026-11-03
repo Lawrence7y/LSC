@@ -223,6 +223,64 @@ class HeadlessRecordingController:
             return 0.0
         return max(0.0, time.monotonic() - self.recording_start_mono)
 
+    # ── 心跳（编排线程每轮调用） ────────────────────────────────────
+    #
+    # ⚠️ **2026-11-04 实测缺陷：这个方法此前根本不存在。**
+    #
+    # `RoomOrchestrator` 的心跳循环写的是
+    # `tick_fn = getattr(controller, "tick", None)`，
+    # 而本类没有 `tick()` ⇒ 每轮都落到
+    # `"controller has no tick(); heartbeat continues in degraded mode"`
+    # 的 WARNING 分支，**录制进程的任何异常退出都不会被发现**。
+    #
+    # 现场复现（两路本地 HLS，encoder=copy）：
+    #   1. `StreamCapture.start()` 返回成功（ffmpeg 已 spawn、文件已建）
+    #   2. 数秒后 ffmpeg 自己退出，文件停在 79 KB 不再增长
+    #   3. 后端仍持续输出 `recording_elapsed=240.311`
+    #   4. 前端 `is_recording === true`，切片、导出、草稿全部按"还在录"处理
+    #   ⇒ 用户以为录了两小时，实际只有 0.2 秒，且**没有任何报错**。
+    #
+    # `StreamCapture.check_and_handle_crash()` 本来就是为这个场景写的
+    # （它把进程回收、关管道、注销中央账、置 ERROR 状态都做完了），
+    # 但全仓**零调用者** —— 它等的就是这个 tick。
+    def tick(self) -> str | None:
+        """录制心跳：发现 FFmpeg 异常退出时把录制状态收口。
+
+        只做**检测与状态收口**，不在这里起重连线程 —— 重连由
+        `RoomOrchestrator._start_recording_reconnect_thread` 统一负责。
+
+        返回 ``None`` 表示健康；返回**错误串**表示本轮刚刚发现录制已死，
+        调用方（编排循环）应把它写进 `room.last_error` 并触发重连。
+        返回串而不是让调用方去读 `capture.last_error`：那个字段也可能是
+        上一次失败留下的旧值，无法区分"这一轮刚崩"与"早就崩过"。
+
+        幂等：进程已死且已收口过一次后 `is_recording` 为 False，
+        下一轮直接返回 `None`，不会反复刷日志。
+        """
+        if not self.is_recording:
+            return None
+        capture = self._capture
+        if capture is None:
+            return None
+        try:
+            exit_code = capture.check_and_handle_crash()
+        except Exception as exc:  # noqa: BLE001 - 心跳不得抛穿编排线程
+            _log.warning("[录制] 心跳检测异常: %s", exc)
+            return None
+        if exit_code is None:
+            return None
+
+        # FFmpeg 已异常退出：留下可恢复特征，供 is_recoverable_error 分流
+        try:
+            message = capture.crash_message(exit_code)
+        except Exception as exc:  # noqa: BLE001
+            _log.debug("[录制] crash_message 失败，使用兜底文案: %s", exc)
+            message = f"录制进程意外退出（exit={exit_code}）"
+        self.video_path = ""
+        self.is_recording = False
+        _log.error("[录制] FFmpeg 已退出（exit=%s），录制状态收口: %s", exit_code, message)
+        return message
+
     def start_export(
         self,
         start_sec: float,

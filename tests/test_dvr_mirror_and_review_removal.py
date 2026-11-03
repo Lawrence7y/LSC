@@ -328,3 +328,24 @@ def test_shutdown_no_longer_cleans_review_streamers() -> None:
     shutdown = ROOM_HANDLER.split("def shutdown_room_handlers", 1)[1].split("stop_all_shared", 1)[0]
     assert "clear_items()" in shutdown
     assert "mse_streamers_stopped" in shutdown
+
+
+def test_capture_dvr_copy_output_applies_aac_adtstoasc() -> None:
+    """DVR 镜像走 `-c copy`，音频字节原样搬进 MP4，必须剥离 ADTS 头。
+
+    2026-11-04 实机复现（本地 HLS，默认设置）：ffmpeg 在 muxing 阶段报
+        Malformed AAC bitstream detected: use the audio bitstream filter
+        'aac_adtstoasc' to fix it [aost#1:1/copy]
+    并以 4294967295 退出 —— **主输出和镜像一起死**，录制文件停在一帧不到。
+    主输出重编码时会自动写 ASC，镜像不会，所以 filter 只加镜像那条。
+
+    没被发现的原因是没有录制心跳（见 `HeadlessRecordingController.tick`）；
+    补上心跳后这条立刻暴露，修好后实测两路文件持续增长。
+    """
+    body = CAPTURE.split("def start(self, url: str", 1)[1]
+    anchor = body.index('"empty_moov+default_base_moof+frag_keyframe"')
+    dvr_start = body.rindex("if dvr_path:", 0, anchor)
+    assert '"-bsf:a", "aac_adtstoasc",' in body[dvr_start:anchor], (
+        "DVR 镜像的 copy 输出缺少 aac_adtstoasc —— 直播源 AAC 是 ADTS 封装，"
+        "原样 copy 进 mp4 会让整个 ffmpeg 进程失败"
+    )

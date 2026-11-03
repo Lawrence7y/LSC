@@ -465,10 +465,24 @@ class StreamCapture:
         # 与主输出同为 MP4，但走 empty_moov + frag_keyframe，让 moov 一次写定、边录边可解析
         # （主输出需要 moov 持续更新以便 OCR 抽帧，不能改）。镜像缺失/失败只影响回看，
         # 由 dvr_mirror_enabled 与 _resolve_dvr_output_path 的可写预检保证不牵动主输出。
+        #
+        # ⚠️ **`-bsf:a aac_adtstoasc` 是这条 copy 输出的必需品**
+        # （2026-11-04 实机复现）。直播源里的 AAC 是 ADTS 封装（每帧 7 字节头），
+        # MP4 容器要的是 ASC/raw。主输出重编码时会自动写 ASC，所以没问题；
+        # 镜像走 `-c copy`，音频字节原样搬运 ⇒ FFmpeg 在 muxing 阶段报
+        #   `Malformed AAC bitstream detected: use the audio bitstream
+        #    filter 'aac_adtstoasc' to fix it [aost#1:1/copy]`
+        # 并以 4294967295 退出 —— **两个输出一起死**，录制文件停在一帧不到。
+        #
+        # 现场之所以没被发现：当时 `HeadlessRecordingController` 没有 `tick()`，
+        # 没有任何进程存活检测（见 controller.tick 的注释）。修复心跳后立刻暴露。
+        #
+        # 只作用于镜像这条；主输出重编码不需要（加了也只是空转，但没必要）。
         dvr_path = self._resolve_dvr_output_path(output_path)
         if dvr_path:
             cmd += [
                 "-c", "copy",
+                "-bsf:a", "aac_adtstoasc",
                 "-f", "mp4",
                 "-movflags", "empty_moov+default_base_moof+frag_keyframe",
                 dvr_path,
