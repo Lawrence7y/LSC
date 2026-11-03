@@ -2,6 +2,28 @@
 
 ## v1.6.0 (计划中，2026-09-18 起在本分支累积)
 
+### 评估（P2 · SEC-03：Electron 升级，本轮不做）
+
+计划 PR-3.3 · SEC-03 / D-06。**本轮不升级，只交付评估结论与可执行路径。**
+
+现状：Electron 30.5.1（Chromium 124，已停止维护）→ 官方源当前 latest 45.2.1、
+44-x-y 线 44.10.1。即 **跨 14 个大版本**。
+
+不做的理由（详见 `docs/reports/electron-upgrade-assessment-20261103.md`）：
+
+1. **无法验证**。SEC-03 的验收要求「E2E 通过 + Windows 打包产物可安装运行」，
+   本会话没有 Electron 运行环境也产不出安装包 —— 升了等于交付一个未经验证的运行时。
+2. **风险不对称**。留在 30 的风险是"已知的旧 Chromium"；盲升的风险是
+   "未知的 MSE / CSP / IPC / builder 行为变化"，影响面覆盖全部核心功能。
+3. **不是孤立的版本号**。`electron-builder` 24→26、`vite` 5→7、`vitest` 1→3
+   需同批处理，是一次依赖矩阵重构。
+
+评估文档给出了分四步、每步可单独回滚的升级路径（先升工具链 → 再升到 44.x
+重点回归 MSE/CSP/setAspectRatio/开机自启 → 产出安装包在干净 Windows 上 E2E →
+稳定后再考虑 45.x）。
+
+`package.json` / `package-lock.json` **未改动**。
+
 ### 修复（P1 · SEC-01 / SEC-02：Cookie 加密与浏览器导入）
 
 计划 PR-3.2 · SEC-01 / SEC-02 / D-09。

@@ -337,3 +337,18 @@ queue_export (export_handlers) → orchestrator.start_export
 `pywin32` 在本机已安装，因此「DPAPI 真实加密路径」只做了单元级模拟
 （`_encrypt_dpapi` 打桩）。真实 DPAPI 往返（加密后能解密、跨进程可读）
 需要在一台未安装 pywin32 或全新 Windows 账户上验证。
+
+## 14. 阶段 3 · SEC-03 Electron 升级（评估，本轮不执行）
+
+**结论：不升级，只交付评估文档**（`docs/reports/electron-upgrade-assessment-20261103.md`）。
+
+| 项 | 值 |
+|---|---|
+| 当前 | Electron **30.5.1**（Chromium 124，已停止维护） |
+| 目标（计划 D-06） | 不低于 44.9.0；官方源 latest 为 **45.2.1** |
+| 跨度 | **14 个大版本** |
+| 未做的原因 | 无法验证（无 Electron 运行环境、产不出安装包）；风险不对称；需连同 electron-builder/vite/vitest 一起重构 |
+| 本轮改动 | `package.json` / `package-lock.json` **未动** |
+
+评估文档含主进程 API 使用统计（33 处 `ipcMain.handle`、21 处 `app.getPath` 等）
+与分四步、每步可回滚的升级路径。
