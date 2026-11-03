@@ -622,3 +622,38 @@ __all__ = [
     "merge_ranges",
     "uncovered_ranges",
 ]
+
+
+def resolve_analysis_source(
+    *,
+    output_path: str,
+    is_file,
+    duration_fn,
+) -> tuple[str, float]:
+    """定位持续分析要读的录制文件，返回 ``(path, duration)``。
+
+    从 `room_handler._continuous_analysis_loop` 内嵌的 `_get_recording_file_info`
+    抽出（MNT-02）。原实现是闭包，依赖 `manager.get_room(room_id)` 与模块级
+    `_get_video_duration`；这里把两者做成参数，逻辑本身保持不变。
+
+    为什么要试 `.tmp` 变体：录制进行中主路径可能还不存在（FFmpeg 先写临时名），
+    但分析要能跟上实时进度 —— 找不到主文件就往临时名找。
+
+    返回 ``(None, 0.0)`` 的语义是「这一轮没有可分析的文件」，
+    调用方据此跳过本轮而不是报错。
+    """
+    if not output_path:
+        return "", 0.0
+    if is_file(output_path):
+        dur = duration_fn(output_path)
+        if dur > 0:
+            return output_path, dur
+    import os as _os
+
+    base, ext = _os.path.splitext(output_path)
+    for candidate in (output_path + '.tmp', base + '.tmp', output_path + '.tmp' + ext):
+        if is_file(candidate):
+            dur = duration_fn(candidate)
+            if dur > 0:
+                return candidate, dur
+    return "", 0.0

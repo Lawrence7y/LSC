@@ -726,3 +726,75 @@ def test_wrong_start_never_precise_when_visual_agreement_is_low() -> None:
         start_delta=0.2,
         end_delta=0.3,
     ) == "precise"
+
+
+# ── MNT-02：resolve_analysis_source ─────────────────────────────────
+
+
+class TestResolveAnalysisSource:
+    """从 `_continuous_analysis_loop` 内嵌闭包抽出的纯函数。
+
+    抽出的目的是让「这一轮分析哪个文件」这条判定可以脱离巨型闭包单测。
+    """
+
+    def test_returns_empty_when_no_path(self):
+        from continuous_finalization import resolve_analysis_source
+
+        assert resolve_analysis_source(
+            output_path="", is_file=lambda p: True, duration_fn=lambda p: 100.0
+        ) == ("", 0.0)
+
+    def test_prefers_main_file(self):
+        from continuous_finalization import resolve_analysis_source
+
+        path, dur = resolve_analysis_source(
+            output_path="/rec/a.mp4",
+            is_file=lambda p: p == "/rec/a.mp4",
+            duration_fn=lambda p: 42.0,
+        )
+        assert (path, dur) == ("/rec/a.mp4", 42.0)
+
+    def test_falls_back_to_tmp_variants(self):
+        """录制进行中主文件可能还不存在，FFmpeg 先写临时名。
+
+        分析要能跟上实时进度，所以找不到主文件就往三个 `.tmp` 变体找。
+        """
+        from continuous_finalization import resolve_analysis_source
+
+        # 第三个变体是 path + ".tmp" + ext（原实现的写法），即 a.mp4.tmp.mp4
+        for tmp in ("/rec/a.mp4.tmp", "/rec/a.tmp", "/rec/a.mp4.tmp.mp4"):
+            path, dur = resolve_analysis_source(
+                output_path="/rec/a.mp4",
+                is_file=lambda p, t=tmp: p == t,
+                duration_fn=lambda p: 7.0,
+            )
+            assert path == tmp, f"{tmp} 未被识别"
+            assert dur == 7.0
+
+    def test_main_file_with_zero_duration_falls_through(self):
+        """主文件存在但时长探测失败（正在写）→ 继续找 .tmp。"""
+        from continuous_finalization import resolve_analysis_source
+
+        path, dur = resolve_analysis_source(
+            output_path="/rec/a.mp4",
+            is_file=lambda p: True,
+            duration_fn=lambda p: 0.0 if p == "/rec/a.mp4" else 5.0,
+        )
+        assert path.endswith(".tmp") and dur == 5.0
+
+    def test_returns_empty_when_nothing_usable(self):
+        from continuous_finalization import resolve_analysis_source
+
+        assert resolve_analysis_source(
+            output_path="/rec/a.mp4", is_file=lambda p: False, duration_fn=lambda p: 1.0
+        ) == ("", 0.0)
+
+    def test_loop_uses_the_extracted_function(self):
+        """主循环必须调用抽出的函数，不能再有内嵌副本。"""
+        from pathlib import Path
+
+        src = Path(__file__).resolve().parents[1] / "python-backend" / "handlers" / "room_handler.py"
+        text = src.read_text(encoding="utf-8")
+        start = text.index("def _get_recording_file_info():")
+        body = text[start:start + 700]
+        assert "resolve_analysis_source(" in body

@@ -31,6 +31,7 @@ from continuous_finalization import (
     classify_boundary_quality,
     finalization_requires_full_rescan,
     merge_ranges,
+    resolve_analysis_source,
     uncovered_ranges,
 )
 from persistence import (
@@ -8599,21 +8600,17 @@ def register_room_handlers(server, bridge):
         }
         scan_done_event = asyncio.Event()
         def _get_recording_file_info():
+            # 逻辑已抽到 continuous_finalization.resolve_analysis_source（MNT-02），
+            # 这里只做依赖绑定（room 查找 + 时长探测）。
             room = manager.get_room(room_id)
             if room is None or not room.record_output_path:
                 return None, 0.0
-            path = room.record_output_path
-            if os.path.isfile(path):
-                dur = _get_video_duration(path)
-                if dur > 0:
-                    return path, dur
-            base, ext = os.path.splitext(path)
-            for candidate in (path + '.tmp', base + '.tmp', path + '.tmp' + ext):
-                if os.path.isfile(candidate):
-                    dur = _get_video_duration(candidate)
-                    if dur > 0:
-                        return candidate, dur
-            return None, 0.0
+            path, dur = resolve_analysis_source(
+                output_path=room.record_output_path,
+                is_file=os.path.isfile,
+                duration_fn=_get_video_duration,
+            )
+            return (path or None), dur
         def _ensure_finalization_plan(
             state: dict[str, Any],
             final_duration: float,
