@@ -9,7 +9,7 @@
 ![frontend](https://img.shields.io/badge/frontend-Electron%20%2B%20React%20%2B%20TypeScript-61DAFB)
 ![backend](https://img.shields.io/badge/backend-Python%20%2B%20FFmpeg-3776AB)
 
-面向电竞 / 多视角直播场景：支持 **12 路并发录制**、**4 路并发预览**、墙钟精确切片、音频互相关多视角对齐，以及无畏契约（Valorant）等场景的 **AI 持续高光分析**，可一键生成剪映草稿继续精剪。
+面向电竞 / 多视角直播场景：支持 **12 路并发录制**、**4 路并发预览**（预览受解码与资源限制，录制不受此限）、墙钟精确切片、音频互相关多视角对齐，以及无畏契约（Valorant）等场景的 **AI 持续高光分析**，可一键生成剪映草稿继续精剪。
 
 📦 下载安装包：[GitHub Releases](https://github.com/Lawrence7y/LSC/releases) · 📖 隐私说明：[PRIVACY.md](./PRIVACY.md)
 

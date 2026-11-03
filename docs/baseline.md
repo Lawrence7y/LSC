@@ -24,7 +24,7 @@
 
 | 项 | 基线（本次实测） | 说明 |
 |---|---|---|
-| `pytest` | **2431 passed / 0 failed / 1 skipped**（164s） | 阶段 0 基线 2272 → BUG-02 +9 → BUG-03 +8 → BUG-01 +19 → 阶段 2 +41，1 条修正 |
+| `pytest` | **2436 passed / 0 failed / 1 skipped**（202s） | 阶段 0 基线 2272 → BUG-02 +9 → BUG-03 +8 → BUG-01 +19 → 阶段 2 +41，1 条修正 |
 | Python 覆盖率 | **64.90%**（29700 语句 / 10425 未覆盖） | 合并 `--cov=lsc --cov=python-backend`；`room_handler.py` 40%、`room_utils.py` 18%、`main.py` 34% |
 | `vitest run` | **50 文件 / 607 用例全过**（26s） | 阶段 0 时 44/557；BUG-03 +3、BUG-01 +3、阶段 2 +3 |
 | `tsc --noEmit`（renderer） | **0 错误** | |
@@ -550,3 +550,14 @@ queue_export (export_handlers) → orchestrator.start_export
 **S-09 的关键事实**：7 个 `_v2` 开关里只有总闸是 False，其余 6 个全是 True；
 `ingest_supervisor_v2` 还不受总闸约束（生产开着）。「V2 默认关闭」这句话
 只对解析/候选/租约链成立。
+
+### 20.4 S-17 / S-18（2026-11-04）
+
+| 条目 | 结果 |
+|---|---|
+| S-17 路数口径 | 文档补说明：12 路录制 / 4 路预览 / 6 路同屏是**三个不同维度**，不矛盾 |
+| S-18 录制镜像 | **评估**：共享进样（生产默认）不产出镜像，所以「磁盘翻倍」不成立；未改代码 |
+| 新增守卫 | `test_phase6_pipeline_and_shared_ingest.py` 增至 14 条 |
+
+**S-18 关键事实**：`dvr_mirror_enabled=True` 只在 `StreamCapture` 路径生效；
+共享进样零 `dvr` 代码。生产下该开关空转。

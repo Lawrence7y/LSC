@@ -101,3 +101,50 @@ def test_settings_ui_marks_shared_ingest_recommended() -> None:
     ui = (ROOT / "lsc-electron" / "src" / "pages" / "Settings" / "index.tsx").read_text(encoding="utf-8")
     assert "共享进样（推荐开启）" in ui
     assert "旧模式" in ui
+
+
+# ── S-17：三个路数维度 ──────────────────────────────────────────────
+
+
+def test_room_and_preview_limits_are_distinct() -> None:
+    """12 路录制 / 4 路预览 / 6 路同屏是**三个不同维度**，不是矛盾。
+
+    把它们混为一谈会让人以为「产品说 6 路同屏，代码却只给 4 路预览」是缺陷。
+    """
+    orch = (ROOT / "lsc" / "core" / "orchestrator.py").read_text(encoding="utf-8")
+    assert re.search(r"^MAX_ROOMS\s*=\s*12", orch, re.M)
+    assert re.search(r"^MAX_CONCURRENT_PREVIEWS\s*=\s*4", orch, re.M)
+
+
+def test_docs_explain_the_three_dimensions() -> None:
+    doc = (ROOT / "docs" / "PRODUCT_DESCRIPTION.md").read_text(encoding="utf-8")
+    assert "12 路" in doc and "4 路" in doc
+    # 必须说明是不同维度，而不是并列两个数字
+    assert "不同维度" in doc
+
+
+# ── S-18：录制镜像只在 StreamCapture 路径生效 ───────────────────────
+
+
+def test_shared_ingest_does_not_produce_dvr_mirror() -> None:
+    """共享进样（生产默认）不产出 `.dvr.mp4` 镜像。
+
+    所以「镜像让磁盘写入量翻倍」在**生产配置下不成立** —— 这一点必须钉住，
+    否则会有人按计划描述去删一个本来就没在跑的功能，或反过来以为它在跑。
+    """
+    shared = (ROOT / "lsc" / "core" / "services" / "shared_ingest.py").read_text(encoding="utf-8")
+    assert "dvr_mirror" not in shared
+    assert "_DVR_MIRROR_SUFFIX" not in shared
+
+
+def test_dvr_mirror_only_in_stream_capture() -> None:
+    capture = (ROOT / "lsc" / "recorder" / "capture.py").read_text(encoding="utf-8")
+    assert "dvr_mirror_enabled" in capture
+    assert "_DVR_MIRROR_SUFFIX" in capture
+
+
+def test_dvr_mirror_assessment_exists() -> None:
+    report = ROOT / "docs" / "reports" / "dvr-mirror-assessment-20261104.md"
+    assert report.is_file()
+    text = report.read_text(encoding="utf-8")
+    assert "共享进样" in text and "不产出" in text
