@@ -17,12 +17,13 @@ import { useAppStore } from '@/store/appStore'
 import { useKeyboardShortcuts, PLAYBACK_RATE_STEPS, type PlaybackRate } from '@/hooks/useKeyboardShortcuts'
 import { useUiPref } from '@/hooks/useUiPref'
 import { sortRooms } from '@/utils/roomSort'
+import { buildTimelineHighlights } from '@/utils/timelineHighlights'
 import { RoomCard } from './components/RoomCard'
 import { ControlBar } from './components/ControlBar'
 import { ClipList, getClipStableId, type ExportProgressInfo } from './components/ClipList'
 import { RefreshButton } from './components/RefreshButton'
 import { Onboarding } from './components/Onboarding'
-import { ClipSegment, ContinuousAnalysisStatus, TimelineHighlightBand, JianyingDraftResult } from '@/types'
+import { ClipSegment, ContinuousAnalysisStatus, JianyingDraftResult } from '@/types'
 import { EXPORT_PRESETS, getDefaultPreset } from '@/services/exportPresets'
 import { useAutoResetFlag } from '@/hooks/useAutoResetFlag'
 import { formatClipDuration, formatTime } from '@/utils/time'
@@ -676,40 +677,11 @@ export default function Workbench() {
     if (nextOut !== commonMarkOutRef.current) setCommonMarkOut(nextOut)
   }, [timelineContext?.timeline_id, referenceRoomId, rooms])
 
-  const timelineHighlights = useMemo((): TimelineHighlightBand[] => {
-    const out: TimelineHighlightBand[] = []
-    for (const c of clips) {
-      if (!c.is_ai_highlight) continue
-      // 无公共轴（失效/未对齐）时 AI 切片不显示：其坐标（录制秒/旧公共轴）与
-      // 当前预览轴错位，点击回放必然 seek 出缓冲 → "时间线回放不能用"。
-      if (!commonMode || !timelineContext) continue
-      let start = c.common_start ?? c.start
-      let end = c.common_end ?? c.end
-      if (c.room_id && c.common_start == null) {
-        try {
-          // AI 切片的 start/end 是录制文件时间轴（recording）
-          start = recordingToCommon(timelineContext, c.room_id, c.start)
-          end = recordingToCommon(timelineContext, c.room_id, c.end)
-        } catch {
-          continue
-        }
-      }
-      // 推断边界精度：audio_pending 为音频粗定位，其余为 OCR 精确定位
-      const precision = c.confirm_status === 'audio_pending' ? 'audio_approximate' : 'ocr_exact'
-      out.push({
-        id: c.clip_id || `${c.room_id}-${start}`,
-        start,
-        end,
-        reason: c.highlight_reason,
-        score: c.highlight_score,
-        label: c.label,
-        confirm_status: c.confirm_status,
-        boundary_precision: precision,
-        room_id: c.room_id || undefined,
-      })
-    }
-    return out
-  }, [clips, commonMode, timelineContext])
+  // MNT-03：色带构造抽到 `utils/timelineHighlights`（含"无公共轴不画"等判据用例）。
+  const timelineHighlights = useMemo(
+    () => buildTimelineHighlights({ clips, commonMode, timelineContext, recordingToCommon }),
+    [clips, commonMode, timelineContext],
+  )
 
   // 预生成每房 detectedRounds 的稳定引用，避免每次渲染重建数组击穿 RoomCard 的 memo
   const detectedRoundsByRoom = useMemo(() => {
