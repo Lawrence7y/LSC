@@ -16,6 +16,7 @@ import {
 import { useAppStore } from '@/store/appStore'
 import { useKeyboardShortcuts, PLAYBACK_RATE_STEPS, type PlaybackRate } from '@/hooks/useKeyboardShortcuts'
 import { useUiPref } from '@/hooks/useUiPref'
+import { sortRooms } from '@/utils/roomSort'
 import { RoomCard } from './components/RoomCard'
 import { ControlBar } from './components/ControlBar'
 import { ClipList, getClipStableId, type ExportProgressInfo } from './components/ClipList'
@@ -4197,20 +4198,8 @@ export default function Workbench() {
     return map
   }, [rooms])
 
-  // Sort rooms (memoize to prevent new array reference on every render)
-  const sortedRooms = useMemo(() => [...rooms].sort((a, b) => {
-    switch (sortBy) {
-      case 'status':
-        return (a.is_recording ? -1 : 1) - (b.is_recording ? -1 : 1) ||
-               (a.is_connected ? -1 : 1) - (b.is_connected ? -1 : 1)
-      case 'platform':
-        return (a.platform_name || '').localeCompare(b.platform_name || '')
-      case 'name':
-        return (a.streamer_name || '').localeCompare(b.streamer_name || '')
-      default:
-        return 0
-    }
-  }), [rooms, sortBy])
+  // MNT-03：排序规则抽到 `utils/roomSort`（含"不得原地 sort"与状态优先级用例）。
+  const sortedRooms = useMemo(() => sortRooms(rooms, sortBy), [rooms, sortBy])
 
   // ── 工作区全局快捷键 ──
   const handleWorkbenchShortcut = useCallback(
