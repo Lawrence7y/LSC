@@ -39,6 +39,62 @@ _log = logging.getLogger('lsc.handlers')
 _MIN_ROOMS_FOR_TIMELINE = 2
 
 
+def resolve_timeline_action(
+    *,
+    room_id: str,
+    ctx: Any,
+    act: str,
+) -> dict[str, Any]:
+    """断/删房间时公共时间轴该整组失效还是保留。
+
+    `act` 取 `"disconnect"` 或 `"remove"` —— 两者判据**完全一致**，
+    只有 reason 文案与广播里的动词不同。抽成一处是为了防止两边漂移：
+    `remove_room` 原来是照着 `disconnect_room` 抄的，任何一边改了判据
+    （比如把 `< 2` 改成 `< 1`）都不会有人发现。
+
+    返回 ``{'invalidated': bool, 'reason': str}``。两套 reason 命名
+    （`invalidate_timeline` 用的 `invalidate_reason` vs 返回给调用方的
+    `reason`）都在这里收口。
+    """
+    if ctx is None:
+        return {'invalidated': False, 'reason': 'no_timeline'}
+    suffix = "disconnected" if act == "disconnect" else "removed"
+    if ctx.reference_room_id == room_id:
+        return {
+            'invalidated': True,
+            'reason': f'reference_room_{suffix}',
+            'invalidate_reason': f'reference_{suffix}:{room_id}',
+            'timeline_id': ctx.timeline_id,
+        }
+    remaining = [rid for rid in ctx.room_snapshots if rid != room_id]
+    if len(remaining) < _MIN_ROOMS_FOR_TIMELINE:
+        return {
+            'invalidated': True,
+            'reason': 'insufficient_rooms',
+            'invalidate_reason': (
+                f'rooms_below_minimum{"_removal" if act == "remove" else ""}:{room_id}'
+            ),
+            'timeline_id': ctx.timeline_id,
+        }
+    return {
+        'invalidated': False,
+        'reason': 'room_removed_from_group',
+        'remaining': remaining,
+        'timeline_id': ctx.timeline_id,
+    }
+
+
+def timeline_action_message(action: dict[str, Any], act: str) -> str:
+    """把 `resolve_timeline_action` 的结果翻成给用户看的一句话。"""
+    if str(action.get('reason', '')).startswith('reference_room'):
+        return (
+            "参考房断开，公共时间轴已失效，请重新一键对齐"
+            if act == "disconnect"
+            else "参考房被移除，公共时间轴已失效，请重新一键对齐"
+        )
+    return "对齐组房间不足 2 个，公共时间轴已失效，请重新一键对齐"
+
+
 def register_room_lifecycle_handlers(
     server,
     *,
@@ -53,6 +109,8 @@ def register_room_lifecycle_handlers(
     get_timeline_service: Callable[[], Any],
     load_settings: Callable[[], dict],
     error_response: Callable[[Exception], dict],
+    clear_authority_snapshot: Callable[[str], None] | None = None,
+    forget_room_registries: Callable[[str], None] | None = None,
 ) -> None:
     """注册房间增删与连接 handlers。
 
@@ -206,41 +264,33 @@ def register_room_lifecycle_handlers(
         def _soft_disconnect():
             svc = get_timeline_service()
             ctx = svc.get_active_timeline_for_room(room_id)
-            if ctx is None:
-                return {'invalidated': False, 'reason': 'no_timeline'}
-            # 检查断开的房间是否为参考房
-            if ctx.reference_room_id == room_id:
-                svc.invalidate_timeline(ctx.timeline_id, f"reference_disconnected:{room_id}")
-                return {'invalidated': True, 'reason': 'reference_room_disconnected'}
-            # 检查剩余的活跃房间数量（排除当前断房的 timeline 绑定）
-            remaining = [rid for rid in ctx.room_snapshots if rid != room_id]
-            if len(remaining) < _MIN_ROOMS_FOR_TIMELINE:
-                svc.invalidate_timeline(ctx.timeline_id, f"rooms_below_minimum:{room_id}")
-                return {'invalidated': True, 'reason': 'insufficient_rooms'}
-            # 非参考房且剩余 >=2：仅清除该房间的 align_group_id，保留 TimelineContext
-            room = manager.get_room(room_id)
-            if room is not None:
-                room.align_group_id = ''
-                room.content_offset = 0.0
-            _log.info(
-                "非参考房断开，保留公共轴: room_id=%s, timeline_id=%s, remaining=%d",
-                room_id, ctx.timeline_id, len(remaining),
-            )
-            return {'invalidated': False, 'reason': 'room_removed_from_group'}
+            action = resolve_timeline_action(room_id=room_id, ctx=ctx, act="disconnect")
+            if action.get('invalidated'):
+                svc.invalidate_timeline(action['timeline_id'], action['invalidate_reason'])
+                return action
+            if action['reason'] != 'no_timeline':
+                # 非参考房且剩余 >=2：仅清除该房间的 align_group_id，保留 TimelineContext
+                room = manager.get_room(room_id)
+                if room is not None:
+                    room.align_group_id = ''
+                    room.content_offset = 0.0
+                _log.info(
+                    "非参考房断开，保留公共轴: room_id=%s, timeline_id=%s, remaining=%d",
+                    room_id, action['timeline_id'], len(action.get('remaining', [])),
+                )
+            return action
 
         try:
             result = await asyncio.get_running_loop().run_in_executor(
                 bridge_executor, lambda: bridge.manager.call(_soft_disconnect),
             )
             if result.get('invalidated'):
-                _invalidate_msg = (
-                    "参考房断开，公共时间轴已失效，请重新一键对齐"
-                    if result.get('reason') == 'reference_room_disconnected'
-                    else "对齐组房间不足 2 个，公共时间轴已失效，请重新一键对齐"
-                )
                 bridge.queue_broadcast({
                     'type': 'timeline_invalidated_broadcast',
-                    'data': {'message': _invalidate_msg, 'reason': result.get('reason')},
+                    'data': {
+                        'message': timeline_action_message(result, "disconnect"),
+                        'reason': result.get('reason'),
+                    },
                 })
             else:
                 _log.info("断房保留公共轴: room_id=%s, msg=%s", room_id, result.get('reason'))
@@ -258,4 +308,83 @@ def register_room_lifecycle_handlers(
         manager.submit(manager.disconnect_room, room_id)
         broadcast_rooms(force=True)
         _log.info("断开连接指令已提交: room_id=%s", room_id)
+        return {'success': True}
+
+    @server.on('remove_room')
+    async def handle_remove_room(data):
+        """移除指定房间。
+
+        与 `disconnect_room` 共用同一套时间轴软失效判据
+        （`resolve_timeline_action`），差别只有 reason 文案与末尾动作
+        （这里是 `remove_room` 而不是 `disconnect_room`）。
+        """
+        room_id = data.get('room_id')
+        if not room_id:
+            return {'error': 'room_id is required'}
+        _log.info("移除房间: room_id=%s", room_id)
+        # 终态权威快照与切片账本一并清掉：缺这一步时反复增删房间会让这些
+        # 注册表只增不减（长挂机内存累积），且重新加入同名房间会继承上一场的
+        # "已删除 tombstone / 已入列键"从而吞掉广播。
+        if clear_authority_snapshot is not None:
+            clear_authority_snapshot(room_id)
+        if forget_room_registries is not None:
+            forget_room_registries(room_id)
+
+        stale_streamer = preview_stream_registry().pop(room_id)
+        if stale_streamer is not None:
+            _log.info("清理移除房间的 MSE streamer: room_id=%s", room_id)
+
+            def _stop_streamer():
+                try:
+                    stale_streamer.stop()
+                except Exception as exc:
+                    _log.debug("停止 streamer 失败 (remove): %s", exc)
+
+            await asyncio.get_running_loop().run_in_executor(bridge_executor, _stop_streamer)
+            stop_idle_shared_ingest(room_id, reason="room removed")
+
+        def _soft_remove():
+            svc = get_timeline_service()
+            ctx = svc.get_active_timeline_for_room(room_id)
+            action = resolve_timeline_action(room_id=room_id, ctx=ctx, act="remove")
+            if action.get('invalidated'):
+                svc.invalidate_timeline(action['timeline_id'], action['invalidate_reason'])
+                return action
+            if action['reason'] != 'no_timeline':
+                room = manager.get_room(room_id)
+                if room is not None:
+                    room.align_group_id = ''
+                    room.content_offset = 0.0
+            return action
+
+        try:
+            result = await asyncio.get_running_loop().run_in_executor(
+                bridge_executor, lambda: bridge.manager.call(_soft_remove),
+            )
+            if result.get('invalidated'):
+                bridge.queue_broadcast({
+                    'type': 'timeline_invalidated_broadcast',
+                    'data': {
+                        'message': timeline_action_message(result, "remove"),
+                        'reason': result.get('reason'),
+                    },
+                })
+            else:
+                bridge.queue_broadcast({
+                    'type': 'timeline_room_removed',
+                    'data': {
+                        'room_id': room_id,
+                        'message': f'已移除房间 {room_id[:8]}...，公共时间轴仍可用',
+                    },
+                })
+        except Exception as exc:
+            _log.warning("软移除判断失败，回退全组失效: room_id=%s, error=%s", room_id, exc)
+            invalidate_room_timeline(room_id, reason=f"room_removed_fallback:{room_id}")
+
+        await asyncio.get_running_loop().run_in_executor(
+            bridge_executor, lambda: bridge.manager.call(manager.remove_room, room_id),
+        )
+        broadcast_rooms()
+        persist_rooms(manager)
+        _log.info("房间已移除: room_id=%s", room_id)
         return {'success': True}

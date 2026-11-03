@@ -5522,79 +5522,6 @@ def register_room_handlers(server, bridge):
                 _log.error("重启预览失败: room_id=%s, error=%s", room_id, exc)
         _broadcast_rooms()
         return {'success': True}
-    @server.on('remove_room')
-    async def handle_remove_room(data):
-        """移除指定房间。"""
-        room_id = data.get('room_id')
-        if not room_id:
-            return {'error': 'room_id is required'}
-        _log.info("移除房间: room_id=%s", room_id)
-        # 房间被移除：终态权威快照一并清掉，避免房间重新加入后旧快照被当成权威集合。
-        _clear_authority_snapshot(room_id)
-        # 同时注销该房间按 room:round_key / room_id 登记的切片账本与标签计数器。
-        # 缺这一步时，反复增删房间会让这些注册表只增不减（长挂机内存累积），
-        # 且重新加入同名房间会继承上一场的"已删除 tombstone / 已入列键"从而吞掉广播。
-        _forget_room_registries(room_id)
-        stale_streamer = _preview_stream_registry().pop(room_id)
-        if stale_streamer is not None:
-            _log.info("清理移除房间的 MSE streamer: room_id=%s", room_id)
-            def _stop_streamer():
-                try:
-                    stale_streamer.stop()
-                except Exception as exc:
-                    _log.debug("停止 streamer 失败 (remove): %s", exc)
-            await asyncio.get_running_loop().run_in_executor(_bridge_executor, _stop_streamer)
-            _stop_idle_shared_ingest(room_id, reason="room removed")
-        # 房间移除时：采用与 disconnect 相同的软失效策略
-        def _soft_remove():
-            svc = get_timeline_service()
-            ctx = svc.get_active_timeline_for_room(room_id)
-            if ctx is None:
-                return {'invalidated': False, 'reason': 'no_timeline'}
-            if ctx.reference_room_id == room_id:
-                svc.invalidate_timeline(ctx.timeline_id, f"reference_removed:{room_id}")
-                return {'invalidated': True, 'reason': 'reference_room_removed'}
-            remaining = [rid for rid in ctx.room_snapshots if rid != room_id]
-            if len(remaining) < 2:
-                svc.invalidate_timeline(ctx.timeline_id, f"rooms_below_minimum_removal:{room_id}")
-                return {'invalidated': True, 'reason': 'insufficient_rooms'}
-            room = manager.get_room(room_id)
-            if room is not None:
-                room.align_group_id = ''
-                room.content_offset = 0.0
-            return {'invalidated': False, 'reason': 'room_removed_from_group'}
-        try:
-            result = await asyncio.get_running_loop().run_in_executor(
-                _bridge_executor, lambda: bridge.manager.call(_soft_remove),
-            )
-            if result.get('invalidated'):
-                _invalidate_msg = (
-                    "参考房被移除，公共时间轴已失效，请重新一键对齐"
-                    if result.get('reason') == 'reference_room_removed'
-                    else "对齐组房间不足 2 个，公共时间轴已失效，请重新一键对齐"
-                )
-                bridge.queue_broadcast({
-                    'type': 'timeline_invalidated_broadcast',
-                    'data': {'message': _invalidate_msg, 'reason': result.get('reason')},
-                })
-            else:
-                bridge.queue_broadcast({
-                    'type': 'timeline_room_removed',
-                    'data': {
-                        'room_id': room_id,
-                        'message': f'已移除房间 {room_id[:8]}...，公共时间轴仍可用',
-                    },
-                })
-        except Exception as exc:
-            _log.warning("软移除判断失败，回退全组失效: room_id=%s, error=%s", room_id, exc)
-            _invalidate_room_timeline(room_id, reason=f"room_removed_fallback:{room_id}")
-        await asyncio.get_running_loop().run_in_executor(
-            _bridge_executor, lambda: bridge.manager.call(manager.remove_room, room_id)
-        )
-        _broadcast_rooms()
-        _persist_current_rooms(manager)
-        _log.info("房间已移除: room_id=%s", room_id)
-        return {'success': True}
     @server.on('enable_preview')
     async def handle_enable_preview(data):
         """开启/关闭房间预览（支持 qt / electron / mse 模式）。"""
@@ -10257,6 +10184,8 @@ def register_room_handlers(server, bridge):
         get_timeline_service=_get_timeline_service,
         load_settings=load_settings,
         error_response=_error_response,
+        clear_authority_snapshot=_clear_authority_snapshot,
+        forget_room_registries=_forget_room_registries,
     )
     from handlers.alignment_handlers import register_alignment_handlers
     register_alignment_handlers(

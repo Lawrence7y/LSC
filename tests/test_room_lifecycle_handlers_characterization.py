@@ -61,9 +61,10 @@ def _register(
         get_room=lambda rid: rooms.get(rid),
         submit=lambda fn, *a: (state['disconnected'].append(a), None)[1],
         disconnect_room=lambda rid: None,
+        remove_room=lambda rid: None,
     )
     bridge = SimpleNamespace(
-        manager=SimpleNamespace(call=lambda fn, *a, **kw: fn()),
+        manager=SimpleNamespace(call=lambda fn, *a, **kw: fn(*(a or ()), **{k: v for k, v in kw.items() if k != 'timeout'})),
         queue_broadcast=lambda payload: state['broadcasts'].append(payload),
     )
 
@@ -261,3 +262,94 @@ def test_disconnect_submits_disconnect_command() -> None:
     server, state, _ = _register(timeline_ctx=None)
     _run(server.handlers['disconnect_room']({'room_id': 'a'}))
     assert state['disconnected'] == [('a',)]
+
+
+# ── remove_room：与 disconnect 共用同一套判据 ───────────────────────
+
+
+def test_remove_requires_room_id() -> None:
+    server, _, _ = _register()
+    assert _run(server.handlers['remove_room']({})) == {'error': 'room_id is required'}
+
+
+def test_remove_reference_room_invalidates_timeline() -> None:
+    server, state, _ = _register(timeline_ctx=_ctx(reference='ref', rooms=('ref', 'b', 'c')))
+    out = _run(server.handlers['remove_room']({'room_id': 'ref'}))
+
+    assert out == {'success': True}
+    reasons = [r for _, r in state['invalidated']]
+    assert any('reference_removed' in str(r) for r in reasons)
+
+
+def test_remove_non_reference_with_enough_rooms_keeps_timeline() -> None:
+    """与 disconnect 同判据：剩余 ≥2 时保留公共轴。"""
+    server, state, rooms = _register(
+        timeline_ctx=_ctx(reference='ref', rooms=('ref', 'a', 'b', 'c')),
+        remaining_rooms=['a'],
+    )
+    _run(server.handlers['remove_room']({'room_id': 'a'}))
+
+    assert not state['invalidated']
+    assert rooms['a'].align_group_id == ''
+    assert rooms['a'].content_offset == 0.0
+
+
+def test_remove_below_minimum_invalidates() -> None:
+    server, state, _ = _register(
+        timeline_ctx=_ctx(reference='ref', rooms=('ref', 'a')),
+        remaining_rooms=['a'],
+    )
+    _run(server.handlers['remove_room']({'room_id': 'a'}))
+
+    reasons = [r for _, r in state['invalidated']]
+    assert any('rooms_below_minimum_removal' in str(r) for r in reasons)
+
+
+def test_remove_calls_registry_cleanup() -> None:
+    """反复增删房间不能让切片账本只增不减（长挂机内存累积）。"""
+    from handlers import room_lifecycle_handlers as rlh
+
+    called = {'authority': [], 'registries': []}
+    server = _S()
+    rlh.register_room_lifecycle_handlers(
+        server,
+        bridge=SimpleNamespace(
+            manager=SimpleNamespace(call=lambda fn, *a, **kw: fn(*(a or ()), **{k: v for k, v in kw.items() if k != 'timeout'})),
+            queue_broadcast=lambda p: None,
+        ),
+        manager=SimpleNamespace(
+            get_room=lambda rid: None, remove_room=lambda rid: None,
+            submit=lambda fn, *a: None,
+        ),
+        bridge_executor=None,
+        broadcast_rooms=lambda **kw: None,
+        persist_rooms=lambda m: None,
+        preview_stream_registry=lambda: _Reg(),
+        stop_idle_shared_ingest=lambda rid, **kw: None,
+        invalidate_room_timeline=lambda rid, **kw: None,
+        get_timeline_service=lambda: SimpleNamespace(
+            get_active_timeline_for_room=lambda rid: None,
+            invalidate_timeline=lambda tid, r: None,
+        ),
+        load_settings=lambda: {'quality': '原画'},
+        error_response=lambda exc: {'success': False},
+        clear_authority_snapshot=lambda rid: called['authority'].append(rid),
+        forget_room_registries=lambda rid: called['registries'].append(rid),
+    )
+    _run(server.handlers['remove_room']({'room_id': 'zzz'}))
+    assert called['authority'] == ['zzz']
+    assert called['registries'] == ['zzz']
+
+
+class _S:
+    def __init__(self): self.handlers = {}
+
+    def on(self, name):
+        def d(fn):
+            self.handlers[name] = fn
+            return fn
+        return d
+
+
+class _Reg:
+    def pop(self, rid): return None
