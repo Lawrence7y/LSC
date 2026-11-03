@@ -94,9 +94,9 @@ def test_all_ok_still_requires_core_and_ffmpeg(monkeypatch) -> None:
 @pytest.mark.parametrize("version,expected_ok", [
     ((3, 10, 0), True),
     ((3, 12, 10), True),
+    ((3, 13, 15), True),   # 2026-11-03 实测可用：依赖全装、全量测试通过
+    ((3, 14, 4), True),
     ((3, 9, 18), False),
-    ((3, 13, 0), False),   # rapidocr-onnxruntime 无 3.13 发行版
-    ((3, 14, 1), False),
 ])
 def test_python_version_supported(version, expected_ok) -> None:
     dm = _load_dependency_manager()
@@ -104,20 +104,29 @@ def test_python_version_supported(version, expected_ok) -> None:
     assert ok is expected_ok
     assert (message == "") is expected_ok
     if not expected_ok:
-        assert "3.10" in message and "3.12" in message, message
+        assert "3.10" in message, message
 
 
 def test_pyproject_requires_python_matches_runtime_guard() -> None:
-    """pyproject 的 requires-python 上界必须与运行时守卫一致。
+    """pyproject 的 requires-python 必须与运行时守卫一致。
 
     两处不一致时，pip 会接受一个运行时守卫会拒绝的解释器（或反之）。
+    上界为 ``None`` 表示刻意不设上界，此时 pyproject 也不得出现 ``<3.x``。
     """
     dm = _load_dependency_manager()
     pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
     lower = f">={dm.PYTHON_MIN[0]}.{dm.PYTHON_MIN[1]}"
-    upper = f"<{dm.PYTHON_MAX_EXCLUSIVE[0]}.{dm.PYTHON_MAX_EXCLUSIVE[1]}"
     assert lower in pyproject, f"pyproject 缺少下界 {lower}"
-    assert upper in pyproject, f"pyproject 缺少上界 {upper}"
+
+    if dm.PYTHON_MAX_EXCLUSIVE is None:
+        requires_line = next(
+            (ln for ln in pyproject.splitlines() if ln.strip().startswith("requires-python")),
+            "",
+        )
+        assert "<" not in requires_line, f"运行时无上界，pyproject 却有: {requires_line}"
+    else:
+        upper = f"<{dm.PYTHON_MAX_EXCLUSIVE[0]}.{dm.PYTHON_MAX_EXCLUSIVE[1]}"
+        assert upper in pyproject, f"pyproject 缺少上界 {upper}"
 
 
 def test_pip_install_refuses_unsupported_python_before_spawning(monkeypatch, tmp_path) -> None:

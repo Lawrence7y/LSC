@@ -25,14 +25,16 @@
 - 这样「跳过」之后拿到的是真正的**降级模式**：录制、预览、对齐、切片、导出可用，
   仅分析功能不可用。
 
-**3. Python 版本上限（D-05 / ENG-03）**
+**3. Python 版本检查（D-05 / ENG-03）— 计划前提被实测推翻**
 
-- `pyproject.toml`：`requires-python = ">=3.10,<3.13"`。上界来自
-  `rapidocr-onnxruntime` 没有 3.13 发行版（BUG-01 的直接原因）。
-- `dependency_manager.py` 新增 `PYTHON_MIN` / `PYTHON_MAX_EXCLUSIVE` 与
-  `python_version_supported()`；`_pip_install_requirements()` 在**启动 pip 之前**
-  先做版本预检，避免用户等 pip 解析完才看到 `No matching distribution`。
-- 守卫 `test_pyproject_requires_python_matches_runtime_guard` 锁住两处一致。
+- 计划称 `rapidocr-onnxruntime` 没有 3.13 发行版。**2026-11-03 在 CPython 3.13.15
+  上实测不成立**：该包解析到 1.4.4 并安装成功，Pillow / rapidocr / cv2 / onnxruntime
+  全部可导入，全量 pytest 在 3.13 上 **2306 passed / 0 failed**。
+- 因此**不设上界**：`requires-python = ">=3.10"`，运行时 `PYTHON_MAX_EXCLUSIVE = None`。
+  人为封顶只会把能跑的版本拒之门外。
+- 保留 `python_version_supported()` 与 `_pip_install_requirements()` 的**安装前版本
+  预检**（下界仍有效），以及 `test_pyproject_requires_python_matches_runtime_guard`
+  ——后者现在校验的是「pyproject 与运行时口径一致」，而不是硬编码某个上界。
 
 **4. 安装失败原因分类（UI-19）**
 

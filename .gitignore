@@ -217,6 +217,9 @@ NVIDIA Corporation/
 # impeccable 设计钩子的本机缓存（工具产物，不入库）
 .impeccable/
 
+# 本机 WSL 运行包装（含绝对路径，仅本机用）
+.wsl-run.sh
+
 # Playwright / browser-tooling captures. Previously only the *.png / *.log
 # inside them were covered by the generic rules above, so a `git add -A` still
 # dragged the page-snapshot YAML and pid files in (see

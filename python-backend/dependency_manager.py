@@ -199,7 +199,17 @@ def _emit_error(phase: str, message: str, *, reason: str = "", hint: str = "") -
 # `rapidocr-onnxruntime` 没有 3.13 的发行版，pip 会报
 # "No matching distribution found" —— 用户看到的却是「请检查网络」。
 PYTHON_MIN = (3, 10)
-PYTHON_MAX_EXCLUSIVE = (3, 13)
+
+# 上界存在的前提是「某个依赖没有更高版本的发行版」时会失败得难以诊断。
+# **2026-11-03 实测推翻了原计划的前提**（计划 D-05 称 rapidocr-onnxruntime
+# 没有 3.13 发行版）：在 CPython 3.13.15 上 `rapidocr-onnxruntime>=1.3,<2`
+# 解析到 1.4.4 并成功安装、可导入；requirements-ai.txt 的其余四项
+# （Pillow / opencv-python-headless / onnxruntime）同样可导入；
+# 全量 pytest 在 3.13 上 **2306 passed / 0 failed**。
+# 因此不再设上界 —— 人为封顶只会把能跑的版本拒之门外。
+# 若要重新引入上界，必须先有「某依赖在某个版本上确实装不上」的可复现证据，
+# 并同步修改 pyproject.toml 的 requires-python（守卫测试会检查两者一致）。
+PYTHON_MAX_EXCLUSIVE: tuple[int, ...] | None = None
 
 
 def python_version_supported(version_info: tuple[int, ...] | None = None) -> tuple[bool, str]:
@@ -207,13 +217,16 @@ def python_version_supported(version_info: tuple[int, ...] | None = None) -> tup
     info = tuple(version_info or sys.version_info[:3])
     cur = info[:3]
     minimum = PYTHON_MIN + (0,)
-    maximum = PYTHON_MAX_EXCLUSIVE + (0,)
-    if cur < minimum or cur >= maximum:
+    if cur < minimum:
+        return False, (
+            f"当前 Python {'.'.join(map(str, cur))} 版本过低，"
+            f"请使用 {PYTHON_MIN[0]}.{PYTHON_MIN[1]} 或更高版本"
+        )
+    if PYTHON_MAX_EXCLUSIVE is not None and cur >= PYTHON_MAX_EXCLUSIVE + (0,):
         upper_inclusive = PYTHON_MAX_EXCLUSIVE[1] - 1
         return False, (
             f"当前 Python {'.'.join(map(str, cur))} 暂不支持，"
-            f"请使用 {PYTHON_MIN[0]}.{PYTHON_MIN[1]}–{PYTHON_MAX_EXCLUSIVE[0]}.{upper_inclusive} "
-            "（OCR 组件尚无更高版本的发版）"
+            f"请使用 {PYTHON_MIN[0]}.{PYTHON_MIN[1]}–{PYTHON_MAX_EXCLUSIVE[0]}.{upper_inclusive}"
         )
     return True, ""
 

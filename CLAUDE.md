@@ -1179,17 +1179,36 @@ Electron 应用使用 `electron-builder` 进行打包：
 
 *   **安装包内容**：仅包含 Electron 壳 + Python 嵌入版（~15MB）+ lsc/python-backend/scripts 源码
 *   **运行时下载**：首次启动时通过 `dependency_manager.py` 检测并安装缺失依赖：
-    1.  Python 核心依赖（numpy、websockets、psutil）— 约 700MB
-    2.  AI 分析依赖（torch、faster-whisper、rapidocr 等）— 约 800MB
+    1.  Python 核心依赖（numpy、websockets、psutil）— **启动门禁只要求这一层**
+    2.  AI/OCR 组件（Pillow、rapidocr-onnxruntime、opencv-python-headless）— **可选**；
+        缺省时后端以降级模式启动，仅分析功能不可用（2026-11-03，BUG-01）
     3.  FFmpeg + FFprobe — 约 170MB
+*   **已移除的无用依赖**：`torch` / `faster-whisper` / `open-clip-torch` 运行时零导入
+    （`import torch|faster_whisper|open_clip` 在 `lsc/` 与 `python-backend/` 命中数为 0），
+    2026-11-03 从 `requirements-ai.txt`、启动门禁与打包脚本中删除。训练脚本
+    `scripts/valorant_vision/` 仍需 torch，那是离线工具，不进运行时。
+*   **Python 版本**：`requires-python = ">=3.10"`，**不设上界**。2026-11-03 在 CPython
+    3.13.15 上实测：全部 AI 依赖可安装并导入，全量 pytest 2306 passed / 0 failed，
+    因此推翻了「rapidocr-onnxruntime 没有 3.13 发行版」的旧假设。
+*   **失败原因分类**：`classify_pip_failure()` 归为 `python_version` /
+    `no_matching_distribution` / `network` / `disk_space` / `permission` / `unknown`，
+    经 `_emit_error(reason=, hint=)` 上报，主进程 `dependencyErrorMessage()` 按类给提示。
+    旧实现所有失败都写死「请检查网络」，而版本不兼容时用户照着提示永远修不好。
 *   **下载流程**：
     1.  Electron 主进程调用 `checkDependencies()` 检测依赖状态
     2. 缺失时自动启动 `installDependencies()`，通过 `dependency-progress` IPC 事件报告进度
     3. 前端 `SplashScreen` 组件显示实时进度（总进度条 + 各阶段状态）
     4. 安装完成后自动启动 Python 后端
+*   **「跳过」（BUG-01 修复）**：启动页「跳过（仅分析功能不可用）」经 IPC
+    `start-degraded-backend` → 主进程 `startBackendAfterSkip()`。**只有核心依赖 + FFmpeg
+    就绪时才真的 `spawnBackend()`**；否则留在启动页如实说明缺什么。旧实现只收起遮罩、
+    后端根本没启动，用户看到的是「无法连接到后端服务」——「部分功能不可用」实际是全部不可用。
+*   **快速通道**：`hasRequiredRuntimeFiles()` 的可执行文件名必须按平台判断
+    （Windows `ffmpeg.exe`，其他平台 `ffmpeg`）。旧实现硬编码 `ffmpeg.exe`，
+    非 Windows 平台**永远走不了快速通道**。
 *   **相关文件**：
     *   `python-backend/dependency_manager.py` — 依赖检测与安装核心模块
-    *   `lsc-electron/electron/main.ts` — `checkDependencies` / `installDependencies` / `ensureDependenciesThenStartBackend`
+    *   `lsc-electron/electron/main.ts` — `checkDependencies` / `installDependencies` / `ensureDependenciesThenStartBackend` / `startBackendAfterSkip`
     *   `lsc-electron/src/pages/SplashScreen/` — 前端启动/安装进度页
     *   `lsc-electron/scripts/prep-bundle.ps1` — 仅下载 Python 嵌入版（不再打包依赖和 FFmpeg）
 

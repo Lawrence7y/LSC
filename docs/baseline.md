@@ -80,13 +80,15 @@ ENG-06、MNT-01、MNT-02、MNT-03、REPO-01。
 
 ## 5. 待补测（本机无法覆盖）
 
-1. 无 GPU / 无 NVENC 机器上的编码器行为（BUG-04/05/06/EXP-01）。
-2. **Linux 上 BUG-02 的运行期验收**：两路预览连续 30 分钟无
-   `write could not complete without blocking` / `timestamp discontinuity`。
-   代码修复与单元回归已完成（§6），但本机是 Windows，只验证了函数语义。
-3. Python 3.13（BUG-01）与干净环境首次启动（依赖安装）。
-4. 真实平台（抖音/B站/虎牙）的解析与拉流（只有直链可离线验证）。
-5. GitHub Actions 上的实际运行结果（本机未认证 `gh`）。
+> 2026-11-03 补测：利用本机 WSL Ubuntu 与 uv 安装的独立解释器，已完成
+> BUG-02 / BUG-03 / BUG-01 的主要验收，结果见 §6–§10。仍未覆盖的见 §11。
+
+1. 无 GPU / 无 NVENC 机器上的**录制**行为（BUG-04/06）——本机有 RTX 3060。
+   但已验证 `h264_qsv` 在真实 NVIDIA+Intel 机器上初始化失败（`Error creating a
+   MFX session: -9`），而设置页允许选择且两份 `codec_map` 都没有它 → BUG-05 实测成立。
+2. 真实平台（抖音/B站/虎牙）的解析与拉流（只有直链可离线验证）。
+3. GitHub Actions 上的实际运行结果（本机未认证 `gh`）。
+4. 安装包体积前后对比（需实际打包）。
 
 ## 6. 阶段 1 · BUG-02（POSIX 部分写入）
 
@@ -139,3 +141,95 @@ ENG-06、MNT-01、MNT-02、MNT-03、REPO-01。
    计划要求「3.13 上看到明确的版本提示而不是请检查网络」，需在 3.13 环境补跑。
 2. **干净环境首次启动**——需要一台没有预装依赖的机器，本机已有依赖。
 3. **安装包体积前后对比**——需要实际打一次包，本轮未做。
+
+## 9. 真机补测（2026-11-03）
+
+环境：Windows 11 + RTX 3060（宿主）；WSL2 Ubuntu（内核 6.6.114，16 核 / 7 GB，
+ffmpeg 8.0.1）；uv 安装的 CPython 3.13.15 与 3.12 独立环境。
+
+### 9.1 BUG-02 · Linux 真实 POSIX 语义（✅ 完成）
+
+| 项 | 结果 |
+|---|---|
+| 修复前代码（`git show 08099ebc~1`）在 Linux | **4 failed**（`stdin write timed out after 10.0s` / `BlockingIOError` 冒泡） |
+| 修复后代码在 Linux | **4 passed** |
+| 两路预览 soak | 见 §9.4 |
+
+> 教训：第一次做这个对照时用 `git stash` 还原，但修复早已提交、工作区无改动，
+> stash 是空的 —— 于是"修复前"实际上跑的仍是修复后代码，得出"修复前也通过"的
+> 假阴性。改用 `git show <commit>~1:<path>` 显式取历史版本才得到真结果。
+
+### 9.2 BUG-03 · 先对齐 → 再录制 → 加切片（✅ 完成）
+
+真实后端 + 本地两路 HLS 测试流，全程 WebSocket 驱动（`tools/e2e/bug03_e2e.sh`）。
+
+| 步骤 | 修复前 | 修复后 |
+|---|---|---|
+| add_room ×2 → connect_room ×2 | OK | OK |
+| align_preview_audio（未录制）→ `clip_ready` | False | False |
+| start_recording ×2 | True | True |
+| **收到 `timeline_updated` 且 clip_ready=True** | **0 条** ❌ | **1 条** ✅ |
+| 后端 clip_ready | True | True |
+| 不重新对齐直接 create_clip_snapshot | success=True※ | **success=True，2 个切片** |
+
+※ 修复前 `create_clip_snapshot` 在后端也返回成功 —— 因为 BUG-03 的故障点在**前端**
+预检（`if (!ctx.clip_ready)`），而本脚本直接打 WebSocket、绕开了前端。这一点必须
+说清楚：**E2E 证明的是"后端推送链路"已通**；前端预检的移除由
+`timelineUpdated.test.tsx` 单测覆盖（可复现"去掉订阅即失败"）。
+
+### 9.3 BUG-01 · Python 3.13 与干净环境（✅ 完成，且推翻了计划前提）
+
+**计划 D-05 的前提被实测推翻**：计划称 `rapidocr-onnxruntime` 没有 3.13 发行版。
+在 CPython 3.13.15 上实测：
+
+| 检查 | 结果 |
+|---|---|
+| `rapidocr-onnxruntime>=1.3,<2` 解析 | 1.4.4，安装成功 |
+| Pillow / rapidocr_onnxruntime / cv2 / onnxruntime 导入 | **全部 OK** |
+| 核心依赖（numpy/websockets/psutil/pyJianYingDraft） | 全部 OK |
+| **全量 pytest 在 3.13 上** | **2306 passed / 2 skipped / 0 failed** |
+
+因此**移除**了 `requires-python` 的 `<3.13` 上界（以及运行时 `PYTHON_MAX_EXCLUSIVE`），
+改为不设上界；守卫测试改为校验"两处口径一致"，而不是硬编码某个上界。
+
+干净环境（只有 requirements.txt，无任何 AI 包）：
+
+| 检查 | 结果 |
+|---|---|
+| `check_all()` | core_ok=True, **ai_ok=False**, ffmpeg_ok=True, **all_ok=True** |
+| 后端启动 | **WS 正常就绪**，日志无 ImportError |
+
+即：AI 组件缺失时后端以**降级模式**正常启动 —— BUG-01 的核心目标达成。
+
+### 9.4 BUG-02 · 两路预览 soak（Linux，✅ 完成）
+
+`tools/e2e/linux_preview_soak.sh 32` —— 真实上游 ffmpeg + 两个 sink ffmpeg +
+真实 POSIX `O_NONBLOCK` stdin，连续运行 **1920 秒（32 分钟）**：
+
+| 指标 | A 路 | B 路 |
+|---|---|---|
+| 预览分片数 | 1921 | 1928 |
+| 预览媒体字节 | 58.2 MB | 58.4 MB |
+| stall_count | **0** | **0** |
+| recovery_count | **0** | **0** |
+| preview_error / upstream_error | 空 | 空 |
+
+**命中问题日志（`write could not complete without blocking` /
+`stdin write timed out` / `timestamp discontinuity`）：0 条。**
+
+对照计划验收条件「Linux 上两路预览连续运行 30 分钟，没有写入错误」——**达成**。
+（计划原基线是「约 90 s 内两路全部崩溃」。）
+
+### 9.5 BUG-05 · 编码器映射实测（发现新证据）
+
+在两份 `codec_map`（`export_handlers.py` / `room_handler.py`）中实测：
+
+| 设置页可选编码器 | codec_map 结果 |
+|---|---|
+| `h264_qsv` | **静默回落 `libx264`** |
+| `h264_amf` | **静默回落 `libx264`** |
+| `hevc_qsv` / `hevc_amf` / `h264_videotoolbox` | 同上 |
+
+本机 ffmpeg 8.1.1 实际能力：`h264_nvenc` OK / `libx264` OK / `h264_amf` OK /
+`h264_qsv` **失败**（`Error creating a MFX session: -9`，本机无 Intel GPU）。
+说明"可选但不可用"与"可选但映射缺失"两类问题同时存在，阶段 2 需一并处理。

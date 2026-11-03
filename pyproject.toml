@@ -2,10 +2,14 @@
 name = "lsc"
 version = "1.0.17"
 description = "Live Stream Clipper - 多直播间切片系统"
-requires-python = ">=3.10,<3.13"
-# 上界 3.13 是硬约束（BUG-01 / D-05）：`rapidocr-onnxruntime` 没有 3.13 的发行版，
-# 装上必然失败，而 pip 的报错会被用户误读成网络问题。放开上界的前提是 OCR 依赖
-# 出现 3.13 版本；届时同步改 dependency_manager.py 的 PYTHON_MAX_EXCLUSIVE。
+requires-python = ">=3.10"
+# **不设上界**：2026-11-03 在 CPython 3.13.15 上实测，requirements-ai.txt 的
+# 全部依赖（rapidocr-onnxruntime / Pillow / opencv-python-headless / onnxruntime）
+# 都能装且能导入，全量 pytest 也是 2306 passed / 0 failed。
+# 计划 D-05 原先假设「rapidocr-onnxruntime 没有 3.13 发行版」——该前提不成立。
+# 若要重新加上界，必须有「某依赖在某个版本上确实装不上」的可复现证据，
+# 并同步修改 dependency_manager.py 的 PYTHON_MAX_EXCLUSIVE
+# （守卫测试 test_pyproject_requires_python_matches_runtime_guard 会检查一致性）。
 dependencies = [
     "numpy>=1.24,<3",
     "websockets>=12.0,<13",
