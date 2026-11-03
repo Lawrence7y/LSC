@@ -161,6 +161,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   installDependencies: (options?: { includeAi?: boolean }) =>
     ipcRenderer.invoke('install-dependencies', options),
   cancelDependencies: () => ipcRenderer.invoke('cancel-dependencies'),
+  /** 启动页「跳过」：核心依赖就绪时以降级模式启动后端（BUG-01）。 */
+  startDegradedBackend: () => ipcRenderer.invoke('start-degraded-backend'),
   onDependencyProgress: (callback: (event: any) => void) => {
     const wrapper = (_event: any, evt: any) => callback(evt)
     ipcRenderer.on('dependency-progress', wrapper)

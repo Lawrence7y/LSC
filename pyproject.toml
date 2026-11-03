@@ -2,11 +2,13 @@
 name = "lsc"
 version = "1.0.17"
 description = "Live Stream Clipper - 多直播间切片系统"
-requires-python = ">=3.10"
-# 开发仍推荐 `pip install -r requirements.txt`
+requires-python = ">=3.10,<3.13"
+# 上界 3.13 是硬约束（BUG-01 / D-05）：`rapidocr-onnxruntime` 没有 3.13 的发行版，
+# 装上必然失败，而 pip 的报错会被用户误读成网络问题。放开上界的前提是 OCR 依赖
+# 出现 3.13 版本；届时同步改 dependency_manager.py 的 PYTHON_MAX_EXCLUSIVE。
 dependencies = [
     "numpy>=1.24,<3",
-    "websockets>=12.0",
+    "websockets>=12.0,<13",
     "psutil>=5.9,<7",
     "pyJianYingDraft>=0.3.0",
 ]

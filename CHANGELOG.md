@@ -2,6 +2,67 @@
 
 ## v1.6.0 (计划中，2026-09-18 起在本分支累积)
 
+### 修复（P0 · BUG-01：首次启动依赖安装失败）
+
+计划 PR-1.3 / BUG-01 / S-01 / D-05 / ENG-03 / ENG-04 / UI-19。
+
+**1. 删除三个运行时零导入的 AI 依赖（S-01）**
+
+`torch` / `faster-whisper` / `open-clip-torch` 从 `requirements-ai.txt`、启动门禁、
+打包脚本（`prep-bundle.ps1`、`install-runtime-dependencies.ps1` 的 `--torch-backend cpu`）
+中全部移除。证据：`import torch|faster_whisper|open_clip` 在 `lsc/` 与 `python-backend/`
+命中数为 **0**；此前它们却被打进安装包、被启动门禁强制检查、首次启动自动下载约 1.5 GB。
+训练脚本（`scripts/valorant_vision/`）仍需要 torch，但那是离线工具，不进运行时。
+
+**2. 启动门禁不再要求 AI 组件**
+
+- 后端 `check_all()`：`all_ok = core_ok and ffmpeg_ok`（旧：`and ai_ok`），
+  并新增 `ai_optional: true`。`ai_ok` 仍如实返回，供 UI 显示分析组件状态。
+- `install_python_deps()`：AI 阶段失败**不再 return False**，改为
+  `_emit_done("python_ai", False, …)` 后继续 —— 核心依赖已就绪时后端必须能起来。
+- 主进程 `REQUIRED_RUNTIME_MODULES` 只剩 numpy / websockets / psutil，
+  PIL / rapidocr / cv2 移入 `OPTIONAL_RUNTIME_MODULES`。
+- 这样「跳过」之后拿到的是真正的**降级模式**：录制、预览、对齐、切片、导出可用，
+  仅分析功能不可用。
+
+**3. Python 版本上限（D-05 / ENG-03）**
+
+- `pyproject.toml`：`requires-python = ">=3.10,<3.13"`。上界来自
+  `rapidocr-onnxruntime` 没有 3.13 发行版（BUG-01 的直接原因）。
+- `dependency_manager.py` 新增 `PYTHON_MIN` / `PYTHON_MAX_EXCLUSIVE` 与
+  `python_version_supported()`；`_pip_install_requirements()` 在**启动 pip 之前**
+  先做版本预检，避免用户等 pip 解析完才看到 `No matching distribution`。
+- 守卫 `test_pyproject_requires_python_matches_runtime_guard` 锁住两处一致。
+
+**4. 安装失败原因分类（UI-19）**
+
+新增 `classify_pip_failure()`，把 pip 输出归类为
+`python_version` / `no_matching_distribution` / `network` / `disk_space` /
+`permission` / `unknown`，并通过 `_emit_error(..., reason=, hint=)` 上报。
+主进程 `dependencyErrorMessage()` 按分类给可行动的提示 —— 旧实现所有失败都写死
+「请检查网络后重试」，而 3.13 上的真实原因是版本不兼容，用户照着提示反复重试网络
+永远修不好。
+
+**5. 「跳过」真的启动后端**
+
+- 主进程新增 `startBackendAfterSkip()` 与 IPC `start-degraded-backend`：
+  核心依赖 + FFmpeg 就绪时才真正 `spawnBackend()`；否则留在启动页并如实说明缺什么。
+- 前端 `handleSkip` 先调该 IPC 再收起遮罩。旧实现只是 `onReady()` 关掉遮罩，
+  后端根本没启动，用户看到「无法连接到后端服务」—— 所谓「部分功能不可用」
+  实际是「全部功能不可用」。
+- 按钮文案改为「跳过（仅分析功能不可用）」，因为现在这句话是真的。
+
+**6. 非 Windows 快速通道**
+
+`hasRequiredRuntimeFiles()` 把硬编码的 `ffmpeg.exe` 改为按平台判断
+（Windows `ffmpeg.exe`，其他平台 `ffmpeg`）。旧实现让非 Windows 平台
+**永远走不了快速通道**，每次启动都跑完整依赖检查。
+
+**守卫**：`tests/test_dependency_gate_bug01.py`（19 条，含 6 类失败分类的
+参数化用例）+ `src/pages/SplashScreen/skipStartsBackend.test.tsx`（3 条）。
+有效性已验证：把 `all_ok` 改回含 `ai_ok`、把跳过按钮改回 `onClick={onReady}`，
+对应用例分别失败。
+
 ### 修复（P0 · BUG-03：先对齐、后录制时无法创建切片）
 
 后端在录制开始时会把 `TimelineContext.clip_ready` 从 False 翻成 True

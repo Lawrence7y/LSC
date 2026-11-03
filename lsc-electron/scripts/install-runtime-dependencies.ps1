@@ -101,15 +101,14 @@ try {
         "VC++ 2015-2022 runtime already up-to-date: $vcInstalledVersion" | Out-File -FilePath $logPath -Encoding utf8 -Append
     }
 
-    # uv writes normal status output to stderr. PowerShell 5.1 must not promote
-    # those lines to terminating NativeCommandError exceptions.
+    # 2026-11-03（BUG-01 / S-01）：移除 --torch-backend cpu —— requirements-ai.txt
+    # 已不再包含 torch / faster-whisper / open-clip-torch（运行时零导入）。
     $ErrorActionPreference = 'Continue'
     & $UvExe pip install `
         --system-certs `
         --no-python-downloads `
         --python $PythonExe `
         --target $packageDir `
-        --torch-backend cpu `
         --index-url $PipIndexUrl `
         --requirements $Requirements `
         --requirements $RequirementsAi 2>&1 | ForEach-Object {

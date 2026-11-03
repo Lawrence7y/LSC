@@ -12,6 +12,8 @@ export const enPartMisc: Record<string, string> = {
   '正在检测运行环境...': 'Checking the runtime environment...',
   '首次使用需要下载依赖，请耐心等待（约 1.5 GB）':
     'Dependencies need to be downloaded on first use. Please wait patiently (about 1.5 GB)',
+  '首次使用需要下载运行组件，请耐心等待':
+    'Runtime components need to be downloaded on first use. Please wait',
   '完成': 'Done',
   '等待中': 'Waiting',
   '失败': 'Failed',
@@ -20,6 +22,8 @@ export const enPartMisc: Record<string, string> = {
   '启动安装失败': 'Failed to start installation',
   '重试': 'Retry',
   '跳过（部分功能不可用）': 'Skip (some features unavailable)',
+  '跳过（仅分析功能不可用）': 'Skip (only analysis is unavailable)',
+  '核心运行组件缺失，无法启动': 'Core runtime components are missing; cannot start',
   '环境就绪，正在启动...': 'Environment ready, starting up...',
   '依赖将安装至当前用户数据目录，不会污染系统环境':
     'Dependencies are installed into the current user data directory and will not pollute the system environment',

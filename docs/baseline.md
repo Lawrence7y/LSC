@@ -24,9 +24,9 @@
 
 | 项 | 基线（本次实测） | 说明 |
 |---|---|---|
-| `pytest` | **2288 passed / 0 failed / 1 skipped**（108s） | 阶段 0 基线 2272 → BUG-02 +9 → BUG-03 +8，1 条修正 |
+| `pytest` | **2307 passed / 0 failed / 1 skipped**（100s） | 阶段 0 基线 2272 → BUG-02 +9 → BUG-03 +8 → BUG-01 +19，1 条修正 |
 | Python 覆盖率 | **64.90%**（29700 语句 / 10425 未覆盖） | 合并 `--cov=lsc --cov=python-backend`；`room_handler.py` 40%、`room_utils.py` 18%、`main.py` 34% |
-| `vitest run` | **45 文件 / 560 用例全过**（19s） | 阶段 0 时 44/557；BUG-03 新增 3 条 |
+| `vitest run` | **46 文件 / 563 用例全过**（27s） | 阶段 0 时 44/557；BUG-03 +3、BUG-01 +3 |
 | `tsc --noEmit`（renderer） | **0 错误** | |
 | `tsc --noEmit --project tsconfig.electron.json` | **0 错误** | |
 | `ruff check lsc/ python-backend/ tests/ tools/` | **All checks passed** | CI 阻塞前三处；`tools/` 仅本地检查 |
@@ -49,7 +49,7 @@
 BUG-10、BUG-12、BUG-16、SEC-01、SEC-02、SEC-04、SEC-05、SEC-06、EXP-01、ENG-02、
 ENG-06、MNT-01、MNT-02、MNT-03、REPO-01。
 
-> **BUG-02 / BUG-03 已于阶段 1 修复**（代码层面），见 §6 / §7。
+> **BUG-01 / BUG-02 / BUG-03 已于阶段 1 修复**（代码层面），见 §6 / §7 / §8。
 > BUG-02 的**运行期验收**（Linux 上两路预览连续 30 分钟）仍待补测；
 > BUG-03 的**真机 E2E**（先对齐 → 再录制 → 立刻按 I/O 加切片）本机缺少可用直播源，未跑。
 
@@ -116,3 +116,26 @@ ENG-06、MNT-01、MNT-02、MNT-03、REPO-01。
 
 **未做**：真机 E2E（先对齐 → 再录制 → 立刻加切片）。本机无可用直播源，
 需在有直播环境时按《执行手册》第 6 节补跑。
+
+## 8. 阶段 1 · BUG-01（首次启动依赖安装）
+
+| 项 | 结果 |
+|---|---|
+| 修复前（`all_ok` 改回含 `ai_ok`） | `test_all_ok_ignores_missing_ai_components` **failed** |
+| 修复前（跳过按钮改回 `onClick={onReady}`） | `skipStartsBackend.test.tsx` **2 failed / 1 passed** |
+| 修复后 | 后端 19 条 + 前端 3 条全绿 |
+| 全量 | pytest **2307 passed**；vitest **46 文件 / 563 用例**；两个 tsc 0 错误；ruff 通过 |
+
+改动要点：
+- 删除 `torch` / `faster-whisper` / `open-clip-torch`（运行时零导入，证据见 CHANGELOG）。
+- 启动门禁 `all_ok = core_ok and ffmpeg_ok`；AI 失败不再中断安装流程。
+- `requires-python = ">=3.10,<3.13"` + 运行时 `PYTHON_MIN` / `PYTHON_MAX_EXCLUSIVE` 双向守卫。
+- `classify_pip_failure()` 六分类 + 主进程按分类给提示。
+- 「跳过」走 IPC `start-degraded-backend` 真正启动后端。
+- 快速通道的 `ffmpeg.exe` 改为按平台判断。
+
+**未做**：
+1. **Python 3.13 实机验证**——本机是 3.12.10，只验证了单元层面的版本判定逻辑。
+   计划要求「3.13 上看到明确的版本提示而不是请检查网络」，需在 3.13 环境补跑。
+2. **干净环境首次启动**——需要一台没有预装依赖的机器，本机已有依赖。
+3. **安装包体积前后对比**——需要实际打一次包，本轮未做。

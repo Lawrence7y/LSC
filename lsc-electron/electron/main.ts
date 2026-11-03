@@ -155,9 +155,42 @@ interface StartupDependencyState {
   phase: StartupDependencyPhase
   result?: DepCheckResult
   error?: string
+  /**
+   * 机器可读的失败分类（BUG-01）：python_version / network / disk_space /
+   * permission / no_matching_distribution / unknown。
+   */
+  errorReason?: string
+  /** 核心组件就绪时，即使安装失败也允许「跳过并以降级模式启动」。 */
+  canStartDegraded?: boolean
+}
+
+/**
+ * 把后端分类出的失败原因映射成用户能行动的提示。
+ *
+ * 旧实现所有失败都写死「运行依赖安装失败，请检查网络后重试」——Python 3.13 上
+ * 的真实原因是 `rapidocr-onnxruntime` 没有对应发行版，用户照着提示反复重试网络
+ * 永远修不好（BUG-01）。
+ */
+function dependencyErrorMessage(reason: string): string {
+  switch (reason) {
+    case 'python_version':
+      return '当前 Python 版本暂不支持，请使用 Python 3.10–3.12 后重试'
+    case 'no_matching_distribution':
+      return '依赖没有与当前 Python 版本匹配的发行版，请更新应用或改用受支持的 Python 版本'
+    case 'disk_space':
+      return '磁盘空间不足，请清理磁盘后重试'
+    case 'permission':
+      return '没有写入权限，请检查安装目录权限或以当前用户重新安装'
+    case 'network':
+      return '网络连接失败，请检查网络或代理后重试'
+    default:
+      return '运行依赖安装失败，请查看安装日志（logs/dependency-install.log）了解详情'
+  }
 }
 
 let startupDependencyState: StartupDependencyState = { phase: 'checking' }
+/** 最近一次安装失败的原因分类，供 ensureDependenciesThenStartBackend 取用。 */
+let lastDependencyErrorReason = ''
 
 function updateStartupDependencyState(state: StartupDependencyState): void {
   startupDependencyState = state
@@ -445,14 +478,16 @@ function getRequirementsDir(): string {
   return path.join(__dirname, '../../..')
 }
 
-const DEPENDENCY_MARKER_VERSION = 6
+const DEPENDENCY_MARKER_VERSION = 7
+// 启动门禁只看**核心**模块。AI/OCR 组件（PIL / rapidocr / cv2）是可选功能：
+// 缺它们时后端必须能以降级模式启动（BUG-01）。旧列表里还有 torch /
+// faster_whisper / open_clip，三者运行时零导入，却让首次启动多下载约 1.5 GB。
 const REQUIRED_RUNTIME_MODULES = [
   'numpy',
   'websockets',
   'psutil',
-  'faster_whisper',
-  'torch',
-  'open_clip',
+]
+const OPTIONAL_RUNTIME_MODULES = [
   'PIL',
   'rapidocr_onnxruntime',
   'cv2',
@@ -494,9 +529,21 @@ function hasRequiredRuntimeFiles(): boolean {
       inferenceProviderReady = false
     }
   }
+  // 快速通道的可执行文件名必须按平台判断。旧实现硬编码 ffmpeg.exe，
+  // 非 Windows 平台因此**永远走不了快速通道**，每次启动都跑完整检查（BUG-01）。
+  const ffmpegName = process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg'
   return modulesReady &&
     inferenceProviderReady &&
-    fs.existsSync(path.join(getFfmpegBundleDir(), 'ffmpeg.exe'))
+    fs.existsSync(path.join(getFfmpegBundleDir(), ffmpegName))
+}
+
+/** 可选 AI 组件是否就绪（只用于 UI 提示，不参与启动门禁）。 */
+function hasOptionalAiModules(): boolean {
+  const packageDir = getRuntimePackagesDir()
+  return OPTIONAL_RUNTIME_MODULES.every((moduleName) =>
+    fs.existsSync(path.join(packageDir, moduleName)) ||
+    fs.existsSync(path.join(packageDir, `${moduleName}.py`))
+  )
 }
 
 function hasValidDependencyMarker(): boolean {
@@ -602,6 +649,10 @@ interface DepCheckResult {
   ai_ok: boolean
   ffmpeg_ok: boolean
   all_ok: boolean
+  /** AI 组件是可选功能，不参与启动门禁（BUG-01）。 */
+  ai_optional?: boolean
+  /** 主进程补充：AI 模块文件是否真的在运行时目录里（供 UI 显示「未安装」）。 */
+  ai_installed?: boolean
 }
 
 /**
@@ -642,6 +693,11 @@ function installDependencies(includeAi: boolean): Promise<boolean> {
           if (!trimmed) continue
           try {
             const evt = JSON.parse(trimmed)
+            // 记录失败分类：后端在 error 事件里带 reason，这里留一份给启动流程用。
+            if (evt && evt.event === 'error' && typeof evt.reason === 'string' && evt.reason) {
+              lastDependencyErrorReason = evt.reason
+              appLog('WARN', 'DepInstall', `安装失败分类: ${evt.reason} — ${evt.hint || evt.message || ''}`)
+            }
             // 转发到前端
             if (mainWindow && !mainWindow.isDestroyed()) {
               mainWindow.webContents.send('dependency-progress', evt)
@@ -2227,6 +2283,12 @@ async function finishGracefulAppQuit(reason: string): Promise<void> {
       cancelDependencyInstall()
       return { success: true }
     })
+
+    // 启动页「跳过（部分功能不可用）」：核心就绪时真的把后端拉起来（BUG-01）。
+    ipcMain.handle('start-degraded-backend', () => {
+      appLog('INFO', 'IPC', '前端请求跳过依赖安装并以降级模式启动')
+      return startBackendAfterSkip()
+    })
   }
 
   /**
@@ -2273,10 +2335,17 @@ async function finishGracefulAppQuit(reason: string): Promise<void> {
     }
 
     if (depResult.all_ok) {
-      // 所有依赖已就绪，直接启动
+      // 核心依赖 + FFmpeg 已就绪：直接启动。AI 组件是否就绪只影响分析功能，
+      // 单独记录并在启动后由 UI 以「未安装」呈现（BUG-01）。
+      if (!depResult.ai_ok) {
+        appLog('INFO', 'App', 'AI 分析组件未安装，以降级模式启动（核心功能不受影响）')
+      }
       appLog('INFO', 'App', '所有依赖已就绪，启动后端')
       writeDependencyMarker()
-      updateStartupDependencyState({ phase: 'ready' })
+      updateStartupDependencyState({
+        phase: 'ready',
+        result: { ...depResult, ai_installed: hasOptionalAiModules() },
+      })
       spawnBackend()
       return
     }
@@ -2293,17 +2362,60 @@ async function finishGracefulAppQuit(reason: string): Promise<void> {
     if (success) {
       appLog('INFO', 'App', '依赖安装完成，启动后端')
       writeDependencyMarker()
-      updateStartupDependencyState({ phase: 'ready' })
+      updateStartupDependencyState({
+        phase: 'ready',
+        result: { ...depResult, ai_installed: hasOptionalAiModules() },
+      })
       spawnBackend()
     } else {
-      appLog('ERROR', 'App', '依赖安装失败，等待用户重试')
+      appLog('ERROR', 'App', '依赖安装失败，等待用户重试或跳过')
+      const reason = lastDependencyErrorReason || 'unknown'
       updateStartupDependencyState({
         phase: 'error',
         result: depResult,
-        error: '运行依赖安装失败，请检查网络后重试',
+        error: dependencyErrorMessage(reason),
+        errorReason: reason,
+        // 只有「核心依赖 / FFmpeg」缺失才彻底不可用；AI 组件失败不影响核心。
+        canStartDegraded: Boolean(depResult.core_ok && depResult.ffmpeg_ok),
       })
-      // 保持前端在安装界面，用户可手动重试
     }
+  }
+
+  /**
+   * 用户在启动页点「跳过（部分功能不可用）」时调用。
+   *
+   * BUG-01：旧实现里 `onReady` 只是前端把 overlay 收起来，**后端根本没启动**
+   * —— 用户拿到的不是「部分功能不可用」，而是「全部功能不可用」。
+   * 现在：只要核心依赖就绪就真的把后端拉起来；核心也不可用时如实报错。
+   */
+  function startBackendAfterSkip(): { started: boolean; error?: string } {
+    if (backendProcess) {
+      return { started: true }
+    }
+    const hasRuntime = hasBundledRuntime()
+    const coreReady = (!app.isPackaged || hasRuntime) && (
+      hasRequiredRuntimeFiles() || startupDependencyState.result?.core_ok === true
+    )
+    const ffmpegReady = startupDependencyState.result
+      ? startupDependencyState.result.ffmpeg_ok
+      : true
+    if (!coreReady || !ffmpegReady) {
+      const msg = startupDependencyState.result?.ffmpeg_ok === false
+        ? '缺少 FFmpeg，无法录制与导出。请重试安装或手动放置 FFmpeg。'
+        : '核心运行组件缺失（Python 依赖未安装），无法启动后端。请重试安装。'
+      appLog('ERROR', 'App', `跳过依赖安装但核心组件不可用: ${msg}`)
+      updateStartupDependencyState({ phase: 'error', error: msg })
+      return { started: false, error: msg }
+    }
+    appLog('WARN', 'App', '用户跳过依赖安装，以降级模式启动后端')
+    updateStartupDependencyState({
+      phase: 'ready',
+      result: startupDependencyState.result
+        ? { ...startupDependencyState.result, ai_installed: hasOptionalAiModules() }
+        : undefined,
+    })
+    spawnBackend()
+    return { started: true }
   }
 
   app.whenReady().then(() => {

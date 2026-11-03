@@ -281,7 +281,7 @@ cd lsc-electron
 .\scripts\build-msix.ps1
 ```
 
-流程：`prep-bundle.ps1 -WithDeps`（首次构建会下载约 1.5GB 依赖并打进包内）→ 代码签名 → `tsc --noEmit` → `vite build` → `electron-builder --win appx`。
+流程：`prep-bundle.ps1 -WithDeps`（首次构建会下载依赖并打进包内；2026-11-03 起已移除运行时零导入的 torch / faster-whisper / open-clip，体积显著下降）→ 代码签名 → `tsc --noEmit` → `vite build` → `electron-builder --win appx`。
 
 产物位于 `lsc-electron/release/`：`LiveStreamClipper-<version>.appx`。该包为自包含 Store 包，运行时不下载/安装任何软件，满足 Microsoft Store 政策 10.2.5。
 

@@ -424,6 +424,12 @@ export interface ElectronAPI {
     error?: string
     canceled?: boolean
   }>
+  /** 依赖安装与启动门禁（BUG-01） */
+  checkDependencies?: () => Promise<{ success: boolean; data?: unknown }>
+  installDependencies?: (options?: { includeAi?: boolean }) => Promise<{ success: boolean; error?: string }>
+  cancelDependencies?: () => Promise<{ success: boolean }>
+  /** 启动页「跳过」：核心依赖就绪时以降级模式启动后端 */
+  startDegradedBackend?: () => Promise<{ started: boolean; error?: string }>
 
   // 退出清理：主进程通知渲染进程清理所有房间
   onCleanupAllRooms?: (callback: () => void) => () => void

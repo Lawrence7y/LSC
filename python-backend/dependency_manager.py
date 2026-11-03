@@ -176,9 +176,88 @@ def _emit_done(phase: str, success: bool, message: str = "") -> None:
     _emit("done", phase=phase, success=success, message=message)
 
 
-def _emit_error(phase: str, message: str) -> None:
-    """输出错误事件。"""
-    _emit("error", phase=phase, message=message)
+def _emit_error(phase: str, message: str, *, reason: str = "", hint: str = "") -> None:
+    """输出错误事件。
+
+    ``reason`` 是机器可读的分类码，供前端按类别给提示（BUG-01）：
+    ``python_version`` / ``network`` / ``disk_space`` / ``permission`` /
+    ``no_matching_distribution`` / ``unknown``。
+    """
+    payload: dict[str, object] = {"phase": phase, "message": message}
+    if reason:
+        payload["reason"] = reason
+    if hint:
+        payload["hint"] = hint
+    _emit("error", **payload)
+
+
+# ──────────────────────────────────────────────────────────────────────
+# Python 版本约束（BUG-01 / D-05 / ENG-03）
+# ──────────────────────────────────────────────────────────────────────
+
+# 与 pyproject.toml 的 requires-python 必须一致。上界 3.13 的来源：
+# `rapidocr-onnxruntime` 没有 3.13 的发行版，pip 会报
+# "No matching distribution found" —— 用户看到的却是「请检查网络」。
+PYTHON_MIN = (3, 10)
+PYTHON_MAX_EXCLUSIVE = (3, 13)
+
+
+def python_version_supported(version_info: tuple[int, ...] | None = None) -> tuple[bool, str]:
+    """当前解释器是否在受支持范围内。返回 (ok, 人类可读说明)。"""
+    info = tuple(version_info or sys.version_info[:3])
+    cur = info[:3]
+    minimum = PYTHON_MIN + (0,)
+    maximum = PYTHON_MAX_EXCLUSIVE + (0,)
+    if cur < minimum or cur >= maximum:
+        upper_inclusive = PYTHON_MAX_EXCLUSIVE[1] - 1
+        return False, (
+            f"当前 Python {'.'.join(map(str, cur))} 暂不支持，"
+            f"请使用 {PYTHON_MIN[0]}.{PYTHON_MIN[1]}–{PYTHON_MAX_EXCLUSIVE[0]}.{upper_inclusive} "
+            "（OCR 组件尚无更高版本的发版）"
+        )
+    return True, ""
+
+
+def classify_pip_failure(output: str) -> tuple[str, str]:
+    """把 pip 输出归类成 (reason, 中文提示)。
+
+    分类顺序按「用户最可能因此卡住」排列。只有全部不匹配才落到 ``unknown``，
+    且此时提示里会附带原始输出尾部，便于排查。
+    """
+    text = (output or "").lower()
+
+    # 版本不兼容优先判定：它的症状最容易被误读成网络问题。
+    if (
+        "no matching distribution" in text
+        or "requires-python" in text
+        or "could not find a version that satisfies" in text
+    ):
+        supported, why = python_version_supported()
+        if not supported:
+            return "python_version", why
+        return (
+            "no_matching_distribution",
+            "依赖没有与当前 Python 版本匹配的发行版，请检查依赖清单或改用受支持的 Python 版本",
+        )
+
+    if any(k in text for k in ("no space left", "disk full", "errno 28", "磁盘空间不足", "not enough space")):
+        return "disk_space", "磁盘空间不足，请清理磁盘后重试"
+
+    if any(k in text for k in ("permission denied", "access is denied", "errno 13", "拒绝访问", "winerror 5")):
+        return "permission", "没有写入权限，请检查目标目录或改用有权限的位置"
+
+    if any(
+        k in text
+        for k in (
+            "connection", "timed out", "timeout", "temporary failure",
+            "ssl", "proxy", "failed to establish", "max retries",
+            "network is unreachable", "name or service not known",
+            "连接超时", "网络不可达",
+        )
+    ):
+        return "network", "网络连接失败，请检查网络、代理或稍后重试"
+
+    return "unknown", "依赖安装失败，请查看安装日志了解详情"
 
 
 # ──────────────────────────────────────────────────────────────────────
@@ -193,11 +272,16 @@ _CORE_DEPS = [
     ("psutil", "psutil"),
 ]
 
-# AI 依赖（可选，但默认安装）
+# AI 依赖（**可选**，缺省不影响录制/预览/对齐/切片/导出）
+#
+# 2026-11-03（BUG-01 / S-01）：删除 faster-whisper / torch / open-clip-torch。
+# 实测证据：`import torch` / `import faster_whisper` / `import open_clip` 在
+# lsc/ 与 python-backend/ 命中数为 0；用空占位包替换后全流程正常。它们却被打进
+# 安装包、被启动门禁强制检查、首次启动自动下载约 1.5 GB。
+#
+# 注意：本列表仍用于「分析组件是否可用」的**信息性**检测，但**不再参与启动门禁**。
+# 缺它们时后端必须以降级模式启动（见 check_all 的 core_ok / all_ok 口径）。
 _AI_DEPS = [
-    ("faster_whisper", "faster-whisper"),
-    ("torch", "torch"),
-    ("open_clip", "open-clip-torch"),
     ("PIL", "Pillow"),
     ("rapidocr_onnxruntime", "rapidocr-onnxruntime"),
     ("cv2", "opencv-python-headless"),
@@ -326,7 +410,15 @@ def _pip_install_requirements(requirements_path: Path, phase_name: str) -> bool:
     通过解析 pip 输出估算进度。
     """
     if not requirements_path.exists():
-        _emit_error(phase_name, f"requirements 文件不存在: {requirements_path}")
+        _emit_error(phase_name, f"requirements 文件不存在: {requirements_path}", reason="unknown")
+        return False
+
+    # 版本预检：在启动 pip 之前就把不兼容的 Python 挡下来。
+    # 否则用户要等 pip 下载/解析完才看到 "No matching distribution"，
+    # 而 UI 会把它误报成「请检查网络」。
+    supported, version_reason = python_version_supported()
+    if not supported:
+        _emit_error(phase_name, version_reason, reason="python_version", hint=version_reason)
         return False
 
     if not _ensure_pip(phase_name):
@@ -376,6 +468,9 @@ def _pip_install_requirements(requirements_path: Path, phase_name: str) -> bool:
         return False
     installed_count = 0
     total_packages = _count_requirements(requirements_path)
+    # 只保留末尾一段用于失败分类：pip 的真实原因（No matching distribution /
+    # permission denied …）通常出现在最后几行，前面全是下载进度。
+    output_tail: list[str] = []
 
     for line in proc.stdout:
         line = line.strip()
@@ -384,6 +479,9 @@ def _pip_install_requirements(requirements_path: Path, phase_name: str) -> bool:
         # 完整保留 pip 输出。安装器环境下的最终错误通常只出现在末尾数行，
         # 不能仅记录下载进度，否则无法诊断退出码。
         _emit("log", phase=phase_name, level="info", message=line)
+        output_tail.append(line)
+        if len(output_tail) > 200:
+            del output_tail[:100]
         # pip 安装成功时会输出 "Successfully installed ..."
         if line.startswith("Successfully installed") or "already satisfied" in line.lower():
             installed_count += 1
@@ -391,7 +489,13 @@ def _pip_install_requirements(requirements_path: Path, phase_name: str) -> bool:
 
     retcode = proc.wait()
     if retcode != 0:
-        _emit_error(phase_name, f"pip install 退出码 {retcode}")
+        reason, hint = classify_pip_failure("\n".join(output_tail))
+        _emit_error(
+            phase_name,
+            f"pip install 退出码 {retcode}",
+            reason=reason,
+            hint=hint,
+        )
         return False
 
     _emit_done(phase_name, True, f"{requirements_path.name} 安装完成")
@@ -559,18 +663,25 @@ def install_python_deps(include_ai: bool = True) -> bool:
     elif not _pip_install_requirements(_REQUIREMENTS_PATH, "python_core"):
         return False
 
-    # AI 依赖
+    # AI 依赖（**可选**）：失败不得阻断核心功能启动（BUG-01）。
+    # 返回 True 但通过 _emit_done(success=False) 让 UI 知道分析组件不可用。
     if include_ai and _REQUIREMENTS_AI_PATH.exists():
         ai_modules_ready = all(
             _is_package_importable(name)
             for name, _ in _AI_DEPS
         )
+        ai_ok = True
         if ai_modules_ready:
             _emit_done("python_ai", True, "AI 基础依赖已存在，仅检查推理加速")
-        elif not _pip_install_requirements(_REQUIREMENTS_AI_PATH, "python_ai"):
-            return False
-        if not _has_windows_onnx_accel() and not _install_windows_directml("python_ai"):
-            return False
+        else:
+            ai_ok = _pip_install_requirements(_REQUIREMENTS_AI_PATH, "python_ai")
+        if ai_ok and not _has_windows_onnx_accel():
+            ai_ok = _install_windows_directml("python_ai")
+        if not ai_ok:
+            # 关键：这里**不再** return False。核心依赖已就绪，后端必须能起来，
+            # 只是分析功能显示「未安装」。
+            _emit_done("python_ai", False, "AI 分析组件未安装；核心功能可正常使用")
+            _log.warning("AI 组件安装失败，以降级模式继续（核心功能不受影响）")
 
     return True
 
@@ -725,7 +836,16 @@ def download_ffmpeg() -> bool:
 
 
 def check_all() -> dict:
-    """检测所有依赖状态，返回结构化结果。"""
+    """检测所有依赖状态，返回结构化结果。
+
+    **启动门禁口径（BUG-01）**：`all_ok` 只要求「核心 Python 依赖 + FFmpeg」。
+    AI/OCR 组件是可选功能，缺失时后端必须以**降级模式**启动 —— 录制、预览、
+    对齐、切片、导出全部可用，只有分析功能不可用并在 UI 上显示「未安装」。
+
+    旧口径是 `core_ok and ai_ok and ffmpeg_ok`，于是缺 AI 包会拦住整个后端启动，
+    用户点「跳过（部分功能不可用）」后拿到的实际是「全部功能不可用」。
+    `ai_ok` 仍照常返回，供 UI 显示分析组件状态。
+    """
     py_status = check_python_deps()
     ffmpeg_ok = check_ffmpeg_ok()
 
@@ -740,7 +860,9 @@ def check_all() -> dict:
         "core_ok": core_ok,
         "ai_ok": ai_ok,
         "ffmpeg_ok": ffmpeg_ok,
-        "all_ok": core_ok and ai_ok and ffmpeg_ok,
+        # 启动门禁：AI 组件**不在**其中。
+        "all_ok": core_ok and ffmpeg_ok,
+        "ai_optional": True,
     }
 
 

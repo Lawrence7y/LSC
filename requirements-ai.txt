@@ -1,9 +1,22 @@
-faster-whisper>=1.0,<2
-torch>=2.1,<3
-open-clip-torch>=2.24,<3
+# LSC AI 分析可选依赖（OCR / 场景分类）
+#
+# 这些包只在「分析导出」里被按需导入；录制、预览、对齐、切片、导出**不需要**它们。
+# 因此它们不在启动门禁里：缺少时后端照常以降级模式启动，只是分析功能显示「未安装」。
+#
+# 2026-11-03（BUG-01 / S-01）：删除以下三个此前的"AI 依赖"——
+#   faster-whisper / torch / open-clip-torch
+# 证据（当时实测）：全仓 lsc/ 与 python-backend/ 中 `import torch` / `import
+# faster_whisper` / `import open_clip` 命中数为 0；用空占位包替换后全流程（添加→
+# 预览→对齐→录制→切片→导出）正常。它们却被打进安装包、被启动门禁强制检查、
+# 并在首次启动时自动下载约 1.5 GB。训练脚本（scripts/valorant_vision/）仍需要
+# torch，但那属于离线训练工具，不进运行时。
+
 Pillow>=10.0,<12
 # OCR：默认 CPU。Windows GPU 可选替换安装：
 #   pip uninstall onnxruntime -y && pip install onnxruntime-directml
 # NVIDIA 可选：onnxruntime-gpu（与 directml 互斥，勿同时装）
+#
+# 注意：`rapidocr-onnxruntime` 目前没有 Python 3.13 的发行版（BUG-01 的直接原因）。
+# 见 pyproject.toml 的 requires-python 上限；在 3.13 上分析功能不可用，其余功能正常。
 rapidocr-onnxruntime>=1.3,<2
 opencv-python-headless>=4.8,<5

@@ -156,13 +156,15 @@ if ($WithDeps) {
     }
     New-Item -ItemType Directory -Path $PackagesDir -Force | Out-Null
 
-    Write-Host "  Installing Python packages (core + AI, torch CPU) to $PackagesDir" -ForegroundColor Gray
+    # 2026-11-03（BUG-01 / S-01）：不再安装 torch / faster-whisper / open-clip-torch。
+    # 运行时零导入，却占首装体积的大头（启动页曾标称约 1.5 GB）。训练脚本
+    # scripts/valorant_vision/ 仍需 torch，那是离线工具，不进运行时。
+    Write-Host "  Installing Python packages (core + OCR) to $PackagesDir" -ForegroundColor Gray
     & $UvExe pip install `
         --system-certs `
         --no-python-downloads `
         --python $PythonExe `
         --target $PackagesDir `
-        --torch-backend cpu `
         --index-url $PipIndexUrl `
         --requirements $Requirements `
         --requirements $RequirementsAi

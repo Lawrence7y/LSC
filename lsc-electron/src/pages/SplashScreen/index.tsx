@@ -217,6 +217,32 @@ export default function SplashScreen({
   }, [autoCheck, onReady])
 
   // 手动重试安装
+  /**
+   * 「跳过」（BUG-01）：必须先让主进程真的启动后端，再收起启动页。
+   *
+   * 旧实现只是调 `onReady()` 关掉遮罩 —— 后端根本没起来，用户看到的是
+   * 「无法连接到后端服务」，所谓「部分功能不可用」实际是全部不可用。
+   */
+  const handleSkip = useCallback(async () => {
+    const api = (window as any).electronAPI
+    if (!api?.startDegradedBackend) {
+      onReady()
+      return
+    }
+    try {
+      const res = await api.startDegradedBackend()
+      if (res && res.started === false) {
+        // 核心组件确实缺失：留在启动页并说明原因，不要假装成功。
+        setStatus('error')
+        setErrorMsg(res.error || t('核心运行组件缺失，无法启动'))
+        return
+      }
+      onReady()
+    } catch {
+      onReady()
+    }
+  }, [onReady, t])
+
   const handleRetry = useCallback(async () => {
     const api = (window as any).electronAPI
     if (!api?.installDependencies) return
@@ -274,7 +300,10 @@ export default function SplashScreen({
                     format={(p) => <span className="progress-text">{p}%</span>}
                   />
                   <Text className="splash-status-text">
-                    {t('首次使用需要下载依赖，请耐心等待（约 1.5 GB）')}
+                    {/* BUG-01：删除 torch / faster-whisper / open-clip 后，首装体积
+                        不再有「约 1.5 GB」的大头；具体大小随平台与网络波动，
+                        故不再写死数字。 */}
+                    {t('首次使用需要下载运行组件，请耐心等待')}
                   </Text>
                 </div>
 
@@ -317,8 +346,10 @@ export default function SplashScreen({
                   >
                     {t('重试')}
                   </Button>
-                  <Button onClick={onReady}>
-                    {t('跳过（部分功能不可用）')}
+                  <Button onClick={handleSkip}>
+                    {/* BUG-01：旧文案暗示「核心功能还能用」，但旧实现点下去后端根本不启动。
+                        现在这句话是真的：核心就绪时以降级模式拉起后端。 */}
+                    {t('跳过（仅分析功能不可用）')}
                   </Button>
                 </Space>
               </div>
