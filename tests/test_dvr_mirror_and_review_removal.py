@@ -304,10 +304,14 @@ def test_review_handlers_are_declarative_stubs() -> None:
 
 
 def test_request_mse_init_has_no_review_branch() -> None:
-    body = ROOM_HANDLER.split("async def handle_request_mse_init", 1)[1].split("@server.on(", 1)[0]
-    assert "_preview_stream_registry" in body
+    # MNT-01（2026-11-04）：随 MSE init 补发一并迁到 mse_init_handlers.py，
+    # **判据不变**（仍只有一条通道、不得按 channel 分流），只换查找位置。
+    mse_init = (ROOT / "python-backend/handlers/mse_init_handlers.py").read_text(encoding="utf-8")
+    body = mse_init.split("async def handle_request_mse_init", 1)[1]
+    assert "preview_stream_registry" in body
     assert "channel == 'review'" not in body
-    assert body.count("_preview_stream_registry().get(room_id)") == 1
+    # 注册表注入后只读一次（不再有多条 review/live 分支各查一遍）
+    assert body.count("preview_stream_registry().get(room_id)") == 1
 
 
 def test_mse_backpressure_drops_file_stream_exemption() -> None:

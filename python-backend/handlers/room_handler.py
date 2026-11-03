@@ -6673,31 +6673,6 @@ def register_room_handlers(server, bridge):
             _log.info("MSE 预览已停止: room_id=%s", room_id)
             await srv.broadcast('preview_phase', {'room_id': room_id, 'phase': 'idle'})
             return {'success': True, 'note': 'mse streaming stopped'}
-    @server.on('request_mse_init')
-    async def handle_request_mse_init(data):
-        """前端挂载 VideoPreview 后主动请求补发 init 段。
-        消除 mse_init 早于 rooms_updated 到达前端导致的竞态：前端收到
-        rooms_updated 后才挂载 VideoPreview 并注册 player，此时可能已
-        错过后端首次广播的 mse_init。本 handler 从缓存的 init 段重发。
-        """
-        room_id = (data or {}).get('room_id')
-        channel = (data or {}).get('channel') or 'live'
-        if not room_id:
-            return {'success': False, 'error': 'room_id is required'}
-        _log.debug("请求 MSE init 重发: room_id=%s, channel=%s", room_id, channel)
-        # 方案 A：回看不再走后端流通道，MSE 只剩直播单通道（channel 仅回显给旧前端）。
-        streamer = _preview_stream_registry().get(room_id)
-        if streamer is None:
-            _log.debug("request_mse_init: room_id=%s 流未启动", room_id)
-            return {'success': False, 'error': 'MSE 流未启动'}
-        ok = streamer.replay_init()
-        _log.debug("request_mse_init: room_id=%s, ok=%s, channel=%s", room_id, ok, channel)
-        return {
-            'success': ok,
-            'room_id': room_id,
-            'channel': channel,
-            'note': 'init replayed' if ok else 'init not ready yet',
-        }
     @server.on('mse_backpressure')
     async def handle_mse_backpressure(data):
         """前端 MSE pending 过高时通知后端暂停推送 media 段。
@@ -10426,6 +10401,11 @@ def register_room_handlers(server, bridge):
         server,
         log=_log,
         validate_url=_room_url_shape,
+    )
+    from handlers.mse_init_handlers import register_mse_init_handlers
+    register_mse_init_handlers(
+        server,
+        preview_stream_registry=_preview_stream_registry,
     )
     from handlers.alignment_handlers import register_alignment_handlers
     register_alignment_handlers(

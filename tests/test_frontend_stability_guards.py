@@ -27,8 +27,16 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_shared_preview_keeps_mse_event_names() -> None:
-    """后端 MSE 事件名是前后端硬契约，改名会静默丢预览。"""
-    source = (ROOT / "python-backend/handlers/room_handler.py").read_text(encoding="utf-8")
+    """后端 MSE 事件名是前后端硬契约，改名会静默丢预览。
+
+    MNT-01 之后这些消息分散在 handlers/ 下的多个模块（`request_mse_init`
+    迁到 `mse_init_handlers.py`），所以扫**整个 handlers 目录** ——
+    比只看 room_handler 更强：新拆出去的模块同样受约束。
+    """
+    handlers_dir = ROOT / "python-backend" / "handlers"
+    source = "\n".join(
+        p.read_text(encoding="utf-8") for p in sorted(handlers_dir.glob("*.py"))
+    )
 
     for name in (
         "mse_init",
