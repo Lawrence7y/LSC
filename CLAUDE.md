@@ -248,6 +248,22 @@ WebSocket 统一绑定在 `localhost`，主端口为 `9876`（`main.py` 显式�
 *   **⚠️ Semaphore 热更新禁区**：`_ensure_export_queue` 调整并发上限时，**禁止**读取 `asyncio.Semaphore._waiters` 或调用 `_waiters.__len__()`。Python 3.10+ 在无等待者时 `_waiters` 为 `None`，会导致每次导出入队报 `'NoneType' object has no attribute '__len__'`。必须用模块级 `_export_semaphore_limit` 记录已配置上限，与 `desired` 比较后再替换 Semaphore。
 *   **竖屏导出算法**：当选择“竖屏 (9:16)”时，FFmpeg 滤镜为 **letterbox 等比缩放 + 补黑边**（保留完整原画面，不再中心裁剪）：
     `scale=1080:1920:force_original_aspect_ratio=decrease,pad=1080:1920:(ow-iw)/2:(oh-ih)/2:black`
+*   **硬解失败必须能降级到纯软解**（2026-11-04 实机复现的导出卡死）：
+    `h264_cuvid` 只支持 4:2:0，遇到 yuv444p 源会直接打不开解码器
+    （`Codec h264_cuvid is not supported with this chroma format`）。
+    旧实现在 **无滤镜**（`use_gpu_filters=False`）的失败分支上**没有任何降级**，
+    只有 `use_gpu_filters=True` 才调 `_export_cpu_fallback` —— 而那个方法仍带
+    `prefer_cuvid=True`（换的是滤镜不是解码器），对这类失败无效。
+    现象：导出进程不退出、后端无日志、前端永远收不到 `clip_completed`。
+    现在两条失败分支（有/无进度回调）都接 `_export_sw_decode_retry`：
+    **完全不带** `-hwaccel` / `-c:v *_cuvid`，编码参数仍走 `effective_profile`。
+    守卫：`tests/test_export_sw_decode_fallback.py`。
+*   **DVR 镜像的 `-c copy` 输出必须带 `-bsf:a aac_adtstoasc`**：
+    直播源 AAC 是 ADTS 封装（每帧 7 字节头），MP4 容器要 ASC/raw。主输出重编码
+    时会自动写 ASC，镜像 `-c copy` 不会 ⇒ FFmpeg 报
+    `Malformed AAC bitstream detected ... [aost#1:1/copy]` 并以 4294967295 退出，
+    **主输出和镜像一起死**（录制文件停在一帧不到）。守卫见
+    `tests/test_dvr_mirror_and_review_removal.py::test_capture_dvr_copy_output_applies_aac_adtstoasc`。
 *   **错误友好转化**：后端内置了面向用户的友好错误友好化映射工具 (`utils/error_messages.py`)。它包含 23 组正则表达式（含 2 组保留原始路径的 `_PRESERVE_RAW_PATTERNS` 和 21 组 `_PATTERNS`，2026-09 新增 startup-probe/shared-ingest/refresh/rapidocr 四组），捕获 FFmpeg 的底层报错（如 "Server returned 403 Forbidden"、"Connection refused"、"磁盘空间不足" 等中英文错误）并自动转换为中文友好提示。同时提供 `is_recoverable_error()` 判断是否值得自动重连。
 
 ### 5.3 音频对齐技术 (`audio_aligner.py`)
@@ -455,6 +471,16 @@ WebSocket 统一绑定在 `localhost`，主端口为 `9876`（`main.py` 显式�
 *   **init 段竞态修复**：`mse_init` 消息可能早于 `rooms_updated` 到达前端（前端 VideoPreview 组件尚未挂载）。`SharedRoomIngest` 内部缓存最近一次 init 段（`last_init_segment`），前端挂载后主动发送 `request_mse_init`，后端通过 `replay_init()` 补发，解决竞态。
 *   **MSE 事件契约**：`broadcast_mse(kind, ...)` 的 `kind` 统一使用 `init` / `segment`，禁止调用方重复传入 `mse_` 前缀。前端 `preview_phase` 等事件态须同时镜像到 `uiState` 与 `RoomSession`，`rooms_updated` 整表替换时必须保留，否则会导致 LIVE 状态丢失和 watchdog 在 `refreshing_url/probing` 阶段误重连。
 *   **心跳隔离**：单房 controller 的 `tick()` / `watchdog_check()` 缺失或抛错不得终止 `RoomOrchestrator` 线程；必须记录告警并继续推进其它房间的录制、预览和重连。
+*   **录制心跳必须存在且必须接线**（2026-11-04 实机复现的静默失败）：
+    `HeadlessRecordingController.tick()` 调 `StreamCapture.check_and_handle_crash()`，
+    返回**错误串**表示本轮刚发现 FFmpeg 崩了；编排循环把它写进 `room.last_error`
+    并交给 `_start_recording_reconnect_thread`。
+    - 此前 `HeadlessRecordingController` **没有 `tick()`**，编排循环每轮落到
+      `"controller has no tick(); heartbeat continues in degraded mode"`，
+      而 `check_and_handle_crash()` 全仓零调用者 ⇒ **录制进程死了没人知道**。
+    - 现场：文件停在 79 KB 不再增长，后端仍打印 `recording_elapsed=240.311`，
+      前端 `is_recording === true`，切片/导出/草稿全部按"还在录"处理。
+    - 守卫：`tests/test_recording_heartbeat_detects_crash.py`。
 *   **MSE 启动流程时序**：
     1.  前端发送 `enable_preview {mode: "mse"}`
     2.  后端 `_handle_mse_preview` 调用 `mgr.refresh_stream_url()` 刷新流地址（B站等平台耗时可达 10s+，在 `_recording_executor` 线程池执行，不阻塞 Qt 主线程）

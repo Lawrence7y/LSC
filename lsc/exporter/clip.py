@@ -265,6 +265,95 @@ class ClipExporter:
             _log.warning("CPU fallback export failed: %s", exc)
             return False
 
+    def _export_sw_decode_retry(
+        self,
+        *,
+        video_path: str,
+        start_sec: float,
+        duration: float,
+        effective_profile: ExportProfile,
+        tmp_output_path: str,
+        env: dict[str, str],
+        creation_flags: int,
+        cwd: str | None,
+        progress_callback: Callable[[float, float], bool] | None,
+        on_process: Callable[[subprocess.Popen], None] | None,
+    ) -> bool:
+        """**完全软解**重试：不带任何 `-hwaccel` / `-c:v *_cuvid`。
+
+        2026-11-04 实机复现的导出卡死：
+          录制文件是 **yuv444p**（部分直播源/测试流就是 4:4:4），
+          而 `h264_cuvid` 只支持 4:2:0 ⇒ 解码器打不开：
+            `Codec h264_cuvid is not supported with this chroma format`
+        这条错误在**无滤镜**（`use_gpu_filters=False`）的路径上**没有任何降级**
+        —— 原实现只在 `use_gpu_filters` 为真时才调 `_export_cpu_fallback`，
+        而那个方法仍然带 `prefer_cuvid=True`（它换的是滤镜不是解码器）。
+        结果：导出进程卡住，前端永远收不到 `clip_completed`。
+
+        这里换掉解码器（软解），编码器保留原 profile（NVENC 仍可用——它只
+        要求 yuv420p 输出，`-pix_fmt yuv420p` 由 profile 负责）。
+        """
+        codec_name = self._probe_codec_name(video_path)
+        cmd = [self.ffmpeg, "-y", "-loglevel", "warning"]
+        cmd += [
+            "-accurate_seek", "-ss", f"{start_sec:.3f}",
+            "-i", video_path, "-t", f"{duration:.3f}",
+        ]
+        cmd += effective_profile.ffmpeg_video_args()
+        cmd += (
+            effective_profile.ffmpeg_audio_args()
+            if effective_profile.is_copy
+            else ["-c:a", "aac", "-b:a", "128k"]
+        )
+        cmd += effective_profile.ffmpeg_filter_args()
+        cmd += ["-movflags", "+faststart", tmp_output_path]
+        _log.warning(
+            "export 硬解不可用（源 %s / codec=%s），改用纯软解重试",
+            codec_name or "unknown", effective_profile.codec,
+        )
+        try:
+            popen_kwargs: dict = {
+                "stdout": subprocess.PIPE,
+                "stderr": subprocess.PIPE,
+                "text": True,
+                "encoding": "utf-8",
+                "errors": "replace",
+                "env": env,
+                "cwd": cwd,
+            }
+            if creation_flags:
+                popen_kwargs["creationflags"] = creation_flags
+            proc = subprocess.Popen(cmd, **popen_kwargs)  # type: ignore[call-overload]
+            if on_process is not None:
+                try:
+                    on_process(proc)
+                except Exception as exc:
+                    _log.warning("导出 on_process 回调异常: %s", exc)
+            src_res, _ = self._probe_source_video(video_path)
+            src_w, src_h = src_res if src_res else (None, None)
+            hw_enc = bool(getattr(effective_profile, "is_hardware", True))
+            watchdog_timeout = compute_export_watchdog_timeout(src_w, src_h, hw_enc)
+            try:
+                returncode = proc.wait(timeout=watchdog_timeout)
+            except subprocess.TimeoutExpired:
+                try:
+                    kill_process_tree(proc)
+                    proc.wait(timeout=5)
+                except Exception as exc:
+                    _log.warning(
+                        "Failed to kill SW-decode retry FFmpeg (PID=%s): %s",
+                        proc.pid, exc,
+                    )
+                _log.warning("export 软解重试也超时（%s 秒）", watchdog_timeout)
+                return False
+            if returncode != 0:
+                _log.warning("export 软解重试失败 returncode=%s", returncode)
+                return False
+            return os.path.isfile(tmp_output_path)
+        except Exception as exc:
+            _log.warning("SW-decode retry export failed: %s", exc)
+            return False
+
     def _optimize_profile_filters(self, profile: ExportProfile, video_path: str) -> ExportProfile:
         """根据源视频参数优化 profile，移除不必要的 scale/fps 滤镜。
 
@@ -761,8 +850,25 @@ class ClipExporter:
                                 error=error_tail[-500:] or "FFmpeg 导出失败（GPU/CPU 均失败）",
                             )
                     else:
-                        return ExportResult(False, output_path, clip_index, safe_title,
-                                            error=error_tail[-500:] or "FFmpeg 导出失败（无详细错误信息）")
+                        # 无 GPU 滤镜路径此前**没有任何降级**：硬解打不开
+                        # （如源 yuv444p 不支持 h264_cuvid）就直接失败，导出卡死
+                        # （实测：进程永远不退出，前端收不到 clip_completed）。
+                        if not self._export_sw_decode_retry(
+                            video_path=video_path,
+                            start_sec=start_sec,
+                            duration=duration,
+                            effective_profile=effective_profile,
+                            tmp_output_path=tmp_output_path,
+                            env=env,
+                            creation_flags=creation_flags,
+                            cwd=cwd,
+                            progress_callback=progress_callback,
+                            on_process=on_process,
+                        ):
+                            return ExportResult(
+                                False, output_path, clip_index, safe_title,
+                                error=error_tail[-500:] or "FFmpeg 导出失败（无详细错误信息）",
+                            )
             else:
                 # 无进度回调时使用 subprocess.run 简化执行，统一 300 秒超时；
                 # 错误信息截取 stderr 尾部 500 字符返回。
@@ -793,8 +899,23 @@ class ClipExporter:
                                 error=(result.stderr or "")[-500:] or "FFmpeg 导出失败（GPU/CPU 均失败）",
                             )
                     else:
-                        return ExportResult(False, output_path, clip_index, safe_title,
-                                            error=result.stderr[-500:] or "FFmpeg 导出失败（无详细错误信息）")
+                        # 同上有进度回调的分支：无 GPU 滤镜时硬解失败必须能降级到软解
+                        if not self._export_sw_decode_retry(
+                            video_path=video_path,
+                            start_sec=start_sec,
+                            duration=duration,
+                            effective_profile=effective_profile,
+                            tmp_output_path=tmp_output_path,
+                            env=env,
+                            creation_flags=creation_flags,
+                            cwd=cwd,
+                            progress_callback=None,
+                            on_process=None,
+                        ):
+                            return ExportResult(
+                                False, output_path, clip_index, safe_title,
+                                error=result.stderr[-500:] or "FFmpeg 导出失败（无详细错误信息）",
+                            )
         except subprocess.TimeoutExpired:
             _cleanup_tmp(tmp_output_path)
             return ExportResult(False, output_path, clip_index, safe_title,
