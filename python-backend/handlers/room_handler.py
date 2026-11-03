@@ -5991,88 +5991,6 @@ def register_room_handlers(server, bridge):
             'room_id': room_id,
             **result,
         }
-    # check_dependencies 的唯一实现在这里，不在 alignment_handlers.py。
-    # （server.on 对重复注册直接抛 ValueError，"按注册顺序后者优先/覆盖"的机制并不存在。）
-    _DEPS_CHECK_CACHE_TTL = 30.0
-    _deps_cache: dict[str, Any] = {'data': None, 'at': 0.0}
-    @server.on('check_dependencies')
-    async def handle_check_dependencies(data):
-        """检测系统依赖状态：FFmpeg / FFprobe / NVENC / Python"""
-        # 依赖在 30s 内不会变化：SplashScreen 与 Settings 打开各发一次，
-        # 命中缓存避免重复跑 ffmpeg/ffprobe -version 子进程（各 5s 超时窗口）。
-        if _deps_cache['data'] is not None and time.time() - _deps_cache['at'] < _DEPS_CHECK_CACHE_TTL:
-            return _deps_cache['data']
-        def _probe_dependencies() -> dict:
-            # 子进程探测（2×5s 超时 + NVENC 探针）整体放 executor：
-            # 缓存过期后的冷调用在事件循环内联执行会冻结所有房间消息 10s+
-            from lsc.utils.process_launcher import prepare_launch as _prepare_launch
-            cfg = load_config()
-            results = {}
-            # FFmpeg
-            ffmpeg_path = cfg.ffmpeg_path or shutil.which("ffmpeg") or ""
-            ffmpeg_ok = bool(ffmpeg_path) and os.path.isfile(ffmpeg_path)
-            ffmpeg_version = ""
-            if ffmpeg_ok:
-                try:
-                    env, cflags, cwd = _prepare_launch(ffmpeg_path)
-                    r = run_hidden(
-                        [ffmpeg_path, "-version"],
-                        capture_output=True, text=True, timeout=5,
-                        env=env, cwd=cwd,
-                        **({"creationflags": cflags} if cflags else {}),
-                    )
-                    if r.returncode == 0:
-                        ffmpeg_version = r.stdout.split('\n')[0].strip()
-                except Exception as exc:
-                    _log.debug("检测 FFmpeg 版本失败: %s", exc)
-            results['ffmpeg'] = {'available': ffmpeg_ok, 'path': ffmpeg_path, 'version': ffmpeg_version}
-            # FFprobe
-            ffprobe_path = cfg.ffprobe_path or shutil.which("ffprobe") or ""
-            ffprobe_ok = bool(ffprobe_path) and os.path.isfile(ffprobe_path)
-            ffprobe_version = ""
-            if ffprobe_ok:
-                try:
-                    env, cflags, cwd = _prepare_launch(ffprobe_path)
-                    r = run_hidden(
-                        [ffprobe_path, "-version"],
-                        capture_output=True, text=True, timeout=5,
-                        env=env, cwd=cwd,
-                        **({"creationflags": cflags} if cflags else {}),
-                    )
-                    if r.returncode == 0:
-                        ffprobe_version = r.stdout.split('\n')[0].strip()
-                except Exception as exc:
-                    _log.debug("检测 FFprobe 版本失败: %s", exc)
-            results['ffprobe'] = {'available': ffprobe_ok, 'path': ffprobe_path, 'version': ffprobe_version}
-            # 编码器能力：走统一探测（lsc.utils.encoder_caps），不再只看 NVENC。
-            # 设置页据此显示「实际将使用」，并把不可用选项置灰（UI-05）——
-            # 旧实现只报 NVENC，于是同屏出现「NVENC 不可用」与
-            # 「默认编码器 h264_nvenc（推荐）」的矛盾（BUG-04/06）。
-            try:
-                from lsc.utils.encoder_caps import describe_capabilities
-
-                caps = describe_capabilities() if ffmpeg_ok else {
-                    'encoders': {}, 'auto_resolves_to': 'libx264',
-                }
-            except Exception as exc:
-                _log.warning("编码器能力探测失败: %s", exc)
-                caps = {'encoders': {}, 'auto_resolves_to': 'libx264'}
-            encoders = caps.get('encoders', {})
-            nvenc_ok = bool((encoders.get('h264_nvenc') or {}).get('available'))
-            results['nvenc'] = {
-                'available': nvenc_ok, 'path': '',
-                'version': 'h264_nvenc' if nvenc_ok else '',
-            }
-            results['encoder_caps'] = caps
-            # Python
-            py_version = f"Python {sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
-            results['python'] = {'available': True, 'path': sys.executable, 'version': py_version}
-            _log.info("检测依赖: ffmpeg=%s, ffprobe=%s, nvenc=%s", ffmpeg_path, ffprobe_path, nvenc_ok)
-            return {'success': True, 'dependencies': results}
-        result = await asyncio.get_running_loop().run_in_executor(_bridge_executor, _probe_dependencies)
-        _deps_cache['data'] = result
-        _deps_cache['at'] = time.time()
-        return result
     @server.on('render_clip_preview')
     async def handle_render_clip_preview(data):
         """从录制文件抽入点/中点/出点三帧，供导出前画面预览。"""
@@ -10725,6 +10643,15 @@ def register_room_handlers(server, bridge):
         is_allowed_output_dir=_is_allowed_output_dir,
         load_config=load_config,
         normalize_timeline_replay_seconds=_normalize_timeline_replay_seconds,
+    )
+    from handlers.dependency_handlers import register_dependency_handlers
+    from lsc.utils.process_launcher import prepare_launch as _prepare_launch_impl
+    register_dependency_handlers(
+        server,
+        bridge_executor=_bridge_executor,
+        load_config=load_config,
+        run_hidden=run_hidden,
+        prepare_launch=_prepare_launch_impl,
     )
     from handlers.selfcheck_handlers import register_selfcheck_handlers
     register_selfcheck_handlers(
