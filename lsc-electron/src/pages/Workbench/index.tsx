@@ -24,7 +24,7 @@ import { ClipSegment, ContinuousAnalysisStatus, TimelineHighlightBand, JianyingD
 import { EXPORT_PRESETS, getDefaultPreset } from '@/services/exportPresets'
 import { useAutoResetFlag } from '@/hooks/useAutoResetFlag'
 import { formatClipDuration, formatTime } from '@/utils/time'
-import { roomGridSpan } from '@/utils/roomGrid'
+import { computeCompactColumns, roomGridSpan } from '@/utils/roomGrid'
 import { TOAST_QUICK_SEC } from '@/utils/toast'
 import { detectPreviewDrift } from '@/utils/previewDrift'
 import { getAligner, type PreviewAudioCaptureDiagnostics } from '@/utils/previewAudioAligner'
@@ -4140,7 +4140,46 @@ export default function Workbench() {
   const exportSummary = useMemo(() => summarizeClipExport(clips), [clips])
 
   // UI-14：网格列数按房间数决定（见 utils/roomGrid）。只改列数，不动卡片结构。
-  const gridSpan = useMemo(() => roomGridSpan(rooms.length), [rooms.length])
+  // UI-14 / 设置页「工作台默认视图」：紧凑模式按**可用高度**反推列数，
+  // 保证一屏放下（此前这个设置项完全没有被消费 —— 空开关，实测 1280×768 下
+  // 6 路卡片需要内部滚动）。
+  const gridContainerRef = useRef<HTMLDivElement>(null)
+  const [gridBox, setGridBox] = useState({ width: 0, height: 0 })
+  useEffect(() => {
+    const el = gridContainerRef.current
+    if (!el || typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver((entries) => {
+      const r = entries[0]?.contentRect
+      if (!r) return
+      setGridBox((prev) => (
+        Math.abs(prev.width - r.width) < 2 && Math.abs(prev.height - r.height) < 2
+          ? prev
+          : { width: r.width, height: r.height }
+      ))
+    })
+    ro.observe(el)
+    // ResizeObserver 只在**尺寸变化**时回调；首帧挂载时不保证触发一次，
+    // 而 gridBox 初值是 0 —— 那样 computeCompactColumns 会直接返回 fallback
+    // 列数（实测 6 路仍是 3 列、照样滚动）。这里补一次同步测量。
+    const rect = el.getBoundingClientRect()
+    if (rect.width > 0 && rect.height > 0) {
+      setGridBox({ width: rect.width, height: rect.height })
+    }
+    return () => ro.disconnect()
+  }, [])
+
+  const gridSpan = useMemo(() => {
+    const base = roomGridSpan(rooms.length)
+    if ((appSettings.workbenchViewMode ?? 'compact') !== 'compact') return base
+    // 容器 padding 是 16px 24px，这里扣掉
+    const cols = computeCompactColumns({
+      roomCount: rooms.length,
+      availableWidth: Math.max(0, gridBox.width - 48),
+      availableHeight: Math.max(0, gridBox.height - 32),
+      preferredColumns: Math.floor(24 / base),
+    })
+    return Math.floor(24 / cols)
+  }, [rooms.length, appSettings.workbenchViewMode, gridBox.width, gridBox.height])
 
   // UI-10：切片列表要显示可读房间名（主播名/标题/平台+房间号），
   // 而不是截断的 UUID。这里把房间信息按 id 索引后传给纯展示组件。
@@ -4875,6 +4914,7 @@ export default function Workbench() {
 
           {/* 房间卡片网格 — 放大通过 CSS position:fixed 在 RoomCard 内部实现，不销毁实例 */}
           <div
+            ref={gridContainerRef}
             className="workbench-room-scroll"
             style={{ flex: 1, minHeight: 0, overflowY: 'auto', overflowX: 'hidden', padding: '16px 24px' }}
           >
