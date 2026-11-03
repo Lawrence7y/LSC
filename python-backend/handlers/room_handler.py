@@ -5416,25 +5416,6 @@ def register_room_handlers(server, bridge):
             except Exception as exc:
                 _log.warning("NVENC precheck failed: %s", exc)
         asyncio.get_running_loop().run_in_executor(None, _precheck_nvenc)
-    @server.on('set_preview_muted')
-    async def handle_set_preview_muted(data):
-        """设置房间预览静音状态。"""
-        room_id = data.get('room_id')
-        muted = bool(data.get('muted', False))
-        if not room_id:
-            return {'error': 'room_id is required'}
-        _log.debug("设置静音: room_id=%s, muted=%s", room_id, muted)
-        # 必须等编排线程写完 preview_muted 再广播，否则会用旧值覆盖前端乐观更新
-        try:
-            await asyncio.get_running_loop().run_in_executor(
-                _bridge_executor,
-                lambda: bridge.manager.call(manager.set_preview_muted, room_id, muted),
-            )
-        except Exception as exc:
-            _log.warning("设置静音失败: room_id=%s, error=%s", room_id, exc)
-            return {'success': False, 'error': humanize_error(str(exc)), 'room_id': room_id}
-        _broadcast_rooms(force=True)
-        return {'success': True, 'room_id': room_id}
     @server.on('set_preview_quality')
     async def handle_set_preview_quality(data):
         """保存预览画质并立即重启预览以生效（支持录制中切换）。"""

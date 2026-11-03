@@ -91,12 +91,16 @@ def test_python_handler_clip_naming_helpers() -> None:
 
 
 def test_room_handler_mute_awaits_before_broadcast() -> None:
-    """静音须 await 生效后再广播，否则 rooms_updated 会带回旧值。"""
-    source = (ROOT / "python-backend/handlers/room_handler.py").read_text(encoding="utf-8")
+    """静音须 await 生效后再广播，否则 rooms_updated 会带回旧值。
+
+    MNT-01（2026-11-04）：迁到 room_ops_handlers.py，**判据不变**
+    （必须 `call` 而不是 `submit`，且广播要 `force=True`）。
+    """
+    source = (ROOT / "python-backend/handlers/room_ops_handlers.py").read_text(encoding="utf-8")
     mute_body = source.split("async def handle_set_preview_muted(data):", 1)[1].split("@server.on(", 1)[0]
     assert "bridge.manager.call(manager.set_preview_muted" in mute_body
     assert "bridge.manager.submit(manager.set_preview_muted" not in mute_body
-    assert "_broadcast_rooms(force=True)" in mute_body
+    assert "broadcast_rooms(force=True)" in mute_body
 
 
 def test_connect_does_not_restore_persisted_rooms() -> None:

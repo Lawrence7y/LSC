@@ -34,6 +34,7 @@ from collections.abc import Callable
 from typing import Any
 
 from handlers.room_utils import expand_user_path
+from lsc.utils.error_messages import humanize_error
 
 _log = logging.getLogger('lsc.handlers')
 
@@ -97,6 +98,27 @@ def register_room_ops_handlers(
             'error': 'deprecated: use local file playback',
             'room_id': (data or {}).get('room_id'),
         }
+
+    # ── 预览静音 ───────────────────────────────────────────────
+    @server.on('set_preview_muted')
+    async def handle_set_preview_muted(data):
+        """设置房间预览静音状态。"""
+        room_id = data.get('room_id')
+        muted = bool(data.get('muted', False))
+        if not room_id:
+            return {'error': 'room_id is required'}
+        _log.debug("设置静音: room_id=%s, muted=%s", room_id, muted)
+        # 必须等编排线程写完 preview_muted 再广播，否则会用旧值覆盖前端乐观更新
+        try:
+            await asyncio.get_running_loop().run_in_executor(
+                bridge_executor,
+                lambda: bridge.manager.call(manager.set_preview_muted, room_id, muted),
+            )
+        except Exception as exc:
+            _log.warning("设置静音失败: room_id=%s, error=%s", room_id, exc)
+            return {'success': False, 'error': humanize_error(str(exc)), 'room_id': room_id}
+        broadcast_rooms(force=True)
+        return {'success': True, 'room_id': room_id}
 
     # ── 入/出点标记 ─────────────────────────────────────────────
     def _resolve_wallclock(data: dict, live: bool) -> float | None:
