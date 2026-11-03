@@ -598,6 +598,23 @@ export default function Workbench() {
         }
       }
     })
+    // BUG-03：录制开始/结束后端会就地更新 clip_ready，但此前不推任何消息，
+    // 前端只能用「对齐那一刻」缓存的旧值做预检 ⇒ 「先对齐、后录制」永远拒绝
+    // 创建切片，用户被迫重新对齐一次。
+    //
+    // 语义与 timeline_ready / timeline_invalidated 的分工：
+    // - timeline_ready：新建上下文 → 清空入出点、重算旧 AI 切片（见上）
+    // - timeline_updated：**同一上下文**的字段更新，公共轴完全可用
+    //   ⇒ 只覆盖缓存，不动标记、不清对齐状态、不触发重新对齐。
+    const unsubUpdated = on('timeline_updated', (data: { timeline?: typeof timelineContext }) => {
+      const next = data?.timeline
+      if (!next) return
+      const prev = useAppStore.getState().timelineContext
+      // 只接受同一 timeline 的更新：若期间已经换成新的上下文，旧消息不得回滚状态。
+      if (prev?.timeline_id && prev.timeline_id !== next.timeline_id) return
+      setTimelineContext(next)
+      setTimelineInvalidated(false)
+    })
     const unsubInvalid = on('timeline_invalidated', () => {
       setTimelineContext(null)
       setTimelineInvalidated(true)
@@ -632,6 +649,7 @@ export default function Workbench() {
     })
     return () => {
       unsubReady()
+      unsubUpdated()
       unsubInvalid()
     }
   }, [on, send, setTimelineContext, setTimelineInvalidated])
@@ -1882,10 +1900,14 @@ export default function Workbench() {
     const ctx = useAppStore.getState().timelineContext
     const status = getAlignStatus(ctx, useAppStore.getState().timelineInvalidated)
     if (status === 'ready' && ctx && commonMarkIn != null && commonMarkOut != null && commonMarkIn < commonMarkOut) {
-      if (!ctx.clip_ready) {
-        message.warning(t('已对齐但录制未就绪，无法创建精确切片；请确认各房间正在录制'))
-        return
-      }
+      // BUG-03：这里曾用 `if (!ctx.clip_ready)` 做本地预检 —— 但 ctx 是「对齐那一刻」
+      // 缓存的对象，录制开始后后端已把 clip_ready 置 True 却不会回写它，于是
+      // 「先对齐、后录制」的场景永远被拦（提示「请确认各房间正在录制」，而各房
+      // 实际都在录制），用户必须重新对齐一次才能加切片。
+      //
+      // 判据只保留后端一处：`create_clip_snapshot` 的 handler 会用**最新** ctx 校验
+      // 并返回 CLIP_NOT_READY（见 timeline_handlers.py）。前端据错误码给提示即可，
+      // 不再维护第二份可能过期的真值。
       const targetIds = [...selectedRoomIds].filter(rid => {
         const room = useAppStore.getState().rooms.find(r => r.room_id === rid)
         return !!room?.record_output_path && !!ctx.room_snapshots[rid]
@@ -1915,9 +1937,16 @@ export default function Workbench() {
           failed_room?: string
         }
         if (!res?.success || !res.clips?.length) {
-          message.error(res?.error === 'RANGE_UNAVAILABLE'
-            ? t('时间范围不可用: {room}', { room: res.failed_room ?? '' })
-            : (res?.error || t('创建切片失败')))
+          const code = String(res?.error || '')
+          if (code === 'CLIP_NOT_READY') {
+            // UI-04：可操作的说法。BUG-03 修复后后端会在录制就绪时推
+            // timeline_updated，这条提示只应在「确实还没开始录制」时出现。
+            message.warning(t('录制尚未就绪，请稍候或点击「一键对齐」后再试'))
+          } else if (code === 'RANGE_UNAVAILABLE') {
+            message.error(t('时间范围不可用: {room}', { room: res?.failed_room ?? '' }))
+          } else {
+            message.error(code || t('创建切片失败'))
+          }
           return
         }
         const store = useAppStore.getState()

@@ -130,6 +130,7 @@ class TimelineService:
         self._clip_snapshots: dict[str, ClipSnapshot] = {}  # clip_id -> snapshot
         self._lock = threading.RLock()
         self._invalidate_listeners: list[Callable[[str, str], None]] = []
+        self._update_listeners: list[Callable[[str, str], None]] = []
 
     def add_invalidate_listener(self, callback: Callable[[str, str], None]) -> None:
         """注册 timeline 失效回调（timeline_id, reason）。
@@ -142,6 +143,36 @@ class TimelineService:
             if callback in self._invalidate_listeners:
                 return
             self._invalidate_listeners.append(callback)
+
+    def add_update_listener(self, callback: Callable[[str, str], None]) -> None:
+        """注册 timeline **就地更新**回调（timeline_id, reason）。
+
+        与 ``add_invalidate_listener`` 的分工是硬性的：
+
+        - ``invalidate``：上下文已销毁，前端必须丢弃缓存的 TimelineContext。
+        - ``update``：上下文**仍然有效**，只是某个字段变了（目前只有
+          ``clip_ready``），前端应用新 payload 覆盖缓存即可。
+
+        把 update 当成 invalidate 广播会让前端清空对齐状态、丢掉公共轴（并触发自动
+        重新对齐），代价远大于收益 —— 这正是 BUG-03 里前端只能靠自己缓存旧值的
+        原因之一。
+
+        幂等语义与 ``add_invalidate_listener`` 相同。
+        """
+        with self._lock:
+            if callback in self._update_listeners:
+                return
+            self._update_listeners.append(callback)
+
+    def _notify_updated(self, timeline_id: str, reason: str) -> None:
+        """在锁外调用 update listeners（回调里可能再进服务，用 RLock 也避免重入）。"""
+        with self._lock:
+            listeners = list(self._update_listeners)
+        for cb in listeners:
+            try:
+                cb(timeline_id, reason)
+            except Exception as exc:
+                _log.debug("timeline update listener 失败: %s", exc)
 
     def create_timeline(
         self,
@@ -334,6 +365,8 @@ class TimelineService:
         已创建的 ClipSnapshot 仍冻结旧 recording_id，不受影响。
         """
         invalidate_timeline_id = ""
+        clip_ready_changed = False
+        active_timeline_id = ""
         with self._lock:
             ctx = self.get_active_timeline_for_room(room_id)
             if ctx is not None and room_id in ctx.room_snapshots:
@@ -358,9 +391,12 @@ class TimelineService:
                         snap.recording_to_common_delta = (
                             media_start + rel - snap.origin_mono
                         )
+                    previous_clip_ready = bool(ctx.clip_ready)
                     ctx.clip_ready = all(
                         bool(item.recording_id) for item in ctx.room_snapshots.values()
                     )
+                    clip_ready_changed = ctx.clip_ready != previous_clip_ready
+                    active_timeline_id = ctx.timeline_id
                     _log.info(
                         "recording epoch 更新: room=%s, old=%s, new=%s, "
                         "media_start=%.6f, clip_ready=%s",
@@ -375,6 +411,13 @@ class TimelineService:
                 invalidate_timeline_id,
                 f"recording_epoch_change:{room_id}:{new_recording_id}",
             )
+        elif clip_ready_changed:
+            # BUG-03：后端已把 clip_ready 置 True，但此前**不通知前端**，前端一直用
+            # 「对齐那一刻」缓存的旧值拒绝创建切片（提示「请确认各房间正在录制」，
+            # 而房间实际都在录制）；用户必须重新对齐一次才能加切片。
+            # 注意走 update 而不是 invalidate：上下文仍然有效，清空它会让前端
+            # 丢掉公共轴并触发自动重新对齐。
+            self._notify_updated(active_timeline_id, f"clip_ready:{clip_ready_changed}")
 
 
 # 全局单例

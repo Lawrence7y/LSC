@@ -324,6 +324,8 @@ export interface WSPayloadMap {
   runtime_event: RuntimeEventPayload
   clip_confirm_status: { room_id: string; round_key: string; confirm_status: string; start?: number; end?: number; label?: string }
   timeline_ready: { timeline: unknown }
+  /** 同一 TimelineContext 的就地更新（目前只有 clip_ready 翻转）。公共轴仍有效。 */
+  timeline_updated: { timeline: unknown; reason?: string }
   timeline_invalidated: { timeline_id: string; reason: string }
   continuous_analysis_status: ContinuousAnalysisStatus
   clip_queued: { clip_id: string; room_id: string; round_key?: string; start: number; end: number; duration: number; score: number; label?: string; deferred?: boolean }

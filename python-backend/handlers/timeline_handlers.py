@@ -63,6 +63,32 @@ def register_timeline_handlers(server, *, bridge, manager, queue_export) -> None
 
     timeline_svc.add_invalidate_listener(_on_timeline_invalidated)
 
+    def _on_timeline_updated(timeline_id: str, reason: str) -> None:
+        """上下文**仍然有效**、只是字段变了（目前只有 clip_ready）时广播。
+
+        BUG-03：`on_recording_id_change` 会把 clip_ready 从 False 翻成 True，
+        但此前不通知前端 —— 前端只用「对齐那一刻」缓存的旧值做预检，于是
+        「先对齐、后录制」时永远拒绝创建切片，用户必须重新对齐一次。
+
+        这里刻意**不**复用 `timeline_invalidated`：前端对 invalidated 的反应是
+        清空 TimelineContext + 触发自动重新对齐，而此刻公共轴完全可用。
+        """
+        try:
+            ctx = timeline_svc.get_timeline(timeline_id)
+            if ctx is None:
+                # 广播前上下文已被并发的 invalidate 销毁：让 invalidated 那条走，
+                # 这里静默丢弃，避免前端先收到「有效」再收到「失效」的错序状态。
+                _log.debug("timeline_updated 跳过（上下文已失效）: %s", timeline_id)
+                return
+            bridge.queue_broadcast({
+                'type': 'timeline_updated',
+                'data': {'timeline': timeline_to_dict(ctx), 'reason': reason},
+            })
+        except Exception as exc:
+            _log.debug("broadcast timeline_updated 失败: %s", exc)
+
+    timeline_svc.add_update_listener(_on_timeline_updated)
+
     # ── create_clip_snapshot handler ──
     @server.on('create_clip_snapshot')
     async def handle_create_clip_snapshot(data):

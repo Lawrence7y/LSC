@@ -202,7 +202,7 @@ save_settings, add_room,                                          # 幂等/去�
 | **terminal（绝不丢弃）** | `clip_completed`, `clip_failed`, `recording_stopped`, `recording_started`, `reconnect_failed`, `continuous_highlights` | 终态事件；队列满时驱逐 droppable 消息腾位，仍放不下则扩容队列（上限 5000） | `broadcast_hub.py:14-18,128-173` |
 | **droppable（满时可丢）** | `rooms_updated`, `mse_segment`, `export_progress`, `analysis_progress`, `system_stats` | 高频可丢失消息；队列满直接丢弃 | `broadcast_hub.py:22-25,121-126` |
 | **last-value coalesce** | `rooms_updated`, `system_stats`, `continuous_analysis_status`, `analysis_progress` | drain 时同类型只保留最新一条 | `server.py:507-512` |
-| **按 key 合并** | `recording_stopped`, `room_updated`, `clip_completed`, `clip_failed`, `export_progress`, `clip_export_started`, `mse_error`, `mse_reconnecting`, `mse_reconnected`, `mse_init`, `clip_queued`, `highlight_stream`, `timeline_invalidated*`, `timeline_ready`, `continuous_highlights`, `clip_confirm_status` | 按 type+room_id/job_id/clip_id/round_key 分桶合并 | `server.py:514-535` |
+| **按 key 合并** | `recording_stopped`, `room_updated`, `clip_completed`, `clip_failed`, `export_progress`, `clip_export_started`, `mse_error`, `mse_reconnecting`, `mse_reconnected`, `mse_init`, `clip_queued`, `highlight_stream`, `timeline_invalidated*`, `timeline_ready`, `timeline_updated`, `continuous_highlights`, `clip_confirm_status` | 按 type+room_id/job_id/clip_id/round_key 分桶合并 | `server.py:514-535` |
 
 - 队列初始 maxsize **1000**，扩容上限 **5000**；每条消息附带 `_seq` 序列号供前端检测丢消息（`broadcast_hub.py:35,107-109,174-195`）。
 
@@ -235,6 +235,7 @@ save_settings, add_room,                                          # 幂等/去�
 | `highlight_stream` | `room_id, highlights, start?` | 高光流式推送 | `room_handler.py:8124` |
 | `continuous_analysis_complete` | `room_id, total_rounds, confirmed_rounds, exported_rounds, failed_rounds` | 持续分析收尾完成 | `room_handler.py:7040` |
 | `timeline_ready` | `timeline` | 一键对齐成功建立公共时间轴 | `alignment_handlers.py:319` |
+| `timeline_updated` | `timeline, reason` | **同一** TimelineContext 的就地更新（目前只有 `clip_ready` 翻转）。公共轴仍有效，前端只覆盖缓存，不清空标记、不触发重新对齐 | `timeline_handlers.py:66` |
 | `timeline_invalidated` | `timeline_id, reason` | TimelineContext 失效（订阅监听） | `timeline_handlers.py:57` |
 | `timeline_invalidated_broadcast` | `message, reason` | 断房/移房导致全组失效的面向用户广播 | `room_handler.py:3604,3981` |
 | `timeline_room_removed` | `room_id, message` | 断房/移房后公共轴仍可用 | `room_handler.py:3610,3986` |

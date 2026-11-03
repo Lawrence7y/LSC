@@ -2,6 +2,39 @@
 
 ## v1.6.0 (计划中，2026-09-18 起在本分支累积)
 
+### 修复（P0 · BUG-03：先对齐、后录制时无法创建切片）
+
+后端在录制开始时会把 `TimelineContext.clip_ready` 从 False 翻成 True
+（`timeline_service.on_recording_id_change`），但**不通知前端**。前端只订阅了
+`timeline_invalidated`，于是永远拿着「对齐那一刻」缓存的旧值做本地预检
+（`Workbench/index.tsx` 的 `if (!ctx.clip_ready)`），提示「已对齐但录制未就绪；
+请确认各房间正在录制」——而各房间实际都在录制。用户必须重新对齐一次才能加切片。
+
+三层同时改：
+
+- **服务层**：`TimelineService` 新增 `add_update_listener` / `_notify_updated`，
+  与 `add_invalidate_listener` **语义分离**。update 表示「上下文仍有效、只是字段变了」，
+  invalidate 表示「上下文已销毁」。把前者做成后者会让前端清空公共轴并触发自动重新对齐，
+  代价远大于收益。仅在 `clip_ready` **真的翻转**时通知（该路径每次录制 epoch 更新都会走到，
+  不做变化判断会变成噪音广播）。
+- **handler 层**：`timeline_handlers` 注册 update 监听，广播新消息
+  `timeline_updated {timeline, reason}`；广播前复查上下文是否已被并发 invalidate
+  （若已失效则静默丢弃，避免前端先收到「有效」再收到「失效」的错序状态）。
+  `server.drain_merge_broadcasts` 为该类型加了按 timeline_id 的合并键。
+- **前端**：删除本地 `clip_ready` 预检，判据只保留后端一处
+  （`create_clip_snapshot` 用最新 ctx 校验并返回 `CLIP_NOT_READY`）；
+  订阅 `timeline_updated` 覆盖缓存（只接受同一 timeline_id，避免陈旧消息回滚状态）。
+  收到 `CLIP_NOT_READY` 时给出可操作提示（UI-04）。
+
+**守卫**：
+- 后端 `tests/test_timeline_service.py::TestClipReadyUpdateListener`（5 条）+
+  `tests/test_clip_snapshot_handlers.py::TestClipReadyBroadcast`（3 条）。
+- 前端 `src/pages/Workbench/timelineUpdated.test.tsx`（3 条）。
+- 有效性已验证：临时移除前后端各自的修复后，对应用例确实失败（后端 1 条、前端 2 条）。
+
+顺带修掉一个自己引入的真 bug：`unsubUpdated` 起初漏在 `useEffect` 的清理函数之外，
+重复挂载会泄漏订阅 —— 已加进 cleanup。
+
 ### 修复（P0 · BUG-02：POSIX 非阻塞管道部分写入导致预览崩溃）
 
 `SharedRoomIngest._write_all` 的两条不变式此前只满足了一半：

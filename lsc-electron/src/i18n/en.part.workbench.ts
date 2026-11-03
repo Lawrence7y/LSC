@@ -105,6 +105,7 @@ export const enPartWorkbench: Record<string, string> = {
   '创建切片失败': 'Failed to create clip',
   '时间范围不可用: {room}': 'Time range unavailable: {room}',
   '已对齐但录制未就绪，无法创建精确切片；请确认各房间正在录制': 'Aligned but recording is not ready; cannot create exact clips. Make sure all rooms are recording',
+  '录制尚未就绪，请稍候或点击「一键对齐」后再试': 'Recording is not ready yet. Wait a moment, or click "Align" and try again',
   '入出点无效，请先调整后再确认': 'Invalid mark-in/out. Adjust them before confirming',
   '近似定位：拖拽标记可能偏差数秒，精确导出请用 I / O 键': 'Approximate positioning: dragged marks may be off by seconds. Use I / O keys for precise export',
   '手动切片可直接导出，无需进入精修': 'Manual clips can be exported directly without refinement',

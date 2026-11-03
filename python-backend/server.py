@@ -607,6 +607,11 @@ def drain_merge_broadcasts(bridge):
             return f"{msg_type}:{data.get('timeline_id') or data.get('reason', '')}"
         if msg_type == 'timeline_ready':
             return msg_type
+        if msg_type == 'timeline_updated':
+            # 同一 timeline 的更新只保留最新一份（clip_ready 是单调字段，
+            # 但 payload 是整表快照，合并无信息损失）。
+            tid = (data.get('timeline') or {}).get('timeline_id') if isinstance(data.get('timeline'), dict) else ''
+            return f"{msg_type}:{tid or ''}"
         if msg_type == 'continuous_highlights':
             return f"{msg_type}:{data.get('room_id', '')}"
         if msg_type == 'clip_confirm_status':

@@ -296,3 +296,92 @@ def test_invalidate_listener_registration_is_idempotent() -> None:
     assert ctx is not None
     svc.invalidate_timeline(ctx.timeline_id, "epoch_reset")
     assert len(seen) == 1, f"回调被重复投递 {len(seen)} 次"
+
+
+class TestClipReadyUpdateListener:
+    """BUG-03：clip_ready 翻转必须通知前端，否则「先对齐、后录制」永远加不了切片。"""
+
+    def _two_room_ctx(self, svc):
+        """两房上下文，其中 room-b 尚未录制（clip_ready=False）。"""
+        snapshots = {
+            "room-a": RoomTimeSnapshot(
+                room_id="room-a",
+                recording_id="rec-a",
+                align_confidence=0.9,
+                preview_to_common_delta=1.0,
+                recording_to_common_delta=2.0,
+                media_start_mono=100.0,
+            ),
+            "room-b": RoomTimeSnapshot(
+                room_id="room-b",
+                recording_id="",
+                align_confidence=0.9,
+                preview_to_common_delta=3.0,
+                recording_to_common_delta=4.0,
+                media_start_mono=0.0,
+            ),
+        }
+        return svc.create_timeline("room-a", snapshots)
+
+    def test_clip_ready_flip_notifies_update_listener(self) -> None:
+        svc = TimelineService()
+        ctx = self._two_room_ctx(svc)
+        assert ctx is not None
+        assert ctx.clip_ready is False
+
+        seen: list[tuple[str, str]] = []
+        svc.add_update_listener(lambda tid, reason: seen.append((tid, reason)))
+
+        # 第二路开始录制 → 全部房间都有了 recording_id
+        svc.on_recording_id_change("room-b", "rec-b", media_start_mono=110.0)
+
+        assert ctx.clip_ready is True
+        assert [tid for tid, _ in seen] == [ctx.timeline_id], "clip_ready 变化必须通知且只通知一次"
+
+    def test_no_notification_when_clip_ready_unchanged(self) -> None:
+        """clip_ready 本来就是 True 时不得产生噪音广播（每次都录到这段高频路径）。"""
+        svc = TimelineService()
+        ctx = svc.create_timeline(
+            "room-a",
+            {"room-a": RoomTimeSnapshot(room_id="room-a", recording_id="rec-a", align_confidence=0.9)},
+            ["room-a"],
+        )
+        assert ctx is not None and ctx.clip_ready is True
+
+        seen: list[str] = []
+        svc.add_update_listener(lambda tid, _reason: seen.append(tid))
+
+        svc.on_recording_id_change("room-a", "rec-a", media_start_mono=150.0)
+
+        assert seen == []
+
+    def test_recording_epoch_change_invalidates_without_update(self) -> None:
+        """重连（recording_id 变了）走 invalidate，不应再发 update——
+        否则前端会先被告知「上下文有效」再被告知「已失效」。"""
+        svc = TimelineService()
+        ctx = self._two_room_ctx(svc)
+        assert ctx is not None
+
+        updates: list[str] = []
+        invalids: list[str] = []
+        svc.add_update_listener(lambda tid, _reason: updates.append(tid))
+        svc.add_invalidate_listener(lambda tid, _reason: invalids.append(tid))
+
+        svc.on_recording_id_change("room-a", "rec-a-reconnected", media_start_mono=120.0)
+
+        assert invalids == [ctx.timeline_id]
+        assert updates == []
+
+    def test_update_listener_registration_is_idempotent(self) -> None:
+        svc = TimelineService()
+        ctx = self._two_room_ctx(svc)
+        assert ctx is not None
+
+        seen: list[str] = []
+        listener = lambda tid, _reason: seen.append(tid)  # noqa: E731
+        svc.add_update_listener(listener)
+        svc.add_update_listener(listener)
+
+        svc.on_recording_id_change("room-b", "rec-b", media_start_mono=110.0)
+
+        assert len(seen) == 1, f"回调被重复投递 {len(seen)} 次"

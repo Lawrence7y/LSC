@@ -212,3 +212,85 @@ class TestExportClipById:
         assert result["success"] is True
         assert queued["args"][1:3] == (20.0, 35.0)
         assert queued["kwargs"]["pre_mapped"] is True
+
+
+class TestClipReadyBroadcast:
+    """BUG-03 端到端：录制开始后后端必须主动推 timeline_updated。"""
+
+    def _register(self, timeline_service, monkeypatch):
+        from handlers import timeline_handlers
+
+        monkeypatch.setattr(timeline_handlers, "get_timeline_service", lambda: timeline_service)
+        server = _FakeServer()
+        bridge = _FakeBridge()
+        timeline_handlers.register_timeline_handlers(
+            server,
+            bridge=bridge,
+            manager=SimpleNamespace(get_room=lambda _rid: None),
+            queue_export=None,
+        )
+        return server, bridge
+
+    def _ctx_with_pending_room(self, timeline_service):
+        snapshots = {
+            "room-1": RoomTimeSnapshot(room_id="room-1", recording_id="rec-1", align_confidence=0.9),
+            "room-2": RoomTimeSnapshot(room_id="room-2", recording_id="", align_confidence=0.9),
+        }
+        return timeline_service.create_timeline("room-1", snapshots)
+
+    def test_recording_start_broadcasts_timeline_updated(self, timeline_service, monkeypatch):
+        server, bridge = self._register(timeline_service, monkeypatch)
+        ctx = self._ctx_with_pending_room(timeline_service)
+        assert ctx is not None and ctx.clip_ready is False
+
+        timeline_service.on_recording_id_change("room-2", "rec-2", media_start_mono=110.0)
+
+        updates = [m for m in bridge.broadcasts if m.get("type") == "timeline_updated"]
+        assert len(updates) == 1, f"期望 1 条 timeline_updated，实得 {len(updates)}"
+        payload = updates[0]["data"]
+        assert payload["timeline"]["timeline_id"] == ctx.timeline_id
+        assert payload["timeline"]["clip_ready"] is True
+        # 必须与 timeline_invalidated 区分开：清理状态由 invalidated 负责。
+        assert not [m for m in bridge.broadcasts if m.get("type") == "timeline_invalidated"]
+
+    def test_after_update_create_clip_snapshot_succeeds(
+        self, timeline_service, monkeypatch,
+    ):
+        """BUG-03 的原始症状：没有这条广播时前端只能用旧值拒绝。"""
+        server, bridge = self._register(timeline_service, monkeypatch)
+        ctx = self._ctx_with_pending_room(timeline_service)
+        assert ctx is not None
+
+        # 修复前的行为：后端已经就绪，但前端不知道
+        pre = asyncio.run(server.handlers["create_clip_snapshot"]({
+            "timeline_id": ctx.timeline_id,
+            "common_start": 10.0,
+            "common_end": 25.0,
+            "target_room_ids": ["room-1"],
+        }))
+        assert pre["success"] is False and pre["error"] == "CLIP_NOT_READY"
+
+        timeline_service.on_recording_id_change("room-2", "rec-2", media_start_mono=110.0)
+
+        post = asyncio.run(server.handlers["create_clip_snapshot"]({
+            "timeline_id": ctx.timeline_id,
+            "common_start": 10.0,
+            "common_end": 25.0,
+            "target_room_ids": ["room-1"],
+        }))
+        assert post["success"] is True, post
+
+    def test_update_skipped_when_context_already_invalidated(
+        self, timeline_service, monkeypatch,
+    ):
+        """广播前上下文被并发销毁时不得发 timeline_updated。"""
+        server, bridge = self._register(timeline_service, monkeypatch)
+        ctx = self._ctx_with_pending_room(timeline_service)
+        assert ctx is not None
+
+        # 直接触发 update 监听器，模拟「listener 已被调到、上下文已失效」的竞态
+        timeline_service.invalidate_timeline(ctx.timeline_id, "preview_epoch_change")
+        bridge.broadcasts.clear()
+        timeline_service._notify_updated(ctx.timeline_id, "clip_ready:True")
+
+        assert not [m for m in bridge.broadcasts if m.get("type") == "timeline_updated"]

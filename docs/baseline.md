@@ -24,9 +24,9 @@
 
 | 项 | 基线（本次实测） | 说明 |
 |---|---|---|
-| `pytest` | **2281 passed / 0 failed / 1 skipped**（94s） | 阶段 0 基线为 2272 passed；+9 来自新增用例，1 条修正 |
+| `pytest` | **2288 passed / 0 failed / 1 skipped**（108s） | 阶段 0 基线 2272 → BUG-02 +9 → BUG-03 +8，1 条修正 |
 | Python 覆盖率 | **64.90%**（29700 语句 / 10425 未覆盖） | 合并 `--cov=lsc --cov=python-backend`；`room_handler.py` 40%、`room_utils.py` 18%、`main.py` 34% |
-| `vitest run` | **44 文件 / 557 用例全过**（16s） | 此前 CI 从未执行，本阶段补进 `ci.yml` |
+| `vitest run` | **45 文件 / 560 用例全过**（19s） | 阶段 0 时 44/557；BUG-03 新增 3 条 |
 | `tsc --noEmit`（renderer） | **0 错误** | |
 | `tsc --noEmit --project tsconfig.electron.json` | **0 错误** | |
 | `ruff check lsc/ python-backend/ tests/ tools/` | **All checks passed** | CI 阻塞前三处；`tools/` 仅本地检查 |
@@ -49,8 +49,9 @@
 BUG-10、BUG-12、BUG-16、SEC-01、SEC-02、SEC-04、SEC-05、SEC-06、EXP-01、ENG-02、
 ENG-06、MNT-01、MNT-02、MNT-03、REPO-01。
 
-> **BUG-02 已于阶段 1 修复**（代码层面），见 §6。它的**运行期验收**（Linux 上两路预览
-> 连续 30 分钟）仍待补测。
+> **BUG-02 / BUG-03 已于阶段 1 修复**（代码层面），见 §6 / §7。
+> BUG-02 的**运行期验收**（Linux 上两路预览连续 30 分钟）仍待补测；
+> BUG-03 的**真机 E2E**（先对齐 → 再录制 → 立刻按 I/O 加切片）本机缺少可用直播源，未跑。
 
 ## 3. 阶段 0 修复的"计划外"问题
 
@@ -100,3 +101,18 @@ ENG-06、MNT-01、MNT-02、MNT-03、REPO-01。
 改动：`_write_all` 在 `BlockingIOError` 时累加 `characters_written`；`flush` 纳入 `deadline`
 预算内重试。测试**不跳过 Windows**——缺陷条件是「非阻塞 fd + 慢消费者」，
 `os.pipe()` + `os.set_blocking(False)` 在 Windows 上同样成立，两平台都能抓到。
+
+## 7. 阶段 1 · BUG-03（先对齐、后录制无法切片）
+
+| 项 | 结果 |
+|---|---|
+| 修复前（后端广播移除） | `TestClipReadyBroadcast` **1 failed** |
+| 修复前（前端订阅移除） | `timelineUpdated.test.tsx` **2 failed / 1 passed**（第 3 条测 invalidated，与订阅无关） |
+| 修复后 | 后端 8 条 + 前端 3 条全绿 |
+| 全量 | pytest **2288 passed**；vitest **45 文件 / 560 用例**；两个 tsc 0 错误；ruff 通过 |
+
+改动要点：`TimelineService` 新增 update 监听（与 invalidate 语义分离），
+`timeline_handlers` 广播 `timeline_updated`，前端删除本地 `clip_ready` 预检并消费该消息。
+
+**未做**：真机 E2E（先对齐 → 再录制 → 立刻加切片）。本机无可用直播源，
+需在有直播环境时按《执行手册》第 6 节补跑。
