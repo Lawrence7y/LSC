@@ -2,6 +2,32 @@
 
 ## v1.6.0 (计划中，2026-09-18 起在本分支累积)
 
+### 测试（MNT-01 第一步：预览控制 handler 特征测试）
+
+计划 MNT-01 要求「每拆一块之前，先给该块的消息补特征测试（输入消息 → 输出消息
+与副作用），拆完测试不变」。本轮补了 `set_preview_muted` / `set_preview_quality` /
+`get_disk_usage` 三条的特征测试（8 个用例），**不改任何实现**。
+
+这些用例描述的是**现状**，不是理想设计：
+
+- `set_preview_muted` 必须经 `manager.call` 写完再广播 —— 直接改 room 对象会让
+  广播带旧值覆盖前端的乐观更新（代码注释里写明过，此前无测试）。
+- `set_preview_quality` 的英文别名归一（`hd` → `高清`）、**未知值原样保留**
+  （不静默改成默认档）、以及编排器抛异常时「settings 已保存」这一结论不受影响。
+- `get_disk_usage` 直接委托。
+
+过程中的三处适配（都不是产品缺陷）：
+1. `_broadcast_rooms` 是 `register_room_handlers` 内的**闭包**，无法从外部
+   monkeypatch —— 让假 bridge 接住 `queue_broadcast` 即可。
+2. 假 server 需要 `on_connect` 接口（注册时会用到）。
+3. `_room_to_dict` 会读 `RoomSession` 的全部字段，`SimpleNamespace` 会缺
+   `stream_info` 之类 —— 必须用真的 `RoomSession`（在 `lsc.core.session`，
+   不在 `lsc.core.models`）。
+
+**拆分本身未做**：29 个 handler 仍全在 `room_handler.py`（10,987 行）。
+拆分会在本会话无 UI 验证的条件下改动大量闭包共享状态，风险高于收益。
+特征测试是拆分的**前提**，先把前提建好。
+
 ### 安全（SEC-04 / SEC-05 / SEC-06）
 
 **SEC-04 收紧 `file://` Origin**

@@ -575,7 +575,7 @@ queue_export (export_handlers) → orchestrator.start_export
 | 4 UI 补充 | ✅ 完成 | 20 项全部处理（13 项修复、5 项早已完成、2 项需视觉判断） |
 | 5 低风险精简 | ✅ 完成 | S-03（无可删）/ 04（前提失效）/ 05 / 13 / 16 / 19 / 20 / 21 |
 | 6 性能与架构 | ⚠️ 部分 | REC-01 / ENG-08 完成；BUG-07/08、S-08/09 需真机或决策 |
-| 7 可维护性 | ❌ 未做 | MNT-01/02/03 都是巨型函数拆分，需持续投入 |
+| 7 可维护性 | ⚠️ 前提已建 | MNT-01 特征测试已补（8 条）；拆分本身未做 |
 
 ### 21.2 未完成项与卡点
 
@@ -633,3 +633,16 @@ npm ci     通过
 | SEC-06 | 删除 `src/shims/electron.ts`（88 行，零引用，运行时会重命名 node_modules 文件） |
 | 守卫 | `test_phase6_security_items.py`（8）+ `test_ws_auth.py` +4 |
 | 全量 | pytest **2450 passed**；vitest **52/618**；两个 tsc 0 错误；ruff 通过 |
+
+### 21.6 MNT-01 第一步（2026-11-04）
+
+| 项 | 内容 |
+|---|---|
+| 已做 | `set_preview_muted` / `set_preview_quality` / `get_disk_usage` 的特征测试（8 条） |
+| 未做 | 29 个 handler 的实际拆分（`room_handler.py` 仍 10,987 行） |
+| 全量 | pytest **2458 passed**；vitest 52/618 |
+
+拆分未做的理由：这些 handler 通过闭包共享大量状态（`_broadcast_rooms`、
+`_rooms_throttle`、`manager`、`load_settings` 等），抽离需要逐个梳理依赖并注入；
+且本会话**无 UI 验证环境**，改错不会被测试之外的手段发现。特征测试是前提，
+已先把前提建好 —— 后续拆分时它们必须原样通过。
