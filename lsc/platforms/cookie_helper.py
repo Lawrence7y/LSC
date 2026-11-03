@@ -160,6 +160,62 @@ def _query_cookie_db(db_path: str, domain: str) -> dict[str, str]:
     return cookies
 
 
+#: 浏览器 Cookie 自动导入开关（SEC-02 / 决策 D-09）。
+#:
+#: 旧行为：未配置 Cookie 时**静默**读取本机 Chrome/Edge 的 Cookie 数据库，
+#: 且 PRIVACY.md 从未披露。对一款要上架 Microsoft Store 的应用这是合规风险
+#: —— 读取其它应用的登录态必须由用户显式发起。
+#:
+#: 现在默认关闭；用户在设置页点「从浏览器导入」时，才通过
+#: ``save_browser_cookies_for_platform()`` 显式触发并落盘。
+_BROWSER_IMPORT_ENV = "LSC_BROWSER_COOKIE_IMPORT"
+
+
+def browser_cookie_import_enabled() -> bool:
+    """是否允许读取浏览器 Cookie。**默认关闭**，需显式开启。"""
+    return os.environ.get(_BROWSER_IMPORT_ENV, "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def save_browser_cookies_for_platform(platform: str) -> dict[str, object]:
+    """用户显式触发的「从浏览器导入 Cookie」。
+
+    这是 SEC-02 之后**唯一**会读取浏览器 Cookie 数据库的入口：
+    由用户点击触发 → 读取指定平台域名 → 立即落盘到本应用的 Cookie 文件
+    → 返回状态。之后正常路径只读本应用的文件，不再碰浏览器。
+    """
+    domains = {
+        "bilibili": ("bilibili.com",),
+        "douyin": ("douyin.com", "live.douyin.com"),
+        "huya": ("huya.com",),
+    }.get(platform)
+    if not domains:
+        return {"success": False, "error": f"未知平台: {platform}"}
+
+    collected: dict[str, str] = {}
+    for domain in domains:
+        for getter in (get_chrome_cookies_for_domain, get_edge_cookies_for_domain):
+            try:
+                got = getter(domain)
+            except Exception as exc:  # noqa: BLE001 - 读别的应用的库，失败很正常
+                _log.debug("浏览器 Cookie 读取失败 %s/%s: %s", domain, getter.__name__, exc)
+                continue
+            if got:
+                collected.update(got)
+                break
+        if collected:
+            break
+
+    collected = _sanitize_cookie_map(collected)
+    if not collected:
+        return {
+            "success": False,
+            "error": "未能从浏览器读取到该平台的 Cookie（可能未登录、浏览器正在运行锁定数据库，或使用了加密存储）",
+        }
+    save_cookies(collected, platform)
+    _log.info("已按用户请求从浏览器导入 %s 的 %d 条 Cookie", platform, len(collected))
+    return {"success": True, "count": len(collected)}
+
+
 def get_chrome_cookies_for_domain(domain: str) -> dict[str, str]:
     """从Chrome浏览器获取指定域名的cookies。
 
@@ -293,10 +349,13 @@ def get_bilibili_cookies() -> dict[str, str]:
 
     # 3. 浏览器cookies
     import sys
-    cookies = get_chrome_cookies_for_domain("bilibili.com")
-    if not cookies:
-        cookies = get_edge_cookies_for_domain("bilibili.com")
-    cookies = _sanitize_cookie_map(cookies)
+    # SEC-02：浏览器 Cookie 只在用户显式开启后才读（默认关闭）。
+    cookies: dict[str, str] = {}
+    if browser_cookie_import_enabled():
+        cookies = get_chrome_cookies_for_domain("bilibili.com")
+        if not cookies:
+            cookies = get_edge_cookies_for_domain("bilibili.com")
+        cookies = _sanitize_cookie_map(cookies)
 
     if sys.platform == "win32":
         if not cookies:
@@ -346,15 +405,19 @@ def get_douyin_cookies() -> dict[str, str]:
         if cookies:
             return cookies
 
-    # 3. 浏览器cookies — 依次尝试 douyin.com 和 live.douyin.com 两个域名
-    cookies = get_chrome_cookies_for_domain("douyin.com")
-    if not cookies:
-        cookies = get_chrome_cookies_for_domain("live.douyin.com")
-    if not cookies:
-        cookies = get_edge_cookies_for_domain("douyin.com")
-    if not cookies:
-        cookies = get_edge_cookies_for_domain("live.douyin.com")
-    cookies = _sanitize_cookie_map(cookies)
+    # 3. 浏览器 cookies — SEC-02：只在用户显式开启后才读（默认关闭）
+    cookies = {}
+    if browser_cookie_import_enabled():
+        for domain in ("douyin.com", "live.douyin.com"):
+            cookies = get_chrome_cookies_for_domain(domain)
+            if cookies:
+                break
+        if not cookies:
+            for domain in ("douyin.com", "live.douyin.com"):
+                cookies = get_edge_cookies_for_domain(domain)
+                if cookies:
+                    break
+        cookies = _sanitize_cookie_map(cookies)
 
     if not cookies:
         _log.warning(
@@ -396,6 +459,9 @@ def get_huya_cookies() -> dict[str, str]:
         if cookies:
             return cookies
 
+    # SEC-02：浏览器 Cookie 只在用户显式开启后才读（默认关闭）
+    if not browser_cookie_import_enabled():
+        return {}
     cookies = get_chrome_cookies_for_domain("huya.com")
     if not cookies:
         cookies = get_edge_cookies_for_domain("huya.com")
@@ -557,11 +623,21 @@ def save_cookies(cookies: dict[str, str], platform: str = "bilibili", *, encrypt
         if encrypt is not None
         else os.environ.get("LSC_ENCRYPT_COOKIES", "1").strip().lower() not in ("0", "false", "no")
     )
+    # SEC-01：日志必须记录**实际结果**而不是意图。
+    # 旧实现打的是 (encrypted=should_encrypt)，而 _encrypt_dpapi 在 pywin32
+    # 缺失/DPAPI 失败时会静默返回明文 —— 于是"日志说加密了、磁盘上是明文"。
+    actually_encrypted = False
     if should_encrypt:
         raw_payload = json.dumps(cookies, indent=2, ensure_ascii=False).encode("utf-8")
         encrypted_payload = _encrypt_dpapi(raw_payload)
+        actually_encrypted = encrypted_payload != raw_payload
         with open(tmp_file, "wb") as f:
             f.write(encrypted_payload)
+        if not actually_encrypted:
+            _log.warning(
+                "Cookie 已按明文保存：DPAPI 不可用（Windows 上需 pywin32）。"
+                "文件权限已收紧，但同机其他程序仍可读。"
+            )
     else:
         with open(tmp_file, "w", encoding="utf-8") as f:
             json.dump(cookies, f, indent=2, ensure_ascii=False)
@@ -575,7 +651,11 @@ def save_cookies(cookies: dict[str, str], platform: str = "bilibili", *, encrypt
     except OSError:
         pass
 
-    _log.info("Cookies已安全保存到: %s (encrypted=%s)", cookie_file, should_encrypt)
+    _log.info(
+        "Cookies已保存到: %s (加密=%s)",
+        cookie_file,
+        "DPAPI" if actually_encrypted else "无（明文）",
+    )
 
 
 def clear_cookies(platform: str | None = None) -> bool:

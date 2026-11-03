@@ -24,3 +24,8 @@ pyJianYingDraft==0.3.0
 
 # Test dependencies (uncomment if running the test suite)
 # pytest>=7.4,<9
+
+# Cookie 加密（Windows DPAPI）。缺它时 Cookie 会以明文落盘（仍收紧权限
+# 并打 WARNING），见 SEC-01 / lsc/platforms/cookie_helper.py。
+# 非 Windows 平台由 pip 的 environment marker 跳过。
+pywin32>=306; sys_platform == "win32"

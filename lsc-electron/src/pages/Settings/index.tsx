@@ -1,6 +1,6 @@
 import { useEffect, useState, useRef, useCallback, useMemo } from 'react'
 import type { ReactNode } from 'react'
-import { Button, App, Slider, Input, Select, Tooltip } from 'antd'
+import { Button, App, Slider, Input, Select, Tooltip, Space } from 'antd'
 import {
   FolderOpenOutlined,
   ReloadOutlined,
@@ -146,6 +146,17 @@ export default function Settings() {
           return
         }
         setDouyinCookieStatus(cookieStatusFrom(data))
+      }),
+      on('import_cookies_from_browser_response', (data: { success?: boolean; count?: number; error?: string }) => {
+        setImportingBrowserCookies(null)
+        if (data?.success) {
+          message.success(t('已从浏览器导入 {count} 条 Cookie', { count: data.count ?? 0 }))
+          send('get_douyin_cookie_status', {})
+          send('get_bilibili_cookie_status', {})
+          send('get_huya_cookie_status', {})
+        } else {
+          message.warning(data?.error || t('未能从浏览器读取到 Cookie'))
+        }
       }),
       on('save_douyin_cookies_response', (data: CookieStatus & { success?: boolean; error?: string }) => {
         setSavingDouyinCookie(false)
@@ -381,6 +392,16 @@ export default function Settings() {
     } finally {
       setExportingDiag(false)
     }
+  }
+
+  // SEC-02 / D-09：「从浏览器导入」是**显式**操作。
+  // 旧实现会在 get_*_cookies() 里静默读取 Chrome/Edge 的 Cookie 数据库，
+  // PRIVACY.md 从未披露 —— 读取其它应用的登录态必须由用户发起。
+  const [importingBrowserCookies, setImportingBrowserCookies] = useState<string | null>(null)
+  const handleImportFromBrowser = (platform: 'douyin' | 'bilibili' | 'huya') => {
+    if (!isConnected) return
+    setImportingBrowserCookies(platform)
+    send('import_cookies_from_browser', { platform })
   }
 
   const handleSaveDouyinCookies = () => {
@@ -965,6 +986,7 @@ export default function Settings() {
                 autoSize={{ minRows: 4, maxRows: 10 }}
                 style={{ marginBottom: 10 }}
               />
+              <Space>
               <Button
                 type="primary"
                 size="small"
@@ -974,6 +996,16 @@ export default function Settings() {
               >
                 {t('保存抖音 Cookie')}
               </Button>
+              <Button
+                size="small"
+                loading={importingBrowserCookies === 'douyin'}
+                onClick={() => handleImportFromBrowser('douyin')}
+                disabled={!isConnected || importingBrowserCookies !== null}
+                title={t('读取本机浏览器已登录的 Cookie；仅在你点击时才会读取')}
+              >
+                {t('从浏览器导入')}
+              </Button>
+              </Space>
             </div>
 
             <div style={{

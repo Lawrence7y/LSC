@@ -19,6 +19,7 @@ from lsc.platforms.cookie_helper import (
     get_douyin_cookie_status,
     get_huya_cookie_status,
     save_bilibili_cookies_from_text,
+    save_browser_cookies_for_platform,
     save_douyin_cookies_from_text,
     save_huya_cookies_from_text,
 )
@@ -53,6 +54,34 @@ def _credential_liveness(platform: str, log: logging.Logger) -> dict[str, Any]:
 def register_credential_handlers(server: Any, *, log: logging.Logger) -> None:
     """注册 6 条平台凭证路由。`log` 由 room_handler 注入，日志归属与级别不变。"""
     _log = log
+
+    @server.on('import_cookies_from_browser')
+    async def handle_import_cookies_from_browser(data: Any) -> dict[str, Any]:
+        """用户显式点击「从浏览器导入 Cookie」（SEC-02 / 决策 D-09）。
+
+        **这是唯一会读取本机 Chrome/Edge Cookie 数据库的入口**。旧实现在
+        `get_*_cookies()` 里静默读取浏览器 Cookie，且 PRIVACY.md 从未披露 ——
+        对要上架 Store 的应用是合规风险。现在默认路径只读本应用自己的文件，
+        只有用户点这个按钮才会碰浏览器。
+
+        返回 ``{success, count?}``；失败时 ``error`` 说明原因（未登录 /
+        浏览器锁定数据库 / 平台未知）。
+        """
+        platform = ''
+        if isinstance(data, dict):
+            platform = str(data.get('platform') or '').strip()
+        if not platform:
+            return {'success': False, 'error': '缺少 platform'}
+        try:
+            result = save_browser_cookies_for_platform(platform)
+            if result.get('success'):
+                _log.info("用户从浏览器导入了 %s 的 Cookie（%s 条）", platform, result.get('count'))
+            else:
+                _log.warning("从浏览器导入 %s 的 Cookie 失败: %s", platform, result.get('error'))
+            return result
+        except Exception as exc:
+            _log.warning("import_cookies_from_browser failed: %s", redact_text(exc))
+            return {'success': False, 'error': '读取浏览器 Cookie 失败'}
 
     @server.on('get_douyin_cookie_status')
     async def handle_get_douyin_cookie_status(data: Any) -> dict[str, Any]:

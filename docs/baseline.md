@@ -24,7 +24,7 @@
 
 | 项 | 基线（本次实测） | 说明 |
 |---|---|---|
-| `pytest` | **2367 passed / 0 failed / 1 skipped**（150s） | 阶段 0 基线 2272 → BUG-02 +9 → BUG-03 +8 → BUG-01 +19 → 阶段 2 +41，1 条修正 |
+| `pytest` | **2386 passed / 0 failed / 1 skipped**（151s） | 阶段 0 基线 2272 → BUG-02 +9 → BUG-03 +8 → BUG-01 +19 → 阶段 2 +41，1 条修正 |
 | Python 覆盖率 | **64.90%**（29700 语句 / 10425 未覆盖） | 合并 `--cov=lsc --cov=python-backend`；`room_handler.py` 40%、`room_utils.py` 18%、`main.py` 34% |
 | `vitest run` | **47 文件 / 566 用例全过**（25s） | 阶段 0 时 44/557；BUG-03 +3、BUG-01 +3、阶段 2 +3 |
 | `tsc --noEmit`（renderer） | **0 错误** | |
@@ -320,3 +320,20 @@ queue_export (export_handlers) → orchestrator.start_export
 
 > 已知代价：装了 fake-ip 代理的用户，在默认配置下**无法添加任何直播间链接**。
 > 这是安全侧的有意取舍，不是缺陷；可用 `LSC_ALLOW_RESERVED_HOSTS=1` 放宽。
+
+## 13. 阶段 3 · SEC-01 / SEC-02（2026-11-03）
+
+| 项 | 修复前 | 修复后 |
+|---|---|---|
+| 加密日志 | 记「意图」（`encrypted=should_encrypt`），DPAPI 失败时仍是 `true` | 记**实际结果**（DPAPI / 无（明文）），回落打 WARNING |
+| pywin32 | 未在任何依赖清单中声明 → 干净环境 DPAPI 永远不可用 | `requirements.txt` 声明，带 `sys_platform == "win32"` marker |
+| 浏览器 Cookie | 未配置时**静默**读取 Chrome/Edge | 默认不读；仅「从浏览器导入」按钮触发 |
+| PRIVACY.md | 称「以明文存储」，未提浏览器读取 | 更正为 DPAPI 加密；新增显式导入披露小节 |
+| 新增守卫 | — | `tests/test_cookie_security.py`（19 条） |
+| 全量 | — | pytest **2386 passed**；vitest 47/566；两个 tsc 0 错误；ruff 通过 |
+
+### 13.1 未覆盖
+
+`pywin32` 在本机已安装，因此「DPAPI 真实加密路径」只做了单元级模拟
+（`_encrypt_dpapi` 打桩）。真实 DPAPI 往返（加密后能解密、跨进程可读）
+需要在一台未安装 pywin32 或全新 Windows 账户上验证。

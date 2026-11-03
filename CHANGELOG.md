@@ -2,6 +2,45 @@
 
 ## v1.6.0 (计划中，2026-09-18 起在本分支累积)
 
+### 修复（P1 · SEC-01 / SEC-02：Cookie 加密与浏览器导入）
+
+计划 PR-3.2 · SEC-01 / SEC-02 / D-09。
+
+**SEC-01：日志必须记录实际结果，而不是意图**
+
+`save_cookies()` 原来打的是 `encrypted=should_encrypt`（"打不打算加密"），
+而 `_encrypt_dpapi()` 在 pywin32 缺失/DPAPI 失败时会**静默返回明文** ——
+于是出现"日志说加密了、磁盘上是明文"。现在比较加密前后字节，
+按**实际结果**记录（`加密=DPAPI` / `加密=无（明文）`），并在回落时打 WARNING。
+
+同时把 `pywin32` 写进 `requirements.txt`（带 `sys_platform == "win32"` marker）——
+不声明的话，干净环境下 DPAPI 永远不可用，加密形同虚设。
+
+**SEC-02：浏览器 Cookie 改为显式触发**
+
+旧行为：未配置 Cookie 时，`get_bilibili_cookies()` / `get_douyin_cookies()` /
+`get_huya_cookies()` 的第三步会**静默读取**本机 Chrome/Edge 的 Cookie 数据库，
+而 `PRIVACY.md` 从未披露。对一款要上架 Microsoft Store 的应用这是合规风险。
+
+现在：
+- 默认**不读**浏览器（`LSC_BROWSER_COOKIE_IMPORT` 未设时三处全部跳过）；
+- 新增唯一入口 `save_browser_cookies_for_platform(platform)`，由用户在设置页
+  点「从浏览器导入」触发（WS 消息 `import_cookies_from_browser`）；
+- 设置页「抖音 Cookie」卡片新增「从浏览器导入」按钮，带 tooltip
+  「仅在你点击时才会读取」。
+
+**PRIVACY.md** 同步更新：
+- 删除已不准确的「Cookie 以明文文件存储」——默认已用 DPAPI 加密；
+- 新增「从浏览器导入 Cookie」小节，写明是**显式触发**、读取哪些域名
+  （douyin.com / bilibili.com / huya.com）、临时副本查询后即删、
+  以及"早期版本曾自动读取，该行为已移除"。
+
+**守卫**：`tests/test_cookie_security.py`（19 条）——覆盖日志按实际结果记录、
+pywin32 依赖声明、三个平台的默认路径**不触碰**浏览器、显式导入落盘、
+以及 PRIVACY 披露完整性。
+有效性已验证：把 `get_bilibili_cookies()` 的开关改回恒真，
+`test_get_bilibili_cookies_does_not_touch_browser_by_default` 立即失败。
+
 ### 修复（P1 · BUG-10：SSRF 只拦字面 IP，域名可绕过）
 
 `validate_public_url` 原来对普通域名直接 `return True`，只校验"字面 IP"。
