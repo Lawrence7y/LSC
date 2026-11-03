@@ -100,9 +100,12 @@ interface AppActions {
   setReviewOffset: (roomId: string, offsetSec: number) => void
 }
 
+// 必须与后端 `room_handler.load_settings()` 的默认块保持一致（2026-11 实测漂移：
+// 后端默认已是 'copy'，前端还写 h264_nvenc —— 后端返回前 UI 会先显示 NVIDIA，
+// 与"录制默认直拷"的实际行为不符）。
 const defaultSettings: RecordSettings = {
   output_dir: '~/LSC/output',
-  encoder: 'h264_nvenc',
+  encoder: 'copy',
   crf: 23,
   param_mode: 'CRF 质量',
   bitrate: '8000',

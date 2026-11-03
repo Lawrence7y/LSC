@@ -927,6 +927,32 @@ export const RoomCard = memo(function RoomCard({
             <VideoCameraOutlined style={{ fontSize: 36, color: 'rgba(255,255,255,0.3)' }} />
             <div style={{ fontSize: 11, color: 'rgba(255,255,255,0.45)', marginTop: 6 }}>{t('未连接')}</div>
           </div>
+        ) : room.preview_enabled && room.mse_error ? (
+          // UI-01（实测修正）：`mse_error` 必须**优先于** `preview_enabled`。
+          // 预览失败时 `preview_enabled` 仍是 true（后端还没清标记），旧的判断顺序让它
+          // 落进 VideoPreview 分支，错误被里面的「正在拉流/转码…」加载态盖住 ——
+          // 实测在浏览器里注入 mse_error 完全看不见。
+          <div style={{ textAlign: 'center', maxWidth: 320 }}>
+            <WarningOutlined style={{ fontSize: 32, color: 'var(--state-error)' }} />
+            <div style={{
+              marginTop: 6, fontSize: 12, color: 'var(--state-error)',
+              lineHeight: 1.45, wordBreak: 'break-word',
+            }}>
+              {t(room.mse_error)}
+            </div>
+            <div style={{ marginTop: 10 }}>
+              <Button
+                size="small"
+                type="primary"
+                onClick={(e) => {
+                  e.stopPropagation()
+                  onTogglePreview(room.room_id, true)
+                }}
+              >
+                {t('重试')}
+              </Button>
+            </div>
+          </div>
         ) : room.preview_enabled ? (
           <>
             {/* VideoPreview 实例始终保持挂载，区域放大时铺满卡片，不销毁/重建 MsePlayer */}
@@ -1155,31 +1181,6 @@ export const RoomCard = memo(function RoomCard({
               </div>
             )}
           </>
-        ) : room.mse_error ? (
-          // UI-01 / BUG-09：预览失败必须**留下原因**。
-          // 旧实现重连耗尽后静默回到「启用预览」，用户看不到任何错误 ——
-          // 现场只能靠翻日志才能知道是拉流失败还是编码器问题。
-          <div style={{ textAlign: 'center', maxWidth: 320 }}>
-            <WarningOutlined style={{ fontSize: 32, color: 'var(--state-error)' }} />
-            <div style={{
-              marginTop: 6, fontSize: 12, color: 'var(--state-error)',
-              lineHeight: 1.45, wordBreak: 'break-word',
-            }}>
-              {t(room.mse_error)}
-            </div>
-            <div style={{ marginTop: 10 }}>
-              <Button
-                size="small"
-                type="primary"
-                onClick={(e) => {
-                  e.stopPropagation()
-                  onTogglePreview(room.room_id, true)
-                }}
-              >
-                {t('重试')}
-              </Button>
-            </div>
-          </div>
         ) : (
           <div style={{ textAlign: 'center' }}>
             <PlayCircleOutlined style={{ fontSize: 36, color: 'var(--brand-500)' }} />

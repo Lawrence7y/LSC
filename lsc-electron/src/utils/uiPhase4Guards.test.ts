@@ -69,10 +69,22 @@ describe('UI-03 不得宣称「精确」', () => {
 describe('UI-01 预览失败必须留下原因', () => {
   it('RoomCard 在 mse_error 时渲染原因与重试按钮', () => {
     const card = read('pages/Workbench/components/RoomCard.tsx')
-    expect(card).toContain('room.mse_error ?')
-    expect(card).toContain("{t(room.mse_error)}")
+    expect(card).toContain('room.mse_error')
+    expect(card).toContain('{t(room.mse_error)}')
     // 失败态必须有「重试」，不能只回到「启用预览」占位
     expect(card).toMatch(/room\.mse_error[\s\S]{0,900}t\('重试'\)/)
+  })
+
+  it('错误分支必须**优先于** preview_enabled 分支', () => {
+    // 浏览器实测发现的缺陷：预览失败时 preview_enabled 仍是 true（后端还没清标记），
+    // 若错误分支排在它后面，就会被 VideoPreview 内部的「正在拉流/转码…」加载态盖住 ——
+    // 现象是注入了 mse_error 但界面上完全看不见。
+    const card = read('pages/Workbench/components/RoomCard.tsx')
+    const errIdx = card.indexOf('room.preview_enabled && room.mse_error')
+    const okIdx = card.indexOf(') : room.preview_enabled ? (')
+    expect(errIdx, '缺少 preview_enabled && mse_error 分支').toBeGreaterThan(-1)
+    expect(okIdx).toBeGreaterThan(-1)
+    expect(errIdx).toBeLessThan(okIdx)
   })
 })
 
