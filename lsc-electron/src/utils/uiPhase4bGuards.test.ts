@@ -47,7 +47,12 @@ describe('UI-14 网格列数随房间数变化', () => {
 
   it('工作台不再使用固定 xl=8', () => {
     const wb = read('src/pages/Workbench/index.tsx')
-    expect(wb).toContain('roomGridSpan(rooms.length)')
+    // MNT-03：网格列数计算连同首帧测量一起抽到 useRoomGridColumns，
+    // **判据不变** —— 工作台仍按房间数算跨度、且不再写死 xl=8。
+    // 调用关系在 Workbench，计算在 hook；两处都要查。
+    const hook = read('src/hooks/useRoomGridColumns.ts')
+    expect(wb).toContain('useRoomGridColumns(')
+    expect(hook).toContain('roomGridSpan(roomCount)')
     expect(wb).not.toContain('xl={isExpanded ? 24 : 8}')
   })
 })
