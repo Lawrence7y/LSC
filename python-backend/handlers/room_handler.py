@@ -5755,117 +5755,6 @@ def register_room_handlers(server, bridge):
         _persist_current_rooms(manager)
         _log.info("房间已移除: room_id=%s", room_id)
         return {'success': True}
-    @server.on('seek')
-    async def handle_seek(data):
-        """跳转到指定时间位置。"""
-        room_id = data.get('room_id')
-        time_pos = safe_float(data.get('time', 0))
-        if not room_id:
-            return {'error': 'room_id is required'}
-        _log.debug("seek: room_id=%s, time=%.2f", room_id, time_pos)
-        def _seek():
-            room = manager.get_room(room_id)
-            if room is None or room.controller is None:
-                return False
-            controller = room.controller
-            controller.current_sec = time_pos
-            widget = room.preview_widget
-            if widget is not None:
-                seek_fn = getattr(widget, 'seek', None)
-                if callable(seek_fn):
-                    try:
-                        seek_fn(time_pos)
-                        return True
-                    except Exception as exc:
-                        _log.debug("操作异常（已忽略）: %s", exc)
-            return True
-        success = await asyncio.get_running_loop().run_in_executor(_bridge_executor, lambda: bridge.manager.call(_seek))
-        return {'success': bool(success)}
-    @server.on('set_preview_clock')
-    async def handle_set_preview_clock(data):
-        """记录直播 MSE 当前 epoch 的录制轴→预览轴映射。
-        前端同时发送 video.currentTime 与 Date.now()；后端用同一台机器的
-        monotonic 时钟换算录制文件已运行时长，从而得到不依赖固定延迟的映射。
-        该映射只在当前 recording_id / preview_epoch_id 内有效。
-        """
-        room_id = str(data.get('room_id') or '').strip()
-        preview_epoch_id = str(data.get('preview_epoch_id') or '').strip()
-        preview_time = safe_float(data.get('preview_current_time'), -1.0)
-        sample_epoch_ms = safe_float(data.get('sample_epoch_ms'), 0.0)
-        if not room_id:
-            return {'success': False, 'error': 'room_id is required'}
-        if preview_time < 0.0 or sample_epoch_ms <= 0.0:
-            return {'success': False, 'room_id': room_id, 'accepted': False, 'reason': 'invalid_sample'}
-        now_epoch = time.time()
-        sample_age = now_epoch - sample_epoch_ms / 1000.0
-        if abs(sample_age) > _PREVIEW_CLOCK_MAX_SAMPLE_AGE_SEC:
-            return {'success': False, 'room_id': room_id, 'accepted': False, 'reason': 'stale_sample'}
-        sample_mono = _epoch_ms_to_mono(sample_epoch_ms)
-        sample_updated_mono = time.monotonic()
-        def _set_clock():
-            room = manager.get_room(room_id)
-            if room is None:
-                return {'accepted': False, 'reason': 'room_not_found'}
-            if not room.preview_enabled or getattr(room, 'preview_mode', 'live_mse') != 'live_mse':
-                return {'accepted': False, 'reason': 'preview_not_live'}
-            current_epoch = str(getattr(room, 'preview_epoch_id', '') or '')
-            if current_epoch and preview_epoch_id and current_epoch != preview_epoch_id:
-                return {
-                    'accepted': False,
-                    'reason': 'preview_epoch_mismatch',
-                    'preview_epoch_id': current_epoch,
-                }
-            if not room.is_recording and not getattr(room, 'is_reconnecting', False):
-                return {'accepted': False, 'reason': 'recording_not_active'}
-            recording_start = _recording_media_start(room)
-            if recording_start <= 0.0:
-                return {'accepted': False, 'reason': 'recording_clock_unavailable'}
-            recording_elapsed = sample_mono - recording_start
-            if recording_elapsed < -5.0:
-                return {'accepted': False, 'reason': 'sample_before_recording'}
-            delta = _compute_recording_to_preview_delta(
-                preview_time,
-                sample_mono,
-                recording_start,
-            )
-            if abs(delta) > _PREVIEW_CLOCK_MAX_ABS_DELTA_SEC:
-                return {'accepted': False, 'reason': 'delta_out_of_range'}
-            actual_epoch = current_epoch or preview_epoch_id
-            room.recording_to_preview_delta = float(delta)
-            room.preview_clock_epoch_id = actual_epoch
-            room.preview_clock_anchor_mono = sample_mono - preview_time
-            room.preview_clock_anchor_time = preview_time
-            room.preview_clock_updated_mono = sample_updated_mono
-            _log.info(
-                "预览时钟校准: room=%s, epoch=%s, recording_elapsed=%.3f, preview=%.3f, delta=%.3f",
-                room_id,
-                actual_epoch,
-                recording_elapsed,
-                preview_time,
-                delta,
-            )
-            return {
-                'accepted': True,
-                'recording_to_preview_delta': float(delta),
-                'preview_clock_epoch_id': actual_epoch,
-                'recording_id': str(getattr(room, 'recording_id', '') or ''),
-                'sample_epoch_ms': sample_epoch_ms,
-            }
-        result = await asyncio.get_running_loop().run_in_executor(
-            _bridge_executor,
-            lambda: bridge.manager.call(_set_clock),
-        )
-        if not result.get('accepted'):
-            return {
-                'success': False,
-                'room_id': room_id,
-                **result,
-            }
-        return {
-            'success': True,
-            'room_id': room_id,
-            **result,
-        }
     @server.on('render_clip_preview')
     async def handle_render_clip_preview(data):
         """从录制文件抽入点/中点/出点三帧，供导出前画面预览。"""
@@ -10540,6 +10429,18 @@ def register_room_handlers(server, bridge):
         validate_room_url_candidate=_validate_room_url_candidate,
         invalid_room_url_result=_invalid_room_url_result,
         max_room_urls_per_add=_MAX_ROOM_URLS_PER_ADD,
+    )
+    from handlers.preview_clock_handlers import register_preview_clock_handlers
+    register_preview_clock_handlers(
+        server,
+        bridge_executor=_bridge_executor,
+        bridge=bridge,
+        manager=manager,
+        recording_media_start=_recording_media_start,
+        epoch_ms_to_mono=_epoch_ms_to_mono,
+        compute_recording_to_preview_delta=_compute_recording_to_preview_delta,
+        max_sample_age_sec=_PREVIEW_CLOCK_MAX_SAMPLE_AGE_SEC,
+        max_abs_delta_sec=_PREVIEW_CLOCK_MAX_ABS_DELTA_SEC,
     )
     from handlers.selfcheck_handlers import register_selfcheck_handlers
     register_selfcheck_handlers(
