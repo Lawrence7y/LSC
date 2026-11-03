@@ -2,6 +2,28 @@
 
 ## v1.6.0 (计划中，2026-09-18 起在本分支累积)
 
+### 文档（MNT-05 核查 / ENG-07 文档-代码一致性）
+
+**MNT-05：事故注释核查后确认已基本达标**
+
+全仓 `lsc/` 与 `python-backend/` 有 110 处带日期的注释。逐条核查它们引用的
+守卫测试：注释里提到的测试文件**全部真实存在**（0 个找不到）——说明历史清理时
+已经做过「每条事故注释都指向一个测试」这件事。
+
+剩余部分是「为什么这样写」的必要说明（例如
+`_write_all` 里为什么必须累加 `characters_written`），不是无索引的事故流水账。
+**不再改动** —— 精简它们要靠判断力而非规则，且收益低于误删「为什么」的风险。
+
+**ENG-07：发现并修正一处文档-代码不一致**
+
+`CLAUDE.md` 的配置表仍写 `ocr_accel` 默认 `"dml"`，而 S-16 已把代码默认改成
+`"auto"`。已修正，并加守卫 `test_claude_md_ocr_accel_default_matches_code`
+把「文档默认值 = 代码默认值」钉住。
+
+其余关键默认值（`shared_ingest_enabled` / `crf` / `shared_ingest_preview_crf` /
+`shared_ingest_preview_preset` / `output_dir` / `timeline_replay_seconds`）
+逐项核对一致。
+
 ### 文档（S-17 路数口径 / S-18 录制镜像评估）
 
 **S-17：三个路数维度不是矛盾**

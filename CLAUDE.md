@@ -156,7 +156,7 @@ WebSocket 统一绑定在 `localhost`，主端口为 `9876`（`main.py` 显式�
 | `shared_ingest_preview_crf` | `23` | 预览软编**回退** CRF（0-51），越低画质越高。两种预览模式共用同一来源：`MseStreamer._fallback_crf` 与 `shared_ingest.start_preview` 都读本键（2026-09-18 前独立模式硬编码 28，与共享模式 23 构成双基线）。**正常路径的 CRF 由 `room_handler._PREVIEW_QUALITY_PRESETS` 按预览画质档位给出**（原画 20 / 高清 26 / 标清 30 / 流畅 32），本键只在调用方未传值时兜底。 |
 | `shared_ingest_preview_preset`| `"veryfast"` | 共享进样模式下预览流的编码预设（仅共享进样路径读取；独立模式 `MseStreamer` 固定 `veryfast`）。可选 `ultrafast`/`superfast`/`veryfast`/`faster`/`fast`/`medium` 等。 |
 | `export_max_concurrent` | `2` | 全局导出 FFmpeg 并发上限，合法值仅 `1` 或 `2`。由 `room_handler._export_semaphore` 限流。 |
-| `ocr_accel` | `"dml"` | `"auto"` / `"dml"` / `"cuda"` / `"cpu"`。持续分析 OCR 加速；默认 DirectML（Windows GPU），auto 会探针选最快并缓存。 |
+| `ocr_accel` | `"auto"` | `"auto"` / `"dml"` / `"cuda"` / `"cpu"`。持续分析 OCR 加速。**默认 `auto`**（探测最快可用并缓存）—— 2026-11 前默认 `dml`，但 DirectML 是 Windows 专有后端，在非 Windows / 无 GPU 机器上是无效默认值（计划 S-16）。`dml` 仍在设置页可选，但非 Windows 上隐藏。 |
 
 ---
 

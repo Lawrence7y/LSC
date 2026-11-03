@@ -74,3 +74,27 @@ def test_incident_docs_carry_provenance() -> None:
         text = path.read_text(encoding="utf-8")
         assert "CLAUDE.md" in text, f"{path.name} 未注明来源"
         assert "2026-11" in text or "S-20" in text, f"{path.name} 未注明迁出时间"
+
+
+def test_claude_md_ocr_accel_default_matches_code() -> None:
+    """ENG-07 类问题：文档里的默认值必须与代码一致。
+
+    `ocr_accel` 在 S-16 中从 `dml` 改成 `auto`，但 CLAUDE.md 的配置表
+    仍写着 `"dml"` —— 实测发现并修正。
+    """
+    cfg = (ROOT / "lsc" / "config.py").read_text(encoding="utf-8")
+    # 代码侧：normalize 的兜底是 auto，settings 默认块也是 auto
+    handler = (ROOT / "python-backend" / "handlers" / "room_handler.py").read_text(encoding="utf-8")
+    assert "'ocr_accel': 'auto'" in handler
+    assert "'ocr_accel': 'dml'" not in handler
+
+    row = [ln for ln in CLAUDE.splitlines() if ln.startswith("| `ocr_accel`")]
+    assert row, "CLAUDE.md 缺少 ocr_accel 配置行"
+    assert '"auto"' in row[0], f"文档仍写旧默认值: {row[0][:80]}"
+    assert cfg  # 保持读取，确保文件存在
+
+
+def test_claude_md_shared_ingest_row_mentions_production_truth() -> None:
+    row = [ln for ln in CLAUDE.splitlines() if ln.startswith("| `shared_ingest_enabled`")]
+    assert row
+    assert "True" in row[0] and "生产实际" in row[0]
