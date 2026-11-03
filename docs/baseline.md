@@ -26,7 +26,7 @@
 |---|---|---|
 | `pytest` | **2386 passed / 0 failed / 1 skipped**（151s） | 阶段 0 基线 2272 → BUG-02 +9 → BUG-03 +8 → BUG-01 +19 → 阶段 2 +41，1 条修正 |
 | Python 覆盖率 | **64.90%**（29700 语句 / 10425 未覆盖） | 合并 `--cov=lsc --cov=python-backend`；`room_handler.py` 40%、`room_utils.py` 18%、`main.py` 34% |
-| `vitest run` | **48 文件 / 579 用例全过**（27s） | 阶段 0 时 44/557；BUG-03 +3、BUG-01 +3、阶段 2 +3 |
+| `vitest run` | **49 文件 / 593 用例全过**（32s） | 阶段 0 时 44/557；BUG-03 +3、BUG-01 +3、阶段 2 +3 |
 | `tsc --noEmit`（renderer） | **0 错误** | |
 | `tsc --noEmit --project tsconfig.electron.json` | **0 错误** | |
 | `ruff check lsc/ python-backend/ tests/ tools/` | **All checks passed** | CI 阻塞前三处；`tools/` 仅本地检查 |
@@ -400,3 +400,28 @@ queue_export (export_handlers) → orchestrator.start_export
 | 有效性验证 | 改回「已精确对齐」→ 对应用例失败 |
 | 全量 | pytest **2386 passed**；vitest **48 文件 / 579 用例**；两个 tsc 0 错误 |
 | **未做视觉走查** | 本轮只改文案/行为参数，**没有在真实窗口中截图对比**。计划阶段 4 的出口要求「改动前后截图对比」，此项未完成 |
+
+## 16. 阶段 4 第二批（2026-11-03）
+
+计划 UI-14 / UI-16 / UI-20 / UI-10。
+
+| 条目 | 修复前 | 修复后 |
+|---|---|---|
+| UI-14 网格 | 固定 `xl=8`（恒 3 列），2 路只占左侧两张小卡片 | 列数按房间数：1→1、2→2、3–4→2、5–9→3、10–12→4 |
+| UI-16 窗口 | `minWidth 1360 / minHeight 800` + `setAspectRatio` 锁比例 | `1280×720`，取消比例锁 |
+| UI-20 导出弹窗 | 公共轴与录制轴两组时间并列主区 | 录制轴折进「详情」折叠面板 |
+| UI-10 切片名称 | `room_name \|\| room_id` ⇒ 手动切片显示截断 UUID | 主播名 → 标题 → 平台+房间号 → 自定义名 → 短 ID |
+
+| 项 | 结果 |
+|---|---|
+| 新增守卫 | `src/utils/uiPhase4bGuards.test.ts`（14 条） |
+| 有效性验证 | 恢复窗口尺寸与 `setAspectRatio` → 2 条立即失败 |
+| 全量 | pytest **2386 passed**；vitest **49 文件 / 593 用例**；两个 tsc 0 错误；ruff 通过 |
+
+### 16.1 仍未做
+
+- **真实窗口截图对比**（计划阶段 4 出口要求）。UI-14/16 改的是布局参数，
+  需在 1280×720 与 2/6/12 路三种场景下截图确认无溢出、无重叠。本会话没有
+  可运行的 Electron 环境，此项未完成。
+- UI-07（中央时钟标签）、UI-08（时间轴默认缩放）、UI-12（toast 时长）、
+  UI-17（漂移状态）仍待视觉判断。

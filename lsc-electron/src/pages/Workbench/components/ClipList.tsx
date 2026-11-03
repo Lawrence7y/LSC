@@ -12,6 +12,7 @@ import {
   MoreOutlined,
 } from '@ant-design/icons'
 import { ClipSegment } from '@/types'
+import { clipRoomLabel, type RoomDisplaySource } from '@/utils/clipRoomLabel'
 import { formatClipDuration, formatTime } from '@/utils/time'
 import { formatClipHoverTitle } from '@/utils/clipNaming'
 import {
@@ -67,6 +68,9 @@ interface ClipListProps {
   onConfirmAll?: (clips: ClipSegment[]) => void
   onDeleteMany?: (clipIds: string[]) => void
   onClearExported?: () => void
+  /** UI-10：room_id → 可读名称的来源信息（主播名/平台/URL 等）。
+   *  不传时退回旧行为（clip.room_name || room_id），保持向后兼容。 */
+  roomsById?: Record<string, RoomDisplaySource>
 }
 
 
@@ -127,8 +131,16 @@ const STATE_TAG_CLASS: Record<ClipExportStateCode, string> = {
   BLOCKED: 'clip-row-v2__tag--blocked',
 }
 
-export function ClipList({ clips, onDelete, onExport, onExportMany, onOpenFile, onOpenFolder, onCancelExport, exportProgress, onSelectClip, onConfirmClip, onConfirmAndExport: _onConfirmAndExport, refiningClipId, selectedClipIds: externalSelected, onSelectedClipIdsChange, onConfirmAll: _onConfirmAll, onDeleteMany, onClearExported }: ClipListProps) {
+export function ClipList({ clips, onDelete, onExport, onExportMany, onOpenFile, onOpenFolder, onCancelExport, exportProgress, onSelectClip, onConfirmClip, onConfirmAndExport: _onConfirmAndExport, refiningClipId, selectedClipIds: externalSelected, onSelectedClipIdsChange, onConfirmAll: _onConfirmAll, onDeleteMany, onClearExported, roomsById }: ClipListProps) {
   const { t } = useI18n()
+
+  // UI-10：显示主播名/标题/平台+房间号，而不是截断的 UUID。
+  // 房间信息由 Workbench 注入（本组件是纯展示层，不直接读 store）。
+  const resolveRoomLabel = (clip: ClipSegment): string => {
+    const info = clip.room_id ? roomsById?.[clip.room_id] : undefined
+    if (!info) return clip.room_name || clip.room_id || ''
+    return clipRoomLabel({ ...info, room_name: clip.room_name ?? info.room_name, room_id: clip.room_id })
+  }
   const [internalSelected, setInternalSelected] = useState<Set<string>>(new Set())
   const controlled = externalSelected != null
   const selectedClipIds = controlled ? externalSelected : internalSelected
@@ -229,8 +241,11 @@ export function ClipList({ clips, onDelete, onExport, onExportMany, onOpenFile, 
         <div className="clip-row-v2__main">
           <div className="clip-row-v2__top">
             {multiRoom && (
-              <span className="clip-row-v2__room" title={clip.room_name ?? clip.room_id ?? undefined}>
-                {clip.room_name || clip.room_id}
+              <span
+                className="clip-row-v2__room"
+                title={resolveRoomLabel(clip) || undefined}
+              >
+                {resolveRoomLabel(clip)}
               </span>
             )}
             <Tooltip title={hoverTitle} placement="top" mouseEnterDelay={0.25}>

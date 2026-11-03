@@ -1933,13 +1933,13 @@ function createWindow() {
   const defaultWindowWidth = 1520
   const defaultWindowHeight = 920
   // 保留现有工作台窗口比例。Electron 原生窗口会在拖动任意边缘时
-  // 联动调整宽高，只有等比例的边/角缩放，不会把工作台内容横向或纵向拉扁。
-  const windowAspectRatio = defaultWindowWidth / defaultWindowHeight
   mainWindow = new BrowserWindow({
     width: defaultWindowWidth,
     height: defaultWindowHeight,
-    minWidth: 1360,
-    minHeight: 800,
+    // UI-16：1360×800 在 1366×768 屏或 150% 缩放的 1080p 笔记本（有效 1280×720）
+    // 上放不下 —— 而那正是很多切片作者的主力机。1280×720 是这两类设备的下限。
+    minWidth: 1280,
+    minHeight: 720,
     icon: path.join(__dirname, '../../assets/icon.ico'),
     webPreferences: {
       preload: path.join(__dirname, '../preload/preload.js'),
@@ -1953,8 +1953,10 @@ function createWindow() {
     autoHideMenuBar: true,
   });
 
-  // 不设置 resizable: false：窗口仍可调整大小，但始终保持当前工作台比例。
-  mainWindow.setAspectRatio(windowAspectRatio)
+  // UI-16：**不再** setAspectRatio 锁死宽高比。
+  // 锁定比例后用户无法把窗口压到 16:10 以外的形状，小屏上等于两侧留大黑边；
+  // 多房间网格本来就需要横向空间，锁比例与它的诉求相反。
+  // 工作台布局本身是 flex + 自适应网格，不依赖固定比例。
 
   // S-1: Content-Security-Policy — 限制脚本/样式/连接来源，防止 XSS 加载外部资源
   // 开发模式 Vite 需要 unsafe-inline + unsafe-eval 用于 HMR/React Refresh

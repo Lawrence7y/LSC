@@ -3,7 +3,7 @@ import { t as tModule, useI18n } from '@/i18n'
 
 // 模块级操作计数器，确保 operation_id 唯一性
 let _operationCounter = 0
-import { Row, Col, Input, Button, Space, message, Empty, Modal, Tooltip, Select, Alert, Radio, Switch, App } from 'antd'
+import { Row, Col, Input, Button, Space, message, Empty, Modal, Tooltip, Select, Alert, Radio, Switch, App, Collapse } from 'antd'
 import { PlusOutlined, VideoCameraOutlined, SoundOutlined, AudioMutedOutlined, SyncOutlined } from '@ant-design/icons'
 import { useWebSocket } from '@/hooks/useWebSocket'
 import { useExportProgressListeners } from '@/hooks/useExportProgressListeners'
@@ -23,6 +23,7 @@ import { Onboarding } from './components/Onboarding'
 import { ClipSegment, ContinuousAnalysisStatus, TimelineHighlightBand, JianyingDraftResult } from '@/types'
 import { EXPORT_PRESETS, getDefaultPreset } from '@/services/exportPresets'
 import { formatClipDuration, formatTime } from '@/utils/time'
+import { roomGridSpan } from '@/utils/roomGrid'
 import { getAligner, type PreviewAudioCaptureDiagnostics } from '@/utils/previewAudioAligner'
 import { applyAlignmentSeek } from '@/utils/previewAlignment'
 import { writePlayhead, writeDisplayPlayhead } from '@/utils/playheadStore'
@@ -4120,6 +4121,31 @@ export default function Workbench() {
 
   const exportSummary = useMemo(() => summarizeClipExport(clips), [clips])
 
+  // UI-14：网格列数按房间数决定（见 utils/roomGrid）。只改列数，不动卡片结构。
+  const gridSpan = useMemo(() => roomGridSpan(rooms.length), [rooms.length])
+
+  // UI-10：切片列表要显示可读房间名（主播名/标题/平台+房间号），
+  // 而不是截断的 UUID。这里把房间信息按 id 索引后传给纯展示组件。
+  const roomsById = useMemo(() => {
+    const map: Record<string, {
+      streamer_name?: string | null
+      stream_title?: string | null
+      platform_name?: string | null
+      room_url?: string | null
+      room_id?: string | null
+    }> = {}
+    for (const r of rooms) {
+      map[r.room_id] = {
+        streamer_name: r.streamer_name,
+        stream_title: r.stream_title,
+        platform_name: r.platform_name,
+        room_url: r.room_url,
+        room_id: r.room_id,
+      }
+    }
+    return map
+  }, [rooms])
+
   // Sort rooms (memoize to prevent new array reference on every render)
   const sortedRooms = useMemo(() => [...rooms].sort((a, b) => {
     switch (sortBy) {
@@ -4829,7 +4855,15 @@ export default function Workbench() {
                 {sortedRooms.map(room => {
                   const isExpanded = expandedRoomId === room.room_id
                   return (
-                    <Col key={room.room_id} xs={24} sm={isExpanded ? 24 : 12} lg={isExpanded ? 24 : 12} xl={isExpanded ? 24 : 8}>
+                    <Col
+                      key={room.room_id}
+                      // UI-14：列数按房间数决定（1→1、2→2、3–4→2、5–9→3、10–12→4）。
+                      // 固定 3 列时，2 路只占左侧两张小卡片、右侧大片空白。
+                      xs={24}
+                      sm={isExpanded ? 24 : gridSpan}
+                      lg={isExpanded ? 24 : gridSpan}
+                      xl={isExpanded ? 24 : gridSpan}
+                    >
                       <RoomCard
                         room={room}
                         send={send}
@@ -4942,6 +4976,7 @@ export default function Workbench() {
           {/* 切片列表 */}
           <ClipList
             clips={clips}
+            roomsById={roomsById}
             onDelete={handleDeleteClip}
             onExport={handleExportClip}
             onExportMany={handleExportMany}
@@ -4985,12 +5020,27 @@ export default function Workbench() {
             <div><strong>{t('入点：')}</strong>{formatTime(previewClip.start)}</div>
             <div><strong>{t('出点：')}</strong>{formatTime(previewClip.end)}</div>
             <div><strong>{t('时长：')}</strong>{formatClipDuration(previewClip.end - previewClip.start)}</div>
-            <div>
-              <strong>实际导出（录制轴）：</strong>
-              {previewClip.recording_start_sec != null && previewClip.recording_end_sec != null
-                ? `${formatTime(previewClip.recording_start_sec)} → ${formatTime(previewClip.recording_end_sec)}`
-                : '提交后由后端计算'}
-            </div>
+            {/* UI-20：录制轴是"实际会切到哪里"的实现细节，主区只保留公共轴。
+                两组时间并列同屏时，用户分不清该读哪一组（现场反馈过）。
+                折进「详情」后主区只有一套时间。 */}
+            <Collapse
+              size="small"
+              ghost
+              items={[{
+                key: 'detail',
+                label: <span style={{ fontSize: 12, color: 'var(--text-tertiary)' }}>{t('详情')}</span>,
+                children: (
+                  <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+                    <div>
+                      <strong>{t('实际导出（录制轴）：')}</strong>
+                      {previewClip.recording_start_sec != null && previewClip.recording_end_sec != null
+                        ? `${formatTime(previewClip.recording_start_sec)} → ${formatTime(previewClip.recording_end_sec)}`
+                        : t('提交后由后端计算')}
+                    </div>
+                  </div>
+                ),
+              }]}
+            />
             <div style={{ display: 'flex', flexDirection: 'column', gap: 6, minWidth: 0 }}>
               <strong>{t('导出预设')}</strong>
               <Select
