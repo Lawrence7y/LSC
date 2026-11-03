@@ -5760,53 +5760,6 @@ def register_room_handlers(server, bridge):
         _persist_current_rooms(manager)
         _log.info("房间已移除: room_id=%s", room_id)
         return {'success': True}
-    @server.on('render_clip_preview')
-    async def handle_render_clip_preview(data):
-        """从录制文件抽入点/中点/出点三帧，供导出前画面预览。"""
-        import base64
-        room_id = data.get('room_id')
-        try:
-            start = float(data.get('start', 0.0))
-            end = float(data.get('end', 0.0))
-        except (TypeError, ValueError):
-            return {'success': False, 'error': '时间参数无效'}
-        if not room_id or not (end > start):
-            return {'success': False, 'error': '参数无效'}
-        room = manager.get_room(room_id)
-        if room is None:
-            return {'success': False, 'error': '房间不存在'}
-        path = getattr(room, 'record_output_path', '')
-        if not path or not os.path.isfile(path):
-            return {'success': False, 'error': '该房间没有录制文件'}
-        def _render() -> list[str | None]:
-            import cv2
-
-            from lsc.analyzer.valorant_ocr_rounds import extract_frames_cancellable
-            cfg = load_config()
-            ffmpeg_path = cfg.ffmpeg_path or shutil.which("ffmpeg") or "ffmpeg"
-            frames: list[str | None] = []
-            for pt in (start, (start + end) / 2.0, end):
-                t0 = max(0.0, pt - 0.4)
-                got = extract_frames_cancellable(
-                    video_path=path,
-                    start_sec=t0,
-                    end_sec=t0 + 0.8,
-                    fps=1,
-                    ffmpeg_path=ffmpeg_path,
-                    overlap_sec=0.0,
-                )
-                if not got:
-                    frames.append(None)
-                    continue
-                ok, buf = cv2.imencode(
-                    '.jpg', got[0][1], [int(cv2.IMWRITE_JPEG_QUALITY), 70]
-                )
-                frames.append(base64.b64encode(buf.tobytes()).decode('ascii') if ok else None)
-            return frames
-        frames = await asyncio.get_running_loop().run_in_executor(
-            _recording_executor, _render
-        )
-        return {'success': True, 'frames': frames, 'start': start, 'end': end}
     @server.on('enable_preview')
     async def handle_enable_preview(data):
         """开启/关闭房间预览（支持 qt / electron / mse 模式）。"""
@@ -10448,6 +10401,25 @@ def register_room_handlers(server, bridge):
         compute_recording_to_preview_delta=_compute_recording_to_preview_delta,
         max_sample_age_sec=_PREVIEW_CLOCK_MAX_SAMPLE_AGE_SEC,
         max_abs_delta_sec=_PREVIEW_CLOCK_MAX_ABS_DELTA_SEC,
+    )
+    from handlers.clip_preview_handlers import register_clip_preview_handlers
+    from lsc.analyzer.valorant_ocr_rounds import extract_frames_cancellable as _extract_frames
+
+    def _encode_jpeg(frame):
+        import cv2
+
+        ok, buf = cv2.imencode('.jpg', frame, [int(cv2.IMWRITE_JPEG_QUALITY), 70])
+        return ok, buf
+
+    register_clip_preview_handlers(
+        server,
+        manager=manager,
+        recording_executor=_recording_executor,
+        load_config=load_config,
+        is_file=os.path.isfile,
+        which=shutil.which,
+        extract_frames=_extract_frames,
+        encode_jpeg=_encode_jpeg,
     )
     from handlers.selfcheck_handlers import register_selfcheck_handlers
     register_selfcheck_handlers(
