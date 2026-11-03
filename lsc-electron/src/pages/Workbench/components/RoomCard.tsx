@@ -15,6 +15,7 @@ import {
   FullscreenOutlined,
   FullscreenExitOutlined,
   ShrinkOutlined,
+  WarningOutlined,
 } from '@ant-design/icons'
 import { RoomSession } from '@/types'
 import { VideoPreview } from '@/components/VideoPreview'
@@ -525,7 +526,10 @@ export const RoomCard = memo(function RoomCard({
         setQualityOpen(open)
         if (!open) revealExpandedControls()
       }}
-      style={{ width: 88, fontSize: 11 }}
+      // UI-13：88px 装不下「高清 720p」，实测被截断成「高清 …」。
+      // 加宽到 104 并给下拉面板设最小宽度，保证四个档位都能完整显示。
+      style={{ width: 104, fontSize: 11 }}
+      popupMatchSelectWidth={false}
       options={[
         { value: '原画', label: t('原画') },
         { value: '高清', label: t('高清 720p') },
@@ -616,6 +620,7 @@ export const RoomCard = memo(function RoomCard({
   const stopPreviewBtn = (
     <Tooltip title={t('取消预览')}>
       <Button
+                      aria-label={t('取消预览')}
         type="text"
         size="small"
         icon={<StopOutlined />}
@@ -1083,10 +1088,12 @@ export const RoomCard = memo(function RoomCard({
                       <Button type="text" size="small" icon={isPreviewPlaying ? <PauseCircleOutlined /> : <PlayCircleOutlined />} style={overlayBtnStyle} onClick={(e) => { e.stopPropagation(); onPlayPause?.() }} />
                     </Tooltip>
                     <Tooltip title={t('后退 10 秒（与总体时间线一致）')}>
-                      <Button type="text" size="small" icon={<StepBackwardOutlined />} style={overlayBtnStyle} onClick={(e) => { e.stopPropagation(); onSeekBack?.() }}>10s</Button>
+                      <Button
+                      aria-label={t('后退 10 秒（与总体时间线一致）')} type="text" size="small" icon={<StepBackwardOutlined />} style={overlayBtnStyle} onClick={(e) => { e.stopPropagation(); onSeekBack?.() }}>10s</Button>
                     </Tooltip>
                     <Tooltip title={t('前进 10 秒（与总体时间线一致）')}>
-                      <Button type="text" size="small" icon={<StepForwardOutlined />} style={overlayBtnStyle} onClick={(e) => { e.stopPropagation(); onSeekFwd?.() }}>10s</Button>
+                      <Button
+                      aria-label={t('前进 10 秒（与总体时间线一致）')} type="text" size="small" icon={<StepForwardOutlined />} style={overlayBtnStyle} onClick={(e) => { e.stopPropagation(); onSeekFwd?.() }}>10s</Button>
                     </Tooltip>
                     {qualitySelect}
                   </div>
@@ -1095,7 +1102,8 @@ export const RoomCard = memo(function RoomCard({
                     {/* 缩小回网格 → 缩小为窗口播放 → 全屏：三个“画面在哪看”的出口紧挨着，
                         窗口播放用画中画图标 + 文字标签 + 品牌青描边，一眼与其它两个箭头图标区分。 */}
                     <Tooltip title={t('缩小（回到网格，不改变播放）')}>
-                      <Button type="text" size="small" icon={<ShrinkOutlined />} style={overlayBtnStyle} onClick={(e) => { e.stopPropagation(); onCollapse?.(room.room_id) }} />
+                      <Button
+                      aria-label={t('缩小（回到网格，不改变播放）')} type="text" size="small" icon={<ShrinkOutlined />} style={overlayBtnStyle} onClick={(e) => { e.stopPropagation(); onCollapse?.(room.room_id) }} />
                     </Tooltip>
                     {pipBtn}
                     <Tooltip title={isBrowserFullscreen ? t('退出全屏') : t('全屏放大')}>
@@ -1131,6 +1139,7 @@ export const RoomCard = memo(function RoomCard({
                   {muteBtn}
                   <Tooltip title={t('放大')}>
                     <Button
+                      aria-label={t('放大')}
                       type="text"
                       size="small"
                       icon={<FullscreenOutlined />}
@@ -1146,6 +1155,31 @@ export const RoomCard = memo(function RoomCard({
               </div>
             )}
           </>
+        ) : room.mse_error ? (
+          // UI-01 / BUG-09：预览失败必须**留下原因**。
+          // 旧实现重连耗尽后静默回到「启用预览」，用户看不到任何错误 ——
+          // 现场只能靠翻日志才能知道是拉流失败还是编码器问题。
+          <div style={{ textAlign: 'center', maxWidth: 320 }}>
+            <WarningOutlined style={{ fontSize: 32, color: 'var(--state-error)' }} />
+            <div style={{
+              marginTop: 6, fontSize: 12, color: 'var(--state-error)',
+              lineHeight: 1.45, wordBreak: 'break-word',
+            }}>
+              {t(room.mse_error)}
+            </div>
+            <div style={{ marginTop: 10 }}>
+              <Button
+                size="small"
+                type="primary"
+                onClick={(e) => {
+                  e.stopPropagation()
+                  onTogglePreview(room.room_id, true)
+                }}
+              >
+                {t('重试')}
+              </Button>
+            </div>
+          </div>
         ) : (
           <div style={{ textAlign: 'center' }}>
             <PlayCircleOutlined style={{ fontSize: 36, color: 'var(--brand-500)' }} />
@@ -1162,7 +1196,7 @@ export const RoomCard = memo(function RoomCard({
             </div>
           </div>
         )}
-      
+
         {/* 录制中指示条 */}
         {room.is_recording && (
           <div
@@ -1240,7 +1274,7 @@ export const RoomCard = memo(function RoomCard({
           </div>
         </Tooltip>
       </div>
-      
+
       {/* 操作按钮组：精密扁平现代质感 */}
       <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 2 }}>
         {/* 主操作按钮（连接 / 开始录制 / 停止录制） */}
@@ -1319,7 +1353,7 @@ export const RoomCard = memo(function RoomCard({
                 : t('开始录制')}
           </Button>
         )}
-      
+
         {/* 断开按钮（已连接时显示） */}
         {room.is_connected && (
           <Button
@@ -1352,10 +1386,11 @@ export const RoomCard = memo(function RoomCard({
             {t('断开')}
           </Button>
         )}
-      
+
         {/* 删除按钮 */}
         <Tooltip title={t('删除房间')}>
           <Button
+                      aria-label={t('删除房间')}
             type="text"
             size="small"
             icon={<DeleteOutlined />}

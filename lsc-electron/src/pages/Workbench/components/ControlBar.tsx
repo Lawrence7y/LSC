@@ -18,7 +18,7 @@ import type { TimelineAlignStatus } from '@/utils/timelineCoords'
 import { computeRecordedDurationHint, isRecordingReviewMode, previewToRecordingLocal, resolveLiveContentSpan, resolveRecordingReviewSpan, summarizeTimelineProgress } from '@/utils/timelineCoords'
 import { computeTimelineWindow } from '@/utils/timelineWindow'
 import { Timeline, type TimelineBufferedRange, type DvrReplayWindow } from '@/components/Timeline'
-import { formatTime } from '@/utils/time'
+import { formatClipDuration, formatTime } from '@/utils/time'
 import { useI18n } from '@/i18n'
 import { PLAYBACK_RATE_STEPS, type PlaybackRate } from '@/hooks/useKeyboardShortcuts'
 import {
@@ -639,6 +639,7 @@ export const ControlBar = memo(function ControlBar({
         <Space size={3} wrap align="center">
           <Tooltip title={t('后退 10 秒')}>
             <Button
+                      aria-label={t('后退 10 秒')}
               type="text" size="small"
               icon={<StepBackwardOutlined />}
               onClick={onSeekBack}
@@ -659,6 +660,7 @@ export const ControlBar = memo(function ControlBar({
 
           <Tooltip title={t('前进 10 秒')}>
             <Button
+                      aria-label={t('前进 10 秒')}
               type="text" size="small"
               icon={<StepForwardOutlined />}
               onClick={onSeekFwd}
@@ -686,6 +688,7 @@ export const ControlBar = memo(function ControlBar({
           {/* 入点与出点标记 */}
           <Tooltip title={t('标记入点 (I) · 打在播放头处')}>
             <Button
+                      aria-label={t('标记入点 (I) · 打在播放头处')}
               type="text" size="small"
               icon={<AimOutlined style={{ color: 'var(--state-success)' }} />}
               onClick={onMarkIn}
@@ -711,6 +714,7 @@ export const ControlBar = memo(function ControlBar({
 
           <Tooltip title={t('标记出点 (O) · 打在播放头处')}>
             <Button
+                      aria-label={t('标记出点 (O) · 打在播放头处')}
               type="text" size="small"
               icon={<AimOutlined style={{ color: 'var(--state-error)' }} />}
               onClick={onMarkOut}
@@ -748,7 +752,7 @@ export const ControlBar = memo(function ControlBar({
               }}
               title={t('已选切片时长')}
             >
-              {t('时长')} {formatTime(room.mark_out - room.mark_in)}
+              {t('时长')} {formatClipDuration(room.mark_out - room.mark_in)}
             </span>
           )}
         </Space>
@@ -907,6 +911,7 @@ export const ControlBar = memo(function ControlBar({
             <>
               <Tooltip title={t('缩小时间线 (Ctrl+滚轮)')}>
                 <Button
+                      aria-label={t('缩小时间线 (Ctrl+滚轮)')}
                   type="text"
                   size="small"
                   icon={<ZoomOutOutlined />}
@@ -920,6 +925,7 @@ export const ControlBar = memo(function ControlBar({
               </span>
               <Tooltip title={t('放大时间线 (Ctrl+滚轮)')}>
                 <Button
+                      aria-label={t('放大时间线 (Ctrl+滚轮)')}
                   type="text"
                   size="small"
                   icon={<ZoomInOutlined />}
@@ -929,6 +935,7 @@ export const ControlBar = memo(function ControlBar({
               </Tooltip>
               <Tooltip title={t('重置缩放')}>
                 <Button
+                      aria-label={t('重置缩放')}
                   type="text"
                   size="small"
                   icon={<CompressOutlined />}

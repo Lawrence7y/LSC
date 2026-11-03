@@ -22,7 +22,7 @@ import { RefreshButton } from './components/RefreshButton'
 import { Onboarding } from './components/Onboarding'
 import { ClipSegment, ContinuousAnalysisStatus, TimelineHighlightBand, JianyingDraftResult } from '@/types'
 import { EXPORT_PRESETS, getDefaultPreset } from '@/services/exportPresets'
-import { formatTime } from '@/utils/time'
+import { formatClipDuration, formatTime } from '@/utils/time'
 import { getAligner, type PreviewAudioCaptureDiagnostics } from '@/utils/previewAudioAligner'
 import { applyAlignmentSeek } from '@/utils/previewAlignment'
 import { writePlayhead, writeDisplayPlayhead } from '@/utils/playheadStore'
@@ -1973,7 +1973,7 @@ export default function Workbench() {
             mark_precision: 'exact',
           })
         })
-        message.success(t('已添加 {count} 个切片（公共轴精确）', { count: res.clips.length }))
+        message.success(t('已添加 {count} 个切片', { count: res.clips.length }))
       } catch (err) {
         console.error('[Workbench] create_clip_snapshot 失败:', err)
         message.error(t('创建切片失败'))
@@ -2101,13 +2101,19 @@ export default function Workbench() {
         return offset !== undefined && score >= alignmentTrustThreshold && offset > 0.05 && rid !== referenceRoomId
       })
 
-      if (lowConfidenceCount > 0) {
+      if (avgScore > 0 && avgScore < 0.5) {
+        // UI-03：置信度低时明确建议人工确认画面，而不是让用户以为已经对齐好了。
+        message.warning(t('对齐置信度偏低（{pct}%），建议先确认各画面内容一致', { pct: Math.round(avgScore * 100) }))
+      } else if (lowConfidenceCount > 0) {
         message.warning(
           t('{aligned} 个直播间已对齐，{low} 个置信度不足已跳过', { aligned: alignedCount, low: lowConfidenceCount }),
         )
       } else if (!backgroundRefresh) {
         message.success(
-          t('已精确对齐 {aligned} 个直播间（置信度 {pct}%）', { aligned: alignedCount, pct: Math.round(avgScore * 100) }),
+          // UI-03：去掉「精确」二字。对齐只是音频互相关的一次估计，实测误差
+          // 87–171ms（计划报告 §6.5），且切片端到端残余可达 1.4s（BUG-08 未修）。
+          // 说「已对齐 N 个直播间（置信度 X%）」是如实的；说「精确」不是。
+          t('已对齐 {aligned} 个直播间（置信度 {pct}%）', { aligned: alignedCount, pct: Math.round(avgScore * 100) }),
         )
       }
 
@@ -3846,7 +3852,7 @@ export default function Workbench() {
           if (pendingCount > 0) {
             message.success(t('新增 {count} 个回合（累计 {total} 个，{pending} 个待调整）', { count, total: totalClips, pending: pendingCount }), 3)
           } else if (count === 1) {
-            message.success(t('[AI] {label} · {dur}', { label: data.label || t('回合'), dur: formatTime(data.end - data.start) }), 3)
+            message.success(t('[AI] {label} · {dur}', { label: data.label || t('回合'), dur: formatClipDuration(data.end - data.start) }), 3)
           } else {
             message.success(t('[AI] 新增 {count} 个高光回合', { count }), 3)
           }
@@ -4132,10 +4138,16 @@ export default function Workbench() {
   // ── 工作区全局快捷键 ──
   const handleWorkbenchShortcut = useCallback(
     (id: string) => {
-      const firstSelectedId = selectedRoomIds.size === 1 ? [...selectedRoomIds][0] : selectedRoomId
+      // UI-09 / BUG-12：多选时不再要求"先点某张卡片"。
+      // 旧判据只在 size===1 时取房间，多选且未点卡片（selectedRoomId 为空）
+      // 就报「请先选择房间」——而 Dock 上同样的按钮是可用的，行为不一致。
+      // 现在的判据与 Dock 一致：**只要有任何选中房间**就算有目标。
+      const firstSelectedId =
+        selectedRoomIds.size > 0 ? [...selectedRoomIds][0] : selectedRoomId
+      const hasAnyTarget = Boolean(firstSelectedId)
 
       const noRoomNeeded = ['batch:record', 'batch:stop', 'select:all', 'export:clip']
-      if (!firstSelectedId && !noRoomNeeded.includes(id)) {
+      if (!hasAnyTarget && !noRoomNeeded.includes(id)) {
         message.info(t('请先选择房间'))
         return
       }
@@ -4972,7 +4984,7 @@ export default function Workbench() {
             </div>
             <div><strong>{t('入点：')}</strong>{formatTime(previewClip.start)}</div>
             <div><strong>{t('出点：')}</strong>{formatTime(previewClip.end)}</div>
-            <div><strong>{t('时长：')}</strong>{formatTime(previewClip.end - previewClip.start)}</div>
+            <div><strong>{t('时长：')}</strong>{formatClipDuration(previewClip.end - previewClip.start)}</div>
             <div>
               <strong>实际导出（录制轴）：</strong>
               {previewClip.recording_start_sec != null && previewClip.recording_end_sec != null

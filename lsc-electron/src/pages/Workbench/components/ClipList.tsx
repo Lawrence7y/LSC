@@ -12,7 +12,7 @@ import {
   MoreOutlined,
 } from '@ant-design/icons'
 import { ClipSegment } from '@/types'
-import { formatTime } from '@/utils/time'
+import { formatClipDuration, formatTime } from '@/utils/time'
 import { formatClipHoverTitle } from '@/utils/clipNaming'
 import {
   canExportOrConfirmExport,
@@ -69,12 +69,6 @@ interface ClipListProps {
   onClearExported?: () => void
 }
 
-function formatDuration(seconds: number): string {
-  const m = Math.floor(seconds / 60)
-  const s = Math.floor(seconds % 60)
-  if (m > 0) return `${m}:${s.toString().padStart(2, '0')}`
-  return `0:${s.toString().padStart(2, '0')}`
-}
 
 
 /**
@@ -270,7 +264,7 @@ export function ClipList({ clips, onDelete, onExport, onExportMany, onOpenFile, 
                 </span>
             ) : (
               <span className="clip-row-v2__time">
-                {formatTime(shownStart)}<i className="sep-dot">→</i>{formatTime(shownEnd)}<i className="sep-dot">·</i><span className="dur">{formatDuration(shownDuration)}</span>
+                {formatTime(shownStart)}<i className="sep-dot">→</i>{formatTime(shownEnd)}<i className="sep-dot">·</i><span className="dur">{formatClipDuration(shownDuration)}</span>
               </span>
             )}
             <span className="clip-row-v2__acts">

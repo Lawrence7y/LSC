@@ -119,9 +119,23 @@ export function useExportProgressListeners(opts: {
           delete next[data.job_id]
           return next
         })
-        // 聚焦时弹应用内 toast；失焦时由 useNotifications 的 OS 通知覆盖
+        // 聚焦时弹应用内 toast；失焦时由 useNotifications 的 OS 通知覆盖。
+        // UI-02：完成提示要能直接跳到产物 —— 用户导出后第一件事就是找文件。
         if (document.hasFocus()) {
-          message.success(t('切片导出完成'))
+          const outPath = data.output_path
+          message.success({
+            content: t('切片导出完成'),
+            duration: 5,
+            onClick: outPath
+              ? () => {
+                // 与切片列表的「打开文件夹」同源：用 showItemInFolder 定位，
+                // 避免 openPath 直接播视频。
+                const api = window.electronAPI
+                if (api?.showItemInFolder) api.showItemInFolder(outPath)
+                else api?.openPath?.(outPath)
+              }
+              : undefined,
+          })
         }
       }
     }))
