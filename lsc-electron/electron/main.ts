@@ -815,6 +815,11 @@ function spawnBackend(): void {
     LSC_PARENT_PID: String(process.pid),
     LSC_WS_TOKEN: backendWsToken,
     LSC_WS_TOKEN_REQUIRED: '1',
+    // 后端据此**忽略** LSC_DEV_ALLOW_PRIVATE_URLS 放行开关（打包版一律拒绝
+    // 私网/回环地址）。打包后的 Python 后端不是 frozen（内置解释器跑源码），
+    // 所以不能靠 sys.frozen 判断，必须由主进程显式注入。
+    // 见 lsc/platforms/url_policy.py::dev_private_urls_allowed。
+    LSC_PACKAGED: app.isPackaged ? '1' : '0',
     // 仅注入打包 runtime packages 目录；严禁透传父进程 PYTHONPATH
     // （CLAUDE.md §11.2：防止通过环境变量注入恶意 Python 模块路径）
     PYTHONPATH: getRuntimePackagesDir(),

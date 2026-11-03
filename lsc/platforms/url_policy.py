@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ipaddress
+import os
 from http.client import HTTPMessage
 from typing import IO
 from urllib.error import HTTPError
@@ -13,6 +14,25 @@ from urllib.request import (
     Request,
     build_opener,
 )
+
+# 开发/测试放行开关（BUG-10 第 3 条）。E2E 需要 http://127.0.0.1:<port>/ 的本地
+# 测试流，而 SSRF 防线必须继续拦回环地址 —— 两者冲突只能靠一个开关解决。
+# **安全边界（硬性）**：打包版一律忽略本开关，即使环境变量被设成 1。
+# 判据必须来自 Electron 主进程注入的 LSC_PACKAGED（取 app.isPackaged）：
+# 打包后的 Python 后端不是 frozen（它是内置解释器跑源码），所以不能只看 sys.frozen。
+_ENV_DEV_PRIVATE_URLS = "LSC_DEV_ALLOW_PRIVATE_URLS"
+
+
+def _packaged() -> bool:
+    return os.environ.get("LSC_PACKAGED", "").strip() == "1"
+
+
+def dev_private_urls_allowed() -> bool:
+    """是否在**非打包**构建里显式允许私网/回环地址（仅 E2E 与本地开发）。"""
+    if _packaged():
+        return False
+    return os.environ.get(_ENV_DEV_PRIVATE_URLS, "").strip() == "1"
+
 
 _BLOCKED_HOSTNAMES = {
     "localhost",
@@ -49,6 +69,8 @@ def validate_public_url(url: str) -> tuple[bool, str]:
         or address.is_unspecified
         or str(address) == "169.254.169.254"
     ):
+        if dev_private_urls_allowed():
+            return True, ""
         return False, "禁止访问本地、内网、链路本地或云元数据地址"
     return True, ""
 

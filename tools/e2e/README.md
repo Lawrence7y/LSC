@@ -1,0 +1,48 @@
+# tools/e2e — 端到端验证工具（仅开发使用，不进安装包）
+
+配合《LSC 优化计划与清单》的 E2E 验收使用。所有脚本跨平台（Windows / macOS / Linux），
+需要 Python 3.10+；用到 ffmpeg 的脚本要求 `ffmpeg` 在 PATH 中。
+
+> **不要**把本目录打包进安装包：`lsc-electron/package.json` 的 `build.extraResources`
+> 里没有它（只映射了 `python-backend` / `lsc` / `scripts`），新增打包规则时请保持这一点。
+
+| 文件 | 用途 | 依赖 |
+|---|---|---|
+| `make_test_streams.py` | 生成 N 路「已知偏移」的本地 HLS 测试直播流并起 HTTP 服务 | ffmpeg |
+| `measure_clip_offset.py` | 用音频互相关测同组多机位切片的残余偏移；超阈值退出码 1 | ffmpeg、numpy |
+| `sample_cpu.py` | 按进程类别采样 CPU / RSS，用于优化前后对比 | psutil |
+| `tests/test_shared_ingest_posix_partial_write.py` | BUG-02 回归测试（**修复前必红**，故暂放此处，修好后移入 `tests/`） | pytest |
+
+## 快速上手
+
+```bash
+# 1) 起两路测试流（b 路比 a 路晚 2 秒）
+python tools/e2e/make_test_streams.py --out ./tmp/hls --rooms 2 --offset 2.0 --port 8080
+#    http://127.0.0.1:8080/a/live.m3u8  /  http://127.0.0.1:8080/b/live.m3u8
+
+# 2) 在 LSC 里录制并导出同一时间段的切片后：
+python tools/e2e/measure_clip_offset.py clip_a.mp4 clip_b.mp4 --threshold 0.1
+
+# 3) 运行期间采样性能（120 秒）
+python tools/e2e/sample_cpu.py 120 cpu_before.json
+```
+
+## 本地地址放行（重要）
+
+SSRF 防线默认拒绝 `127.0.0.1` 等回环/私网地址，本地测试流会被拦。**不要**用
+`*.127.0.0.1.nip.io` 之类的 DNS 绕过，改用开发放行开关：
+
+```bash
+LSC_DEV_ALLOW_PRIVATE_URLS=1 npm run dev
+```
+
+**安全边界（硬性）**：该开关只在**非打包**构建里生效。Electron 主进程会向后端注入
+`LSC_PACKAGED`（取 `app.isPackaged`），打包版即使环境变量为 `1` 也一律拒绝私网地址。
+实现见 `lsc/platforms/url_policy.py::dev_private_urls_allowed`，守卫见
+`tests/test_platform_url_policy.py::TestDevPrivateUrlEscapeHatch`。
+
+## 注意
+
+- 测试流会占用 1 个 ffmpeg 进程，`sample_cpu.py` 把它归为 `test_generator`，对比时请排除。
+- CPU 核数少（≤ 4 核）时用 `--size 854x480` 且只开 2 路，否则测试源自身会降速，
+  「墙钟时间 ≠ 内容时间」会干扰精度测量。截取预览画面看秒计数器是否按实时增长即可判断。

@@ -19,6 +19,50 @@ def test_url_policy_rejects_private_and_metadata_targets():
         assert DirectAdapter().can_handle(url) is False
 
 
+class TestDevPrivateUrlEscapeHatch:
+    """E2E 需要本地测试流，但 SSRF 防线必须继续拦回环地址 —— 只能靠开关。
+
+    安全边界：开关只在**非打包**构建里生效；打包版即使环境变量为 1 也一律拒绝。
+    """
+
+    URL = "http://127.0.0.1:8080/a/live.m3u8"
+
+    def test_disabled_by_default(self, monkeypatch) -> None:
+        monkeypatch.delenv("LSC_DEV_ALLOW_PRIVATE_URLS", raising=False)
+        monkeypatch.delenv("LSC_PACKAGED", raising=False)
+        assert validate_public_url(self.URL)[0] is False
+
+    def test_allows_loopback_in_dev_build(self, monkeypatch) -> None:
+        monkeypatch.setenv("LSC_DEV_ALLOW_PRIVATE_URLS", "1")
+        monkeypatch.setenv("LSC_PACKAGED", "0")
+        assert validate_public_url(self.URL)[0] is True
+
+    def test_packaged_build_ignores_escape_hatch(self, monkeypatch) -> None:
+        """打包版 Python 后端不是 frozen，判据只能来自主进程注入的 LSC_PACKAGED。"""
+        monkeypatch.setenv("LSC_DEV_ALLOW_PRIVATE_URLS", "1")
+        monkeypatch.setenv("LSC_PACKAGED", "1")
+        assert validate_public_url(self.URL)[0] is False
+
+    def test_does_not_escape_non_ip_hostname_rules(self, monkeypatch) -> None:
+        """放行开关只作用于 IP 判定分支，元数据主机名仍必须拒绝。"""
+        monkeypatch.setenv("LSC_DEV_ALLOW_PRIVATE_URLS", "1")
+        monkeypatch.setenv("LSC_PACKAGED", "0")
+        for url in (
+            "http://metadata.google.internal/latest/meta-data",
+            "http://localhost/live.flv",
+        ):
+            assert validate_public_url(url)[0] is False
+
+    def test_redirect_chain_honours_escape_hatch(self, monkeypatch) -> None:
+        monkeypatch.setenv("LSC_DEV_ALLOW_PRIVATE_URLS", "1")
+        monkeypatch.setenv("LSC_PACKAGED", "0")
+        safe, reason = validate_redirect_chain(self.URL, timeout_sec=0.01)
+        # 放行后不再在策略层拒绝（真实连接由 ffprobe 负责，这里可能因无服务而
+        # 走"传输失败视为安全"的分支），关键是不再返回私网拒绝原因。
+        assert "禁止访问本地" not in reason
+        assert safe is True or reason == ""
+
+
 def test_url_policy_accepts_public_stream_url():
     assert validate_public_url("https://cdn.example/live.flv")[0] is True
     assert DirectAdapter().can_handle("https://cdn.example/live.flv") is True
