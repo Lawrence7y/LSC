@@ -2,6 +2,36 @@
 
 ## v1.6.0 (计划中，2026-09-18 起在本分支累积)
 
+### 重构（MNT-03：抽出 useAutoResetFlag）+ 修复一条测试线程泄漏
+
+**MNT-03 抽 hook**
+
+`Workbench/index.tsx` 有 14 个 useEffect，最大的两个 1014 / 858 行。核实时发现
+已有 14 个 hooks（`useRoomActions` / `useClipDelete` / `useTimelineViewModel` 等），
+MNT-03 也做过不少。
+
+本轮抽出 `hooks/useAutoResetFlag.ts`：置位后自动复位的布尔标志（原来内联在
+Workbench 里的 `continuousSubmitting` 10s 超时复位）。抽离要求**行为完全不变**，
+6 条单测钉住：自动复位、手动复位清定时器、重复置位不叠加、卸载后不 setState。
+
+**顺带修掉一条跨文件测试污染（真问题）**
+
+`test_recording_reconnect_tick.py` 全量跑时**稳定失败**（单独跑必绿）：
+
+```
+assert room.is_recording is True   # 实际 False
+```
+
+根因不是时序也不是我的改动 —— 该文件有 **7 处 `manager.start()` 起真实编排线程，
+但只有 1 处显式清理**。泄漏的线程持续 tick，把后续用例的房间状态改掉。
+失败日志里能看到**上一个用例的 room_id** 仍在 tick，这就是证据。
+
+修法：autouse fixture 包一层 `RoomOrchestrator.start` 记账，用例结束后统一
+`stop(timeout=5)`。新加用例自动受保护，不依赖作者记得写清理。
+
+> 这也是为什么先放宽 5s→30s 超时**没有用** —— 问题不是等得不够久，
+> 是有别的线程在改同一个对象。
+
 ### 重构（MNT-02：从持续分析主循环抽出第一个纯函数）
 
 `_continuous_analysis_loop` 有 **2,191 行**、20+ 个闭包共享状态变量。核实时发现

@@ -575,7 +575,7 @@ queue_export (export_handlers) → orchestrator.start_export
 | 4 UI 补充 | ✅ 完成 | 20 项全部处理（13 项修复、5 项早已完成、2 项需视觉判断） |
 | 5 低风险精简 | ✅ 完成 | S-03（无可删）/ 04（前提失效）/ 05 / 13 / 16 / 19 / 20 / 21 |
 | 6 性能与架构 | ⚠️ 部分 | REC-01 / ENG-08 完成；BUG-07/08、S-08/09 需真机或决策 |
-| 7 可维护性 | ⚠️ 前提已建 | MNT-01 特征测试已补（8 条）；拆分本身未做 |
+| 7 可维护性 | ⚠️ 部分 | MNT-01 特征测试 8 条；MNT-02 抽出 1 个纯函数；MNT-03 抽出 1 个 hook |
 
 ### 21.2 未完成项与卡点
 
@@ -690,3 +690,16 @@ UI-07（「已录」标签）、UI-13（画质下拉不截断）。
 
 **仍未能验证**：UI-05（依赖 Electron IPC 的编码器能力）、UI-02/08/17（需真实录制与预览流）、
 主题切换、真实 Electron 窗口（含系统边框与 DPI 缩放）。
+
+### 21.9 MNT-02 / MNT-03（2026-11-04）
+
+| 条目 | 本轮 | 说明 |
+|---|---|---|
+| MNT-02 | 抽出 `resolve_analysis_source()` | `_continuous_analysis_loop` 2,191 行仍在线；历史上已抽出 5 个纯函数（`continuous_finalization.py`，24 条测试） |
+| MNT-03 | 抽出 `useAutoResetFlag()` | `Workbench/index.tsx` 仍在 ~5,300 行；已有 14 个 hooks |
+| 顺带修复 | 测试线程泄漏 | `test_recording_reconnect_tick.py` 7 处 `manager.start()` 只有 1 处清理 |
+
+**线程泄漏的症状与误判**：全量跑时 `assert room.is_recording is True` 稳定拿到
+False，单独跑必绿。第一反应是「时序不够」，把 5s 等到 30s —— **没用**。
+真因是泄漏的编排器线程在 tick 别的用例的对象；日志里出现**上一个用例的 room_id**
+才暴露出来。autouse fixture 包 `RoomOrchestrator.start` 记账并统一 stop。

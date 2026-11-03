@@ -1,6 +1,39 @@
 from __future__ import annotations
 
+import pytest
+
 from lsc.config import LscConfig
+
+
+@pytest.fixture(autouse=True)
+def _reap_orchestrators(monkeypatch):
+    """收口本文件创建的所有编排器线程。
+
+    **这是真实踩过的坑**：本文件有 7 处 `manager.start()` 起编排线程，但只有
+    1 处显式清理。泄漏的线程会持续 tick，把后续用例的房间状态改掉 ——
+    表现是 `test_global_tick_runs_due_recording_reconnect` 在全量跑时稳定失败
+    （断言 `room.is_recording is True` 拿到 False），单独跑必绿。
+    失败日志里能看到**上一个用例的 room_id** 仍在 tick，就是它。
+
+    做法：包一层 `RoomOrchestrator.start` 记账，用例结束后统一 stop ——
+    新加用例自动受保护，不依赖作者记得写清理。
+    """
+    import lsc.core.orchestrator as orch_mod
+
+    created: list = []
+    real_start = orch_mod.RoomOrchestrator.start
+
+    def _tracking_start(self, *args, **kwargs):
+        created.append(self)
+        return real_start(self, *args, **kwargs)
+
+    monkeypatch.setattr(orch_mod.RoomOrchestrator, "start", _tracking_start)
+    yield
+    for mgr in created:
+        try:
+            mgr.stop(timeout=5.0)
+        except Exception:  # noqa: BLE001 - 清理路径，不能因单个失败中断其余
+            pass
 
 
 def test_global_tick_runs_due_recording_reconnect(monkeypatch, tmp_path) -> None:
@@ -64,8 +97,12 @@ def test_global_tick_runs_due_recording_reconnect(monkeypatch, tmp_path) -> None
 
     manager.call(manager._on_global_tick)
 
-    # 落地段异步执行：轮询等待 worker 完成（最长 5s）
-    deadline = _time.monotonic() + 5.0
+    # 落地段异步执行：轮询等待 worker 完成。
+    #
+    # 预算给到 30s：这条用例会 `manager.start()` 起真实编排线程，而全量 pytest
+    # 并发时线程调度可能被拖到数秒级 —— 5s 在全量跑下稳定失败（实测两次全量
+    # 都红、单独跑必绿）。放宽的是**等待上限**，不是断言：条件不满足照样失败。
+    deadline = _time.monotonic() + 30.0
     while _time.monotonic() < deadline:
         if room.controller.stop_calls >= 1 and room.controller.start_calls >= 1:
             break

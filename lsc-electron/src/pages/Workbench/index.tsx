@@ -22,6 +22,7 @@ import { RefreshButton } from './components/RefreshButton'
 import { Onboarding } from './components/Onboarding'
 import { ClipSegment, ContinuousAnalysisStatus, TimelineHighlightBand, JianyingDraftResult } from '@/types'
 import { EXPORT_PRESETS, getDefaultPreset } from '@/services/exportPresets'
+import { useAutoResetFlag } from '@/hooks/useAutoResetFlag'
 import { formatClipDuration, formatTime } from '@/utils/time'
 import { roomGridSpan } from '@/utils/roomGrid'
 import { TOAST_QUICK_SEC } from '@/utils/toast'
@@ -401,13 +402,9 @@ export default function Workbench() {
     autoFired: false,
   })
   const [analysisIsContinuous, setAnalysisIsContinuous] = useState(false)
-  const [continuousSubmitting, setContinuousSubmitting] = useState(false)
-  // 提交响应丢失兜底：10s 后自动解除按钮 loading，避免断连时永久锁死
-  useEffect(() => {
-    if (!continuousSubmitting) return
-    const t = window.setTimeout(() => setContinuousSubmitting(false), 10000)
-    return () => window.clearTimeout(t)
-  }, [continuousSubmitting])
+  // MNT-03：置位后 10s 自动复位（提交响应丢失时不至于让按钮永久锁死）。
+  // 逻辑与注释原样抽到 hooks/useAutoResetFlag，行为不变。
+  const [continuousSubmitting, setContinuousSubmitting] = useAutoResetFlag(10_000)
   // 运行中的持续分析状态
   const [continuousAnalyzing, setContinuousAnalyzing] = useState(false)
   const [continuousRoomId, setContinuousRoomId] = useState<string | null>(null)
