@@ -862,6 +862,23 @@ class SharedRoomIngest:
             )
         else:
             effective_profile = profile
+        # AAC bitstream filter（2026-11-04 实机复现，与 capture.py 是同一个坑）
+        # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+        # 共享进样的录制 sink 消费的是上游转出来的 **MPEG-TS** 管道；TS 里的
+        # AAC 是 ADTS 封装（每帧 7 字节头），而 MP4 容器要 ASC/raw。
+        #
+        # `-c:a copy` 时音频字节原样搬进 mp4 ⇒ FFmpeg 在 muxing 阶段报：
+        #   `Malformed AAC bitstream detected: use the audio bitstream filter
+        #    'aac_adtstoasc' to fix it`
+        # 然后整个录制 sink 退出，编排层回落到独立录制：
+        #   `shared ingest unavailable, falling back to regular recording`
+        #
+        # ⚠️ 这条路径**是生产默认**（`shared_ingest_enabled=true`），所以这个
+        # 缺陷意味着「共享进样下录制永远起不来」。上一轮只修了 `capture.py`
+        # （LEGACY 路径），漏了这里 —— 两处是各自独立的命令构造。
+        #
+        # 只在音频 copy 时加：重编码（`-c:a aac`）会自己写 ASC，加了也是空转。
+        aac_bsf = ["-bsf:a", "aac_adtstoasc"] if effective_profile.is_copy else []
         return [
             self._ffmpeg_path(),
             "-y",
@@ -874,6 +891,7 @@ class SharedRoomIngest:
             *filter_args,
             "-f", "mp4",
             "-movflags", "frag_keyframe+empty_moov+default_base_moof",
+            *aac_bsf,
             recording_path,
         ]
 
