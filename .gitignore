@@ -84,6 +84,9 @@ lsc-electron/.bundle/
 
 # Runtime data (user-specific)
 data/rooms.json
+# OCR 加速探针缓存（ocr_accel.py::_probe_cache_path）。未设 LSC_DATA_DIR 时
+# （如直接跑 pytest / 单独启动后端）会写到仓库根 data/ 下，属本机产物。
+data/ocr_accel_probe.json
 python-backend/recording_history.json
 python-backend/settings.json
 python-backend/logs/

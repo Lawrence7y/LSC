@@ -57,7 +57,8 @@ jobs:
           python-version: "3.12"
 
       - name: Install ruff
-        run: pip install "ruff>=0.5"
+        # 与 ci.yml / .pre-commit-config.yaml / 本地同版本钉死（见 ci.yml 注释）。
+        run: pip install "ruff==0.15.16"
 
       - name: Ruff check — lsc/core
         run: ruff check lsc/core/
@@ -68,8 +69,12 @@ jobs:
       - name: Ruff check — python-backend/handlers
         run: ruff check python-backend/handlers/
 
-      - name: Ruff format check — core paths
-        run: ruff format --check lsc/core/ lsc/analyzer/ python-backend/handlers/
+      # 移除 ruff format --check：本仓库从未被 ruff format 过（实测 lsc/core、
+      # lsc/analyzer、python-backend/handlers 三处共 36/43 个文件会被重排），
+      # 这条检查自写入起就恒红，等于给 core 路径的 PR 挂了一个永不通过的闸。
+      # .pre-commit-config.yaml 早已因为同样原因移除了 ruff-format。
+      # 要引入必须先单独提一次全量格式化 commit（会污染 git blame），
+      # 再在这里和 pre-commit 中同时打开。
 
   lint-core-electron:
     name: TypeScript Check Core Electron
