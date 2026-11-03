@@ -24,7 +24,7 @@
 
 | 项 | 基线（本次实测） | 说明 |
 |---|---|---|
-| `pytest` | **2357 passed / 0 failed / 1 skipped**（108s） | 阶段 0 基线 2272 → BUG-02 +9 → BUG-03 +8 → BUG-01 +19 → 阶段 2 +41，1 条修正 |
+| `pytest` | **2367 passed / 0 failed / 1 skipped**（150s） | 阶段 0 基线 2272 → BUG-02 +9 → BUG-03 +8 → BUG-01 +19 → 阶段 2 +41，1 条修正 |
 | Python 覆盖率 | **64.90%**（29700 语句 / 10425 未覆盖） | 合并 `--cov=lsc --cov=python-backend`；`room_handler.py` 40%、`room_utils.py` 18%、`main.py` 34% |
 | `vitest run` | **47 文件 / 566 用例全过**（25s） | 阶段 0 时 44/557；BUG-03 +3、BUG-01 +3、阶段 2 +3 |
 | `tsc --noEmit`（renderer） | **0 错误** | |
@@ -294,3 +294,29 @@ queue_export (export_handlers) → orchestrator.start_export
 | 有效性验证 | 把 controller 旧拼装逻辑放回去 → 2 条立即失败 |
 | 全量 | pytest **2357 passed**；ruff 通过 |
 | **未新建** | `ExportService` —— 重建它与「精简重复实现」的初衷相反 |
+
+## 12. 阶段 3 · BUG-10 SSRF（2026-11-03）
+
+| 项 | 结果 |
+|---|---|
+| 修复 | 域名 `getaddrinfo` 后逐条校验全部 A/AAAA；解析失败按不安全处理；重定向逐跳同样适用 |
+| 保留段（198.18.0.0/15） | **默认阻断**，`LSC_ALLOW_RESERVED_HOSTS=1` 可显式放宽（放行打 WARNING + 计数） |
+| 新增守卫 | `tests/test_platform_url_policy.py` +8 条 |
+| 有效性验证 | 还原旧行为后 `test_domain_resolving_to_loopback_is_rejected` 立即失败 |
+| 全量 | pytest **2367 passed**；ruff 通过 |
+
+### 12.1 过程中发现并纠正的一次错误判断
+
+我最初按"放行保留段以免误伤 fake-ip 代理用户"实现（并已获得用户对该方案的确认）。
+落地后实测立刻证伪：**放行保留段后 `a.127.0.0.1.nip.io` 也通过**——在 fake-ip
+环境下所有域名都解析到同一网段，放行等于 SSRF 防护整体失效。已回退为默认阻断，
+并把这段推理写进代码注释，避免后人重蹈。
+
+### 12.2 测试基础设施变更
+
+`tests/conftest.py` 新增进程级 DNS 桩。不这么做的话：真实 DNS 让 URL 策略测试
+依赖网络（CI 上会飘）；且本机 fake-ip 代理会让"公网放行"与"解析失败"两条路径
+无法区分。桩只劫持"含点且顶级标签为字母"的主机名。
+
+> 已知代价：装了 fake-ip 代理的用户，在默认配置下**无法添加任何直播间链接**。
+> 这是安全侧的有意取舍，不是缺陷；可用 `LSC_ALLOW_RESERVED_HOSTS=1` 放宽。
