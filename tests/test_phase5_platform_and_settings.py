@@ -45,8 +45,15 @@ def test_experimental_adapters_still_exist() -> None:
 
 
 def test_add_room_response_carries_support_level() -> None:
-    """添加房间时后端要告知前端该平台是正式还是实验性。"""
-    text = (ROOT / "python-backend" / "handlers" / "room_handler.py").read_text(encoding="utf-8")
+    """添加房间时后端要告知前端该平台是正式还是实验性。
+
+    MNT-01（2026-11-04）：`add_room` 迁到 room_lifecycle_handlers.py，
+    **判据不变**（响应里必须带 support_level，且来自 support_level_for），
+    只换查找位置。
+    """
+    text = (ROOT / "python-backend" / "handlers" / "room_lifecycle_handlers.py").read_text(
+        encoding="utf-8"
+    )
     assert "'support_level': support_level" in text
     assert "support_level_for(" in text
 
