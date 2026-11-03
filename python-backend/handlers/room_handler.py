@@ -5411,51 +5411,6 @@ def register_room_handlers(server, bridge):
             except Exception as exc:
                 _log.warning("NVENC precheck failed: %s", exc)
         asyncio.get_running_loop().run_in_executor(None, _precheck_nvenc)
-    @server.on('get_rooms')
-    async def handle_get_rooms(data):
-        """获取当前所有房间列表。"""
-        def _do_get():
-            return {'rooms': _rooms_list(manager)}
-        loop = asyncio.get_running_loop()
-        result = await loop.run_in_executor(
-            _bridge_executor, lambda: bridge.manager.call(_do_get)
-        )
-        _log.debug("获取房间列表: %d 个", len(result['rooms']))
-        return result
-    @server.on('refresh_room_status')
-    async def handle_refresh_room_status(data):
-        """刷新房间状态：清除错误标记，不阻断正在进行的录制/预览/分析。
-        只清除 last_error / preview_error 等瞬态错误字段，
-        不触碰 is_recording / is_reconnecting / is_connecting 等运行状态。
-        正在重连的房间保留错误信息（用户需要看到重连进度）。
-        """
-        room_id = data.get('room_id')
-        def _do_refresh():
-            rooms_to_refresh = []
-            if room_id:
-                room = manager.get_room(room_id)
-                if room:
-                    rooms_to_refresh = [room]
-            else:
-                rooms_to_refresh = list(manager._rooms.values())
-            refreshed = 0
-            for room in rooms_to_refresh:
-                if getattr(room, 'is_reconnecting', False):
-                    continue
-                if getattr(room, 'last_error', None):
-                    room.last_error = None  # type: ignore[assignment]
-                    refreshed += 1
-                if getattr(room, 'preview_error', None):
-                    room.preview_error = None  # type: ignore[assignment]
-                    refreshed += 1
-            return refreshed
-        loop = asyncio.get_running_loop()
-        refreshed = await loop.run_in_executor(
-            _bridge_executor, lambda: bridge.manager.call(_do_refresh)
-        )
-        _broadcast_rooms()
-        _log.info("刷新房间状态: %d 个房间错误已清除", refreshed)
-        return {'success': True, 'refreshed': refreshed}
     @server.on('save_rooms')
     async def handle_save_rooms(data):
         """保存前端传入的房间列表。
@@ -5487,86 +5442,6 @@ def register_room_handlers(server, bridge):
         success = save_rooms(rooms)
         _log.info("save_rooms: 保存 %d 个房间, success=%s", len(rooms), success)
         return {'success': success}
-    async def _validate_url_with_timeout(url: object) -> dict[str, Any]:
-        try:
-            return await asyncio.wait_for(
-                asyncio.get_running_loop().run_in_executor(
-                    _recording_executor,
-                    _validate_room_url_candidate,
-                    url,
-                ),
-                timeout=30.0,
-            )
-        except asyncio.TimeoutError:
-            clean_url = url.strip() if isinstance(url, str) else ""
-            _log.warning("验证直播间链接超时: url=%s", redact_url(clean_url))
-            return _invalid_room_url_result(
-                clean_url,
-                "验证直播间链接超时，请检查网络后重试",
-                "validation_timeout",
-            )
-        except Exception as exc:
-            clean_url = url.strip() if isinstance(url, str) else ""
-            _log.error("验证直播间链接异常: url=%s, error=%s", redact_url(clean_url), redact_text(exc))
-            return _invalid_room_url_result(
-                clean_url,
-                redact_text(humanize_error(str(exc))),
-                "validation_failed",
-            )
-    @server.on('validate_room_url')
-    async def handle_validate_room_url(data):
-        """验证单个直播间链接，不创建房间。"""
-        result = await _validate_url_with_timeout(data.get('url', ''))
-        return {
-            'success': bool(result.get('valid')),
-            **result,
-        }
-    @server.on('validate_room_urls')
-    async def handle_validate_room_urls(data):
-        """并行验证一批直播间链接；任一无效时整批不应进入添加流程。"""
-        urls = data.get('urls', [])
-        if not isinstance(urls, list):
-            return {
-                'success': False,
-                'valid': False,
-                'results': [],
-                'error': 'urls 必须是链接列表',
-            }
-        if not urls:
-            return {
-                'success': False,
-                'valid': False,
-                'results': [],
-                'error': '请输入直播间链接',
-            }
-        if len(urls) > _MAX_ROOM_URLS_PER_ADD:
-            return {
-                'success': False,
-                'valid': False,
-                'results': [],
-                'error': f'一次最多验证 {_MAX_ROOM_URLS_PER_ADD} 个直播间链接',
-            }
-        results = await asyncio.gather(*(_validate_url_with_timeout(url) for url in urls))
-        all_valid = all(bool(result.get('valid')) for result in results)
-        invalid_count = sum(1 for result in results if not result.get('valid'))
-        _log.info(
-            "直播间链接验证完成: total=%d, valid=%d, invalid=%d",
-            len(results),
-            len(results) - invalid_count,
-            invalid_count,
-        )
-        response: dict[str, Any] = {
-            'success': all_valid,
-            'valid': all_valid,
-            'results': results,
-        }
-        if not all_valid:
-            response['error'] = (
-                results[0].get('error', '直播间链接无效')
-                if len(results) == 1
-                else f'有 {invalid_count} 个链接未通过验证，请修正后重试'
-            )
-        return response
     @server.on('add_room')
     async def handle_add_room(data):
         """添加新房间（通过直播间 URL）。"""
@@ -10652,6 +10527,19 @@ def register_room_handlers(server, bridge):
         load_config=load_config,
         run_hidden=run_hidden,
         prepare_launch=_prepare_launch_impl,
+    )
+    from handlers.room_list_handlers import register_room_list_handlers
+    register_room_list_handlers(
+        server,
+        bridge_executor=_bridge_executor,
+        recording_executor=_recording_executor,
+        bridge=bridge,
+        manager=manager,
+        rooms_list=_rooms_list,
+        broadcast_rooms=_broadcast_rooms,
+        validate_room_url_candidate=_validate_room_url_candidate,
+        invalid_room_url_result=_invalid_room_url_result,
+        max_room_urls_per_add=_MAX_ROOM_URLS_PER_ADD,
     )
     from handlers.selfcheck_handlers import register_selfcheck_handlers
     register_selfcheck_handlers(
