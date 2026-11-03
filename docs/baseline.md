@@ -705,3 +705,77 @@ UI-07（「已录」标签）、UI-13（画质下拉不截断）。
 False，单独跑必绿。第一反应是「时序不够」，把 5s 等到 30s —— **没用**。
 真因是泄漏的编排器线程在 tick 别的用例的对象；日志里出现**上一个用例的 room_id**
 才暴露出来。autouse fixture 包 `RoomOrchestrator.start` 记账并统一 stop。
+
+### 21.10 实机端到端验证发现的三个 P0（2026-11-04）
+
+前几轮的 UI 验证只到「界面渲染」为止。本轮把**真实链路**跑通
+（`tools/e2e/make_test_streams.py` 两路本地 HLS + 真后端 + 浏览器驱动），
+一次暴露三个此前所有测试都覆盖不到的缺陷。
+
+#### 21.10.1 录制静默失败：controller 没有 `tick()`
+
+| 事实 | 证据 |
+|---|---|
+| `HeadlessRecordingController` 无 `tick()` | `grep "def tick" lsc/core/controller.py` 空 |
+| 编排循环每轮打降级告警 | `"controller has no tick(); heartbeat continues in degraded mode"` |
+| `check_and_handle_crash()` 零调用者 | 全仓 `grep` 只命中定义 |
+| 文件冻结仍报录制中 | 文件停在 79 KB；日志 `recording_elapsed=240.311`；前端 `is_recording===true` |
+
+**为什么单元测试没抓到**：测试都是直接构造 controller 调它的方法，
+没有人验证「编排循环能否发现进程死亡」这条**跨层契约**。
+`test_headless_controller_contract.py` 只断言了 export 相关方法。
+
+**修复后实测**：`04:34:35` 启动 → `04:34:36` 报
+`[ERROR] [录制] FFmpeg 已退出（exit=4294967295），录制状态收口`
+→ `recording=ERROR`。1 秒内。
+
+#### 21.10.2 DVR 镜像的 AAC 封装（心跳修好后立刻暴露）
+
+DVR 镜像 `-c copy` 把 ADTS 封装 AAC 原样搬进 MP4 ⇒
+`Malformed AAC bitstream detected ... [aost#1:1/copy]` ⇒ ffmpeg 4294967295 退出，
+**主输出和镜像一起死**。补 `-bsf:a aac_adtstoasc`。
+
+**注意诊断过程**：第一次我把 filter 加在**主输出**上 —— 那是错的，主输出重编码
+会自动写 ASC。真线索是错误行里的 `[aost#1:1/copy]`（第二输出的 copy）。
+单独手跑主输出命令是**成功**的，正是因为它不需要这个 filter。
+
+#### 21.10.3 导出硬解失败无降级
+
+`h264_cuvid` 只支持 4:2:0；录制文件是 yuv444p 时解码器打不开。
+旧实现的失败分支 `else: return ExportResult(False)` **没有任何降级**，
+且 `_export_cpu_fallback` 仍带 `prefer_cuvid=True`（换滤镜不换解码器）。
+现象：导出进程不退出、无日志、前端永远转圈。
+
+修复后实测降级链完整：
+```
+export ffmpeg: ... -hwaccel cuda -c:v h264_cuvid ...
+[WARNING] export 硬解不可用（源 h264 / codec=h264_nvenc），改用纯软解重试
+export completed: duration=2.50s size=0.17MB
+```
+
+#### 21.10.4 顺带修：设置页白屏
+
+`window.electronAPI?.getAppVersion()` 只保护对象不保护方法 ⇒ 方法缺失时
+`.then()` 抛 TypeError ⇒ ErrorBoundary 吃掉整个设置页。
+扫全 `src/` 收口同类写法，加 `electronApiGuards.test.ts`。
+
+#### 21.10.5 本轮实测通过的项（此前标"未验证"的）
+
+| 项 | 实测结果 |
+|---|---|
+| UI-20 导出弹窗时间折叠 | 主区只有公共轴（`00:02:05 / 00:02:55 / 49.75s`），录制轴 `00:57:01 → 00:57:51` 折在「详情」 |
+| UI-01 预览失败原因 | 真实渲染：红图标 + 原因 + 「重试」 |
+| 深浅主题切换 | light 下全部面板与 logo 正常 |
+| 一键对齐精度 | 注入 2.0s 偏移，实测 `content_offset=1.9070`（误差 93ms，属浏览器 seek 落地精度） |
+| 公共轴切片 | 两路切片 `12094.64 → 12098.64` 完全一致 |
+| 设置页全分区 | 通用/监看/诊断/录制/AI/存储/Cookie/快捷键/关于/日志 全部可达 |
+
+**仍未验证**：真实 Electron 打包窗口（系统边框 / DPI 缩放 / 商店版分支）。
+
+#### 21.10.6 测试规模
+
+| 套件 | 本轮 |
+|---|---|
+| pytest | 2479 passed / 1 skipped（+15） |
+| vitest | 55 files / 636 tests（+5） |
+| ruff / tsc | 全绿 |
