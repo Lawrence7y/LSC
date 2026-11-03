@@ -11,7 +11,8 @@
 | `make_test_streams.py` | 生成 N 路「已知偏移」的本地 HLS 测试直播流并起 HTTP 服务 | ffmpeg |
 | `measure_clip_offset.py` | 用音频互相关测同组多机位切片的残余偏移；超阈值退出码 1 | ffmpeg、numpy |
 | `sample_cpu.py` | 按进程类别采样 CPU / RSS，用于优化前后对比 | psutil |
-| `tests/test_shared_ingest_posix_partial_write.py` | BUG-02 回归测试（**修复前必红**，故暂放此处，修好后移入 `tests/`） | pytest |
+
+> BUG-02 回归测试已随修复移入 `tests/test_shared_ingest_posix_partial_write.py`。
 
 ## 快速上手
 

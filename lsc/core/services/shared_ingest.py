@@ -1746,6 +1746,21 @@ class SharedRoomIngest:
 
     @staticmethod
     def _write_all(proc: _FfmpegProcess, data: bytes) -> None:
+        """把 ``data`` 完整写入 sink 的 stdin；POSIX 非阻塞语义下也必须逐字节精确。
+
+        **两条不变式**（BUG-02，2026-11-03）：
+
+        1. 写进去的字节数必须**恰好**等于 ``len(data)``。``BufferedWriter.write()``
+           抛 ``BlockingIOError`` 时**可能已经消费了一部分数据**，已写字节数记录在
+           ``exc.characters_written``。旧实现忽略它、下一轮从旧 ``offset`` 重写，
+           于是下游 ffmpeg 收到重复的 TS 包 → ``timestamp discontinuity`` →
+           预览约 90s 崩溃（POSIX 实测）。
+        2. ``flush()`` 在非阻塞管道上同样可能 EAGAIN。旧实现把它放在循环外裸调，
+           异常直接冒泡成「写入失败」，同样误杀健康的 sink。
+
+        语义分工：``written is None`` 表示**本轮没有进展**（合法重试），
+        ``written <= 0`` 表示流已关闭（应立即失败）——两者不可混为一谈。
+        """
         stream = getattr(proc, "stdin", None)
         if stream is None:
             raise OSError("stdin unavailable")
@@ -1757,7 +1772,9 @@ class SharedRoomIngest:
                 raise TimeoutError(f"stdin write timed out after {_WRITE_TIMEOUT_SEC}s")
             try:
                 written = stream.write(view[offset:])
-            except BlockingIOError:
+            except BlockingIOError as exc:
+                # 关键：部分写入必须计入 offset，否则重发已写过的字节。
+                offset += int(getattr(exc, "characters_written", 0) or 0)
                 # POSIX：stdin 已设 O_NONBLOCK（_launch_process）。管道瞬时背压
                 # 属正常现象，让出 CPU 后重试——旧实现把异常抛给
                 # _write_recording_input_loop，会误杀健康的录制 sink。
@@ -1771,7 +1788,14 @@ class SharedRoomIngest:
             if written <= 0:
                 raise OSError("stdin write returned no progress")
             offset += written
-        stream.flush()
+        while True:
+            if time.monotonic() > deadline:
+                raise TimeoutError(f"stdin flush timed out after {_WRITE_TIMEOUT_SEC}s")
+            try:
+                stream.flush()
+                break
+            except BlockingIOError:
+                time.sleep(_WRITE_RETRY_INTERVAL_SEC)
         # 注：deadline 保护在 POSIX（非阻塞写）上生效；Windows 的 stdin 为
         # 阻塞写，单次 write 可超过 deadline，依赖下游
         # _RECORDING_OVERFLOW_SEC 队列溢出强杀兜底（见 CLAUDE.md §11.2）。

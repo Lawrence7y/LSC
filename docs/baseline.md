@@ -24,17 +24,17 @@
 
 | 项 | 基线（本次实测） | 说明 |
 |---|---|---|
-| `pytest` | **2272 passed / 0 failed / 1 skipped**（117s） | 计划记录的 10 个失败**已不复现** |
+| `pytest` | **2281 passed / 0 failed / 1 skipped**（94s） | 阶段 0 基线为 2272 passed；+9 来自新增用例，1 条修正 |
 | Python 覆盖率 | **64.90%**（29700 语句 / 10425 未覆盖） | 合并 `--cov=lsc --cov=python-backend`；`room_handler.py` 40%、`room_utils.py` 18%、`main.py` 34% |
-| `vitest run` | **44 文件 / 557 用例全过**（21s） | 此前 CI 从未执行，本阶段补进 `ci.yml` |
+| `vitest run` | **44 文件 / 557 用例全过**（16s） | 此前 CI 从未执行，本阶段补进 `ci.yml` |
 | `tsc --noEmit`（renderer） | **0 错误** | |
 | `tsc --noEmit --project tsconfig.electron.json` | **0 错误** | |
-| `ruff check lsc/ python-backend/ tests/` | **All checks passed** | CI 已改为阻塞这三处 |
+| `ruff check lsc/ python-backend/ tests/ tools/` | **All checks passed** | CI 阻塞前三处；`tools/` 仅本地检查 |
 | `npm ci` | **通过**（615 包 / 18s，删除 `node_modules` 后重装） | 计划记录的"锁文件不同步"**已不复现** |
 
 ### 2.1 计划与实测的偏差（重要）
 
-计划基于 `dbeb707`，当前分支已在其后 10 个提交。以下计划条目**在当前 HEAD 上已不成立**：
+计划基于 `dbeb707`，当前分支已在其后 13 个提交。以下计划条目**在当前 HEAD 上已不成立**：
 
 | 计划条目 | 计划说法 | 实测 |
 |---|---|---|
@@ -48,6 +48,9 @@
 **仍然成立的**（本轮已确认）：BUG-01、BUG-02、BUG-03、BUG-04、BUG-05、BUG-06、BUG-08、
 BUG-10、BUG-12、BUG-16、SEC-01、SEC-02、SEC-04、SEC-05、SEC-06、EXP-01、ENG-02、
 ENG-06、MNT-01、MNT-02、MNT-03、REPO-01。
+
+> **BUG-02 已于阶段 1 修复**（代码层面），见 §6。它的**运行期验收**（Linux 上两路预览
+> 连续 30 分钟）仍待补测。
 
 ## 3. 阶段 0 修复的"计划外"问题
 
@@ -77,7 +80,23 @@ ENG-06、MNT-01、MNT-02、MNT-03、REPO-01。
 ## 5. 待补测（本机无法覆盖）
 
 1. 无 GPU / 无 NVENC 机器上的编码器行为（BUG-04/05/06/EXP-01）。
-2. Linux 上的 POSIX 非阻塞管道行为（BUG-02）—— 本机是 Windows，`_write_all` 走阻塞写分支。
+2. **Linux 上 BUG-02 的运行期验收**：两路预览连续 30 分钟无
+   `write could not complete without blocking` / `timestamp discontinuity`。
+   代码修复与单元回归已完成（§6），但本机是 Windows，只验证了函数语义。
 3. Python 3.13（BUG-01）与干净环境首次启动（依赖安装）。
 4. 真实平台（抖音/B站/虎牙）的解析与拉流（只有直链可离线验证）。
 5. GitHub Actions 上的实际运行结果（本机未认证 `gh`）。
+
+## 6. 阶段 1 · BUG-02（POSIX 部分写入）
+
+| 项 | 结果 |
+|---|---|
+| 修复前回归测试 | **4 failed**（两种 payload 均 `stdin write timed out after 10.0s`；flush 用例冒泡 `BlockingIOError`） |
+| 修复后回归测试 | **4 passed**（7.98s） |
+| 全量 pytest | **2281 passed / 0 failed / 1 skipped**（94s） |
+| shared_ingest 相关用例 | 67 passed |
+| ruff / vitest / tsc | 全绿 / 557 passed / 0 错误 |
+
+改动：`_write_all` 在 `BlockingIOError` 时累加 `characters_written`；`flush` 纳入 `deadline`
+预算内重试。测试**不跳过 Windows**——缺陷条件是「非阻塞 fd + 慢消费者」，
+`os.pipe()` + `os.set_blocking(False)` 在 Windows 上同样成立，两平台都能抓到。

@@ -2,6 +2,32 @@
 
 ## v1.6.0 (计划中，2026-09-18 起在本分支累积)
 
+### 修复（P0 · BUG-02：POSIX 非阻塞管道部分写入导致预览崩溃）
+
+`SharedRoomIngest._write_all` 的两条不变式此前只满足了一半：
+
+- `BufferedWriter.write()` 抛 `BlockingIOError` 时**可能已消费一部分数据**，已写字节数在
+  `exc.characters_written`。旧实现忽略它、下一轮从旧 `offset` 重读 → 下游 ffmpeg 收到重复的
+  TS 包 → `timestamp discontinuity` → POSIX 上两路预览约 90 秒内全部崩溃（现场实测），
+  3 次重连耗尽后静默回到「启用预览」。
+- `flush()` 在非阻塞管道上同样会 EAGAIN，旧实现把它裸调在循环外，异常直接冒泡成
+  「写入失败」，同样误杀健康的 sink。
+
+现在：部分写入计入 `offset`；flush 在 `deadline` 预算内重试，超时抛有界的 `TimeoutError`。
+语义分工也写进 docstring：`written is None` = 本轮无进展（合法重试），`written <= 0` = 流已关闭
+（立即失败），两者不可混为一谈。
+
+**回归测试** `tests/test_shared_ingest_posix_partial_write.py`（4 条）：
+- 修复前 **4/4 失败**（实测：两种 payload 都撞上 `stdin write timed out after 10.0s`，
+  flush 用例直接冒泡 `BlockingIOError`）；修复后 **4/4 通过**。
+- 该用例**不跳过 Windows**：缺陷触发条件是「管道 fd 非阻塞 + 消费者慢」，Windows 上
+  `os.pipe()` + `os.set_blocking(False)` 同样成立，两平台都能抓到。
+- 额外补 2 条 flush 守卫：EAGAIN 重试成功、永久 EAGAIN 时有界超时。
+
+> ⚠️ 本修复的**真实运行验证**（Linux 上两路预览连续 30 分钟无写入错误）尚未完成——
+> 本机是 Windows，只验证了单元语义。需要在 Linux 环境补跑 E2E 后才能勾掉计划里
+> BUG-02 的验收项。
+
 ### 工程（阶段 0 安全网：让 CI 真的能跑、真的会拦）
 
 与《LSC 优化计划与清单》阶段 0 对应（PR-0.1 ~ PR-0.4）。**基线数据见 `docs/baseline.md`**，
