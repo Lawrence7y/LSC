@@ -4212,6 +4212,20 @@ def _normalize_timeline_replay_seconds(value: object) -> int:
         return _DEFAULT_TIMELINE_REPLAY_SECONDS
     normalized = int(seconds)
     return normalized if normalized in _TIMELINE_REPLAY_OPTIONS_SEC else _DEFAULT_TIMELINE_REPLAY_SECONDS
+def invalidate_settings_cache() -> None:
+    """作废 `load_settings` 的文件缓存（保存设置后必须调用）。
+
+    ⚠️ **清零和清零 mtime 必须成对**：只把 `_settings_cache` 置 None 而不动
+    `_settings_cache_mtime`，下一次 `load_settings` 会命中「mtime 相等」捷径
+    直接返回 `None`，此后永久卡死（历史上踩过）。这个函数把两件事绑在一起，
+    调用方不需要知道细节 —— MNT-01 拆出 `handle_save_settings` 时正因为它要
+    改这两个模块级变量，才收成这个唯一入口。
+    """
+    global _settings_cache, _settings_cache_mtime
+    _settings_cache = None
+    _settings_cache_mtime = 0.0
+
+
 def load_settings():
     """从 settings.json 加载应用设置，失败时返回默认值。
     带文件修改时间缓存：5 秒内重复调用且文件未修改时直接返回缓存，
@@ -5977,59 +5991,6 @@ def register_room_handlers(server, bridge):
             'room_id': room_id,
             **result,
         }
-    @server.on('get_settings')
-    async def handle_get_settings(data):
-        """获取应用设置。"""
-        _log.debug("获取应用设置")
-        settings = dict(load_settings())
-        # UI 缺省时回填运行时真值，避免开关显示与实际模式不一致
-        if 'shared_ingest_enabled' not in settings:
-            settings['shared_ingest_enabled'] = bool(
-                getattr(load_config(), 'shared_ingest_enabled', False)
-            )
-        if 'ocr_accel' not in settings:
-            settings['ocr_accel'] = 'auto'
-        if 'jianying_draft_dir' not in settings:
-            settings['jianying_draft_dir'] = ''
-        settings['timeline_replay_seconds'] = _normalize_timeline_replay_seconds(
-            settings.get('timeline_replay_seconds')
-        )
-        return settings
-    @server.on('save_settings')
-    async def handle_save_settings(data):
-        """保存应用设置。"""
-        if not isinstance(data, dict):
-            _log.warning("save_settings 校验失败: data 不是对象")
-            return {'success': False, 'error': '设置数据必须是对象'}
-        if not isinstance(data.get('output_dir'), str):
-            _log.warning("save_settings 校验失败: output_dir 不是字符串")
-            return {'success': False, 'error': 'output_dir 必须是字符串'}
-        if not _is_allowed_output_dir(data.get('output_dir', '')):
-            _log.warning("save_settings 校验失败: output_dir 不在允许范围内")
-            return {'success': False, 'error': '导出目录不在允许范围内'}
-        if data.get('jianying_draft_dir') is not None and not isinstance(data.get('jianying_draft_dir'), str):
-            _log.warning("save_settings 校验失败: jianying_draft_dir 不是字符串")
-            return {'success': False, 'error': 'jianying_draft_dir 必须是字符串'}
-        try:
-            save_settings(data)
-        except ValueError as exc:
-            _log.warning("save_settings 校验失败: %s", exc)
-            return {'success': False, 'error': str(exc)}
-        except OSError as exc:
-            _log.error("保存设置失败: %s", exc)
-            return {'success': False, 'error': humanize_error(str(exc))}
-        global _settings_cache, _settings_cache_mtime
-        _settings_cache = None
-        # 只清缓存不清 mtime 会让下一次 load_settings 命中「mtime 相等」捷径
-        # 直接返回 None 并永久卡死；mtime 一并失效才会真正重读磁盘。
-        _settings_cache_mtime = 0.0
-        _log.info(
-            "设置已保存: output_dir=%s, shared_ingest_enabled=%s, timeline_replay_seconds=%s",
-            data.get('output_dir', ''),
-            data.get('shared_ingest_enabled'),
-            data.get('timeline_replay_seconds'),
-        )
-        return {'success': True}
     # check_dependencies 的唯一实现在这里，不在 alignment_handlers.py。
     # （server.on 对重复注册直接抛 ValueError，"按注册顺序后者优先/覆盖"的机制并不存在。）
     _DEPS_CHECK_CACHE_TTL = 30.0
@@ -10754,6 +10715,16 @@ def register_room_handlers(server, bridge):
         collect_system_stats=collect_system_stats,
         get_disk_usage_info=get_disk_usage_info,
         load_settings=load_settings,
+    )
+    from handlers.settings_handlers import register_settings_handlers
+    register_settings_handlers(
+        server,
+        load_settings=load_settings,
+        save_settings=save_settings,
+        invalidate_settings_cache=invalidate_settings_cache,
+        is_allowed_output_dir=_is_allowed_output_dir,
+        load_config=load_config,
+        normalize_timeline_replay_seconds=_normalize_timeline_replay_seconds,
     )
     from handlers.selfcheck_handlers import register_selfcheck_handlers
     register_selfcheck_handlers(
