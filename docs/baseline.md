@@ -24,7 +24,7 @@
 
 | 项 | 基线（本次实测） | 说明 |
 |---|---|---|
-| `pytest` | **2420 passed / 0 failed / 1 skipped**（165s） | 阶段 0 基线 2272 → BUG-02 +9 → BUG-03 +8 → BUG-01 +19 → 阶段 2 +41，1 条修正 |
+| `pytest` | **2422 passed / 0 failed / 1 skipped**（187s） | 阶段 0 基线 2272 → BUG-02 +9 → BUG-03 +8 → BUG-01 +19 → 阶段 2 +41，1 条修正 |
 | Python 覆盖率 | **64.90%**（29700 语句 / 10425 未覆盖） | 合并 `--cov=lsc --cov=python-backend`；`room_handler.py` 40%、`room_utils.py` 18%、`main.py` 34% |
 | `vitest run` | **50 文件 / 607 用例全过**（26s） | 阶段 0 时 44/557；BUG-03 +3、BUG-01 +3、阶段 2 +3 |
 | `tsc --noEmit`（renderer） | **0 错误** | |
@@ -526,3 +526,11 @@ queue_export (export_handlers) → orchestrator.start_export
 - **S-08 只留共享拉流**：依赖 D-04 决策（用户未确认）。
 - **S-09 平台管线二选一**：依赖 D-03 决策。
 - **S-17/S-18**：都要求 `sample_cpu.py` 实测数据，需真机。
+
+### 20.2 收尾项（2026-11-04）
+
+| 项 | 内容 |
+|---|---|
+| ENG-02 | 新增 `tests/test_version_single_source.py`：三处版本必须一致 |
+| CI | `ruff check` 扩到 `tools/ scripts/`（此前完全不在静态检查范围） |
+| 全量 | pytest **2422 passed**；vitest 51/612；ruff 通过 |

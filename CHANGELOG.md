@@ -2,6 +2,18 @@
 
 ## v1.6.0 (计划中，2026-09-18 起在本分支累积)
 
+### 工程（阶段 6 收尾：版本单一来源守卫 + CI lint 扩面）
+
+- **ENG-02 版本号一致性守卫**：`pyproject.toml` / `lsc-electron/package.json` /
+  `package-lock.json` 三处当前都是 `1.0.17`（阶段 1 已修过一次不同步）。
+  新增 `tests/test_version_single_source.py` 锁住 —— 历史上三处曾分别是
+  `1.0.17 / 1.0.16 / 1.0.11`，而旧发布守卫只比 `package.json`，所以"发版没同步"
+  完全不可见。
+- **CI lint 扩面**：`ruff check` 从 `lsc/ python-backend/ tests/` 扩到
+  **`+ tools/ scripts/`**。这两个目录现在承载 E2E 验收工具与用户运维脚本，
+  且 `scripts/douyin_record.py` 是运行时依赖（抖音适配器动态加载）—— 以前它们
+  完全不在静态检查范围内。
+
 ### 修复（P2 · 阶段 6：ENG-08 启动噪声 + 两条不稳定用例）
 
 **ENG-08 启动 WS 连接噪声**

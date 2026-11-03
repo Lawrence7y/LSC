@@ -27,8 +27,10 @@ jobs:
           python -m pip install --upgrade pip
           pip install "ruff==0.15.16" mypy types-psutil
 
-      - name: Run ruff (lsc + python-backend + tests)
-        run: ruff check lsc/ python-backend/ tests/
+      - name: Run ruff (lsc + python-backend + tests + tools + scripts)
+        # tools/ 与 scripts/ 也纳入：它们现在承载 E2E 验收工具与用户运维脚本，
+        # 同样是交付物的一部分（scripts/ 里的 douyin_record.py 更是运行时依赖）。
+        run: ruff check lsc/ python-backend/ tests/ tools/ scripts/
 
       - name: Run mypy (configured scope)
         # ponytail: 87 errors in 22 files (orchestrator为主); 过渡期不阻塞CI，开issue跟踪清零
