@@ -1,0 +1,2 @@
+tools/e2e/*.sh text eol=lf
+.wsl-run.sh text eol=lf

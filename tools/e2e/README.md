@@ -11,8 +11,28 @@
 | `make_test_streams.py` | 生成 N 路「已知偏移」的本地 HLS 测试直播流并起 HTTP 服务 | ffmpeg |
 | `measure_clip_offset.py` | 用音频互相关测同组多机位切片的残余偏移；超阈值退出码 1 | ffmpeg、numpy |
 | `sample_cpu.py` | 按进程类别采样 CPU / RSS，用于优化前后对比 | psutil |
+| `linux_preview_soak.py` + `.sh` | **BUG-02 运行期验收**：真实驱动 `SharedRoomIngest` 两路预览 N 分钟，检查写入/时间戳类错误 | Linux + ffmpeg |
+| `bug03_alignment_then_record_e2e.py` + `bug03_e2e.sh` | **BUG-03 端到端**：起流+后端，跑「先对齐 → 再录制 → 立刻加切片」，断言收到 `timeline_updated` | Linux + ffmpeg + websockets |
 
 > BUG-02 回归测试已随修复移入 `tests/test_shared_ingest_posix_partial_write.py`。
+
+### Linux 侧运行（WSL 亦可）
+
+```bash
+# 一次性的解释器与依赖
+uv venv ~/lscvenv --python 3.14 && uv pip install --python ~/lscvenv/bin/python \
+    numpy pytest psutil websockets
+
+# 两路预览 soak（分钟数）
+bash tools/e2e/linux_preview_soak.sh 30
+
+# 「先对齐 → 再录制 → 加切片」
+bash tools/e2e/bug03_e2e.sh
+```
+
+> 这两个脚本在 Windows 上被 CRLF 换行破坏过（`set: -: invalid option`），
+> `.gitattributes` 已为 `tools/e2e/*.sh` 固定 `eol=lf`。
+> 产物写在 `$HOME/lsc_soak` / `$HOME/lsc_bug03`（**不要用 `/tmp`**：WSL 会话间会被清掉）。
 
 ## 快速上手
 
