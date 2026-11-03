@@ -812,3 +812,50 @@ mtime 相等捷径返回 None 并永久卡死）。原来这个约束只活在�
    子模块直接 `from ... import` 会失败 —— 改成注入。
 2. `_validate_room_url_candidate` 依赖 `redact_url` / `redact_text`，它们在
    `lsc.platforms.redaction` 而不是 `lsc.utils.redaction`（我第一次写错了路径）。
+
+### 21.12 MNT-02 / MNT-03 推进（2026-11-04）
+
+#### MNT-03（Workbench 抽出）
+
+| 抽出物 | 类型 | 行数 | 用例 |
+|---|---|---|---|
+| `hooks/useRoomGridColumns.ts` | hook（网格测量 + 列跨度） | 96 | 8 条 |
+| `utils/roomSort.ts` | 纯函数（房间排序） | 82 | 12 条 |
+| `utils/timelineHighlights.ts` | 纯函数（高光色带构造） | 88 | 14 条 |
+| `useUiPref` 接线 | 修复（播放偏好持久化） | — | +2 条 |
+
+`Workbench/index.tsx` 5,328 → 5,269 行。
+
+**这四项里有两项是"修既有缺陷"而不是纯重构**：
+
+- `useRoomGridColumns`：首帧 `ResizeObserver` 不触发会让紧凑模式失效
+  （实测 6 路仍 3 列、照样滚动）。
+- `useUiPref`：它的 docstring 点名"时间线缩放、播放速率"该持久化，
+  但 Workbench **一处 `useUiPref` 都没用** —— 注释描述的是它自己的未完成状态。
+- `timelineHighlights`：原实现只 catch 异常，不检查返回值；`recordingToCommon`
+  在快照字段缺失时返回 `NaN` 而不抛错，色带会画到 NaN 坐标上。
+
+#### MNT-02（持续分析）
+
+`_continuous_analysis_loop` 仍有 ~2,180 行、状态几乎全在闭包变量里。
+
+**明确不整体拆**：硬拆的回归面远大于收益。改为摘出其中能从循环里
+独立出来、且带明确不变量的判据，落到 `continuous_scheduling.py`：
+
+| 函数 | 原形态 | 用例 |
+|---|---|---|
+| `effective_sleep_seconds` | 四段 `min()` 串联内联 | 8 条 |
+| `should_skip_sleep_wait` | 四个 `or` 串联 + 竞态注释 | 6 条 |
+| `should_consume_pending_result` | 两个来源的 `or` | 4 条 |
+| `should_settle_after_worker_crash` | `restarts >= MAX` | 2 条 |
+
+与 `continuous_finalization.py` 的分工：那边管收尾账本（覆盖区间 /
+fresh rescan / 边界质量分级），这边管主循环每 tick 的调度决策。
+
+#### 测试规模
+
+| 套件 | 本轮结束 |
+|---|---|
+| pytest | 2563 passed / 1 skipped |
+| vitest | 58 files / 672 tests |
+| ruff / tsc | 全绿 |
