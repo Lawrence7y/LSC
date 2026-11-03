@@ -14,6 +14,8 @@
 | `linux_preview_soak.py` + `.sh` | **BUG-02 运行期验收**：真实驱动 `SharedRoomIngest` 两路预览 N 分钟，检查写入/时间戳类错误 | Linux + ffmpeg |
 | `bug03_alignment_then_record_e2e.py` + `bug03_e2e.sh` | **BUG-03 端到端**：起流+后端，跑「先对齐 → 再录制 → 立刻加切片」，断言收到 `timeline_updated` | Linux + ffmpeg + websockets |
 
+| `bug08_offset_e2e.py` | **无浏览器**跑完整链路：起测试流+后端 → 共享进样录制 → 同组切片导出 → 测残余偏移 | ffmpeg、numpy、websockets |
+
 > BUG-02 回归测试已随修复移入 `tests/test_shared_ingest_posix_partial_write.py`。
 
 ### Linux 侧运行（WSL 亦可）
@@ -67,3 +69,21 @@ LSC_DEV_ALLOW_PRIVATE_URLS=1 npm run dev
 - 测试流会占用 1 个 ffmpeg 进程，`sample_cpu.py` 把它归为 `test_generator`，对比时请排除。
 - CPU 核数少（≤ 4 核）时用 `--size 854x480` 且只开 2 路，否则测试源自身会降速，
   「墙钟时间 ≠ 内容时间」会干扰精度测量。截取预览画面看秒计数器是否按实时增长即可判断。
+
+### `bug08_offset_e2e.py` 的能力边界（务必先读）
+
+它**不能**替代浏览器做对齐验收：`align_preview_audio` 吃的是前端从 `<video>`
+用 Web Audio 采集的真实 PCM，没有浏览器就没有真实音频。脚本里对这一步
+**不伪造**（`content_offset` 保持空，会打印 `没有 timeline（未对齐）`）。
+
+它能可靠验证的是：
+
+- 共享进样是否真的起来（`shared_ingests / recording_sinks / preview_subscribers`）；
+- 同组多条切片导出是否**各自产出文件**（并发覆盖回归）；
+- 用 `content_offset` 已在浏览器侧算好的前提下，测量导出切片的残余偏移。
+
+用法：
+
+```bash
+python tools/e2e/bug08_offset_e2e.py --rooms 2 --offset 2.0     --common-start 40 --common-end 55
+```
