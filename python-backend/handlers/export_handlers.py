@@ -18,9 +18,8 @@ import threading
 import time
 from typing import Any
 
-from lsc.config import ExportProfile
 from lsc.core.recording_layout import resolve_clip_output_dir
-from lsc.core.services.mse_streamer import _check_nvenc
+from lsc.exporter.profile import build_export_profile as _build_export_profile_shared
 from lsc.utils.coerce import safe_float
 from lsc.utils.error_messages import humanize_error
 
@@ -415,46 +414,14 @@ async def _process_export_job_impl(job):
 
 
 def _get_export_preset(preset_id: str, load_settings) -> dict[str, Any] | None:
-    """Get export preset configuration by ID."""
-    try:
-        custom_presets = load_settings().get('appSettings', {}).get('custom_export_presets', [])
-        if isinstance(custom_presets, list):
-            for cp in custom_presets:
-                if isinstance(cp, dict) and cp.get('id') == preset_id:
-                    return {
-                        'codec': cp.get('codec', 'h264_nvenc'),
-                        'crf': cp.get('crf', 23),
-                        'resolution': cp.get('resolution', ''),
-                        'framerate': cp.get('framerate', '原画'),
-                        'audio_bitrate': cp.get('audio_bitrate', '128k'),
-                        'vertical_crop': bool(cp.get('vertical_crop', False)),
-                    }
-    except Exception as exc:
-        _log.warning("读取自定义导出预设失败，回退内置预设: %s", exc)
+    """按 ID 取导出预设。实现见 lsc.exporter.profile（唯一事实源）。
 
-    presets = {
-        'douyin_vertical': {
-            'codec': 'h264_nvenc', 'crf': 23, 'resolution': '1080:1920',
-            'framerate': '30', 'audio_bitrate': '128k', 'vertical_crop': True,
-        },
-        'bilibili_horizontal': {
-            'codec': 'h264_nvenc', 'crf': 23, 'resolution': '1920:1080',
-            'framerate': '30', 'audio_bitrate': '128k', 'vertical_crop': False,
-        },
-        'original': {
-            'codec': 'copy', 'crf': 0, 'resolution': '',
-            'framerate': '原画', 'audio_bitrate': '128k', 'vertical_crop': False,
-        },
-        'high_quality': {
-            'codec': 'h264_nvenc', 'crf': 18, 'resolution': '',
-            'framerate': '60', 'audio_bitrate': '256k', 'vertical_crop': False,
-        },
-        'small_file': {
-            'codec': 'hevc_nvenc', 'crf': 28, 'resolution': '1280:720',
-            'framerate': '24', 'audio_bitrate': '96k', 'vertical_crop': False,
-        },
-    }
-    return presets.get(preset_id)
+    此前本文件与 room_handler.py 各有一份**已漂移**的预设表与 codec_map，
+    且预设都写死 h264_nvenc、codec_map 缺 QSV/AMF（2026-11-03 实测）。
+    """
+    from lsc.exporter.profile import get_export_preset as _impl
+
+    return _impl(preset_id, load_settings)
 
 
 def _parse_fps(framerate: str) -> float:
@@ -515,56 +482,12 @@ def register_export_handlers(
     }
 
     def _build_export_profile(settings, preset_id=None):
-        """全系统唯一的 ExportProfile 构建入口。"""
-        encoder = settings.get('encoder', 'h264_nvenc')
-        try:
-            crf_val = int(settings.get('crf', 23))
-        except (TypeError, ValueError):
-            _log.warning("settings.crf 非法（%r），回退默认 23", settings.get('crf'))
-            crf_val = 23
-        resolution = settings.get('resolution', '')
-        framerate = settings.get('framerate', '原画')
-        audio_br = settings.get('audio_bitrate', '128k')
-        vertical_crop = False
+        """全系统唯一的 ExportProfile 构建入口（实现见 lsc.exporter.profile）。
 
-        if preset_id:
-            preset = _get_export_preset(preset_id, load_settings)
-            if preset:
-                encoder = preset.get('codec', encoder)
-                crf_val = preset.get('crf', crf_val)
-                resolution = preset.get('resolution', resolution)
-                framerate = preset.get('framerate', framerate)
-                audio_br = preset.get('audio_bitrate', audio_br)
-                vertical_crop = preset.get('vertical_crop', vertical_crop)
-
-        codec_map = {
-            'H.264 NVENC': 'h264_nvenc', 'H.264 CPU': 'libx264',
-            'H.265 NVENC': 'hevc_nvenc', 'H.265 CPU': 'libx265',
-            'Copy': 'copy', 'h264_nvenc': 'h264_nvenc',
-            'libx264': 'libx264', 'hevc_nvenc': 'hevc_nvenc',
-            'libx265': 'libx265', 'copy': 'copy',
-        }
-        rate_mode_map = {'CRF 质量': 'crf', '码率限制': 'bitrate', '不限制': 'unrestricted'}
-        bitrate = str(settings.get('bitrate', 8000))
-        video_bitrate = f"{bitrate}k" if not bitrate.endswith(('k', 'M')) else bitrate
-        if resolution and ":" in resolution:
-            resolution = resolution.replace(":", "x")
-        enc_preset = settings.get('preset', 'medium')
-
-        codec = codec_map.get(encoder, 'libx264')
-        if codec in {'h264_nvenc', 'hevc_nvenc'} and not _check_nvenc():
-            fallback_codec = 'libx265' if codec == 'hevc_nvenc' else 'libx264'
-            _log.warning("导出 NVENC 不可用，已自动回退到 %s", fallback_codec)
-            codec = fallback_codec
-
-        return ExportProfile(
-            codec=codec,
-            crf=crf_val, preset=enc_preset,
-            rate_mode=rate_mode_map.get(settings.get('param_mode', 'CRF 质量'), 'crf'),
-            video_bitrate=video_bitrate, audio_bitrate=audio_br,
-            resolution=resolution, fps=_parse_fps(framerate),
-            vertical_crop=vertical_crop,
-        )
+        返回 ``(profile, fallback_reason)``：``fallback_reason`` 非空表示首选
+        编码器在本机不可用、已回落，调用方可据此提示用户。
+        """
+        return _build_export_profile_shared(settings, preset_id, load_settings=load_settings)
 
     async def queue_export(room_id, start_sec, end_sec, label='clip', preset_id='',
                           source='', job_id='',
@@ -650,7 +573,7 @@ def register_export_handlers(
             return {'error': '导出时间范围无效（入点>=出点）'}
 
         settings = load_settings()
-        profile = _build_export_profile(settings, preset_id)
+        profile, _encoder_fallback_reason = _build_export_profile(settings, preset_id)
         output_dir = expand_user_path(
             settings.get('output_dir', os.path.join(os.path.expanduser('~'), 'LSC', 'output'))
         )

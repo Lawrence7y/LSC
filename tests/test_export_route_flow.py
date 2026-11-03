@@ -116,7 +116,12 @@ def env(tmp_path, monkeypatch):
         load_settings=lambda: dict(settings),
         expand_user_path=lambda p: p,
     )
-    monkeypatch.setattr(eh, '_check_nvenc', lambda: False)
+    # 编码器回落已收敛到 lsc.utils.encoder_caps（阶段 2）。夹具必须打新的
+    # 事实源：export_handlers 不再持有 _check_nvenc，patch 旧符号会静默失效。
+    from lsc.utils import encoder_caps as _caps
+
+    monkeypatch.setattr(_caps, 'is_encoder_available', lambda name, **_kw: False)
+    _caps.reset_probe_cache()
     yield {'server': server, 'room': room, 'settings': settings, 'state': state, 'tmp': tmp_path}
 
     for worker in list(eh._EXPORT_WORKERS):

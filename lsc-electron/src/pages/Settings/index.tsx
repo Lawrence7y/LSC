@@ -1,4 +1,4 @@
-import { useEffect, useState, useRef } from 'react'
+import { useEffect, useState, useRef, useCallback, useMemo } from 'react'
 import type { ReactNode } from 'react'
 import { Button, App, Slider, Input, Select, Tooltip } from 'antd'
 import {
@@ -226,6 +226,30 @@ export default function Settings() {
   useEffect(() => {
     if (dependencyStatus) setCheckingDeps(false)
   }, [dependencyStatus])
+
+  // ── 编码器能力（阶段 2 / UI-05）────────────────────────────────────
+  // 旧后端不返回 encoder_caps 时退化为「全部可选、不显示实际值」，
+  // 不能因为字段缺失就把所有硬件选项置灰。
+  const encoderCaps = dependencyStatus?.encoder_caps
+  const encoderUnavailable = useCallback(
+    (name: string): boolean => {
+      const cap = encoderCaps?.encoders?.[name]
+      return cap ? cap.available === false : false
+    },
+    [encoderCaps],
+  )
+  const encoderActual = useMemo((): string => {
+    if (!encoderCaps) return ''
+    if (settings.encoder === 'auto') {
+      return t('自动选择 {codec}', { codec: encoderCaps.auto_resolves_to })
+    }
+    const cap = encoderCaps.encoders?.[settings.encoder]
+    if (!cap) return ''
+    if (cap.available) return t('实际将使用 {codec}', { codec: settings.encoder })
+    // 不可用时如实说明会回落到哪个软件编码器，而不是继续宣称用硬件。
+    const fallback = settings.encoder.startsWith('hevc') ? 'libx265' : 'libx264'
+    return t('本机不可用，实际将回退到 {codec}', { codec: fallback })
+  }, [encoderCaps, settings.encoder, t])
 
   useEffect(() => {
     window.app?.getAutoLaunch().then((v) => setAppSettings({ autoLaunch: v })).catch((e: unknown) => console.error('[Settings] getAutoLaunch failed:', e))
@@ -631,7 +655,13 @@ export default function Settings() {
             </SettingsRow>
             <SettingsRow
               label={t('默认编码器')}
-              description={t('优先选用 GPU 硬件加速，可大幅降低系统 CPU 占用')}
+              description={
+                // UI-05：把「实际将使用」写出来。旧实现同屏既显示「NVENC 不可用」
+                // 又显示「默认编码器 h264_nvenc（推荐）」，自相矛盾（BUG-04/06）。
+                encoderActual
+                  ? t('首选与实际情况：{actual}', { actual: encoderActual })
+                  : t('优先选用 GPU 硬件加速，可大幅降低系统 CPU 占用')
+              }
             >
               <Select
                 size="small"
@@ -639,10 +669,27 @@ export default function Settings() {
                 value={settings.encoder}
                 onChange={(v) => handleRecordChange('encoder', v)}
                 options={[
-                  { value: 'h264_nvenc', label: t('h264_nvenc (NVIDIA，推荐)') },
-                  { value: 'hevc_nvenc', label: t('hevc_nvenc (NVIDIA)') },
-                  { value: 'h264_qsv', label: t('h264_qsv (Intel)') },
-                  { value: 'h264_amf', label: t('h264_amf (AMD)') },
+                  { value: 'auto', label: t('自动（按本机能力选择）') },
+                  {
+                    value: 'h264_nvenc',
+                    label: t('h264_nvenc (NVIDIA，推荐)'),
+                    disabled: encoderUnavailable('h264_nvenc'),
+                  },
+                  {
+                    value: 'hevc_nvenc',
+                    label: t('hevc_nvenc (NVIDIA)'),
+                    disabled: encoderUnavailable('hevc_nvenc'),
+                  },
+                  {
+                    value: 'h264_qsv',
+                    label: t('h264_qsv (Intel)'),
+                    disabled: encoderUnavailable('h264_qsv'),
+                  },
+                  {
+                    value: 'h264_amf',
+                    label: t('h264_amf (AMD)'),
+                    disabled: encoderUnavailable('h264_amf'),
+                  },
                   { value: 'copy', label: t('copy（直拷，最省）') },
                   { value: 'libx264', label: t('libx264（CPU）') },
                   { value: 'libx265', label: t('libx265（CPU）') },

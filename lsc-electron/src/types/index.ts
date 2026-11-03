@@ -449,11 +449,23 @@ export interface DependencyItem {
   version: string
 }
 
+export interface EncoderCapability {
+  label: string
+  hardware: boolean
+  available: boolean
+}
+
 export interface DependencyStatus {
   ffmpeg: DependencyItem
   ffprobe: DependencyItem
   nvenc: { available: boolean }
   python: { version: string; path: string }
+  /** 统一编码器探测结果（阶段 2）。旧后端没有该字段时按缺省处理。 */
+  encoder_caps?: {
+    encoders: Record<string, EncoderCapability>
+    auto_resolves_to: string
+    software_fallback?: string
+  }
 }
 
 export interface SystemStats {

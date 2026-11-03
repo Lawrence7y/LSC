@@ -29,7 +29,9 @@ class ExportProfile:
       - rate_mode="unrestricted": 不限制质量
     """
     crf: int = 23
-    codec: str = "h264_nvenc"
+    # "auto" = 由 lsc.utils.encoder_caps 探测本机能力后决定。
+    # 写死 "h264_nvenc" 会让无 N 卡的机器只能靠"跑失败"才发现（BUG-04/06）。
+    codec: str = "auto"
     preset: str = "medium"
     audio_bitrate: str = "128k"
     vertical_crop: bool = False
@@ -460,18 +462,18 @@ def is_platform_pipeline_component_enabled(
 
 
 def preferred_hw_video_codec() -> str:
-    """返回当前机器优先的视频编码器：NVENC > libx264。
+    """返回当前机器**实测可用**的优先视频编码器。
 
-    用于「必须重编码」的回退路径（共享进样 copy+滤镜、导出 copy 精确裁切等），
-    避免默认落到 CPU 软编。
+    用于「必须重编码」的路径（共享进样 copy+滤镜、导出 copy 精确裁切等）。
+    统一走 lsc.utils.encoder_caps：它按平台顺序试 nvenc / qsv / amf /
+    videotoolbox，全部不可用才回落 libx264（旧实现只看 NVENC）。
     """
     try:
-        from lsc.core.services.mse_streamer import _check_nvenc
+        from lsc.utils.encoder_caps import LIBX264, preferred_hardware_encoder
 
-        if _check_nvenc():
-            return "h264_nvenc"
+        return preferred_hardware_encoder() or LIBX264
     except Exception as exc:
-        _log.debug("preferred_hw_video_codec: nvenc probe failed: %s", exc)
+        _log.debug("preferred_hw_video_codec: 探测失败，回落 libx264: %s", exc)
     return "libx264"
 
 

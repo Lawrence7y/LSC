@@ -2,6 +2,62 @@
 
 ## v1.6.0 (计划中，2026-09-18 起在本分支累积)
 
+### 修复（P0/P1 · 阶段 2：统一编码器探测与导出参数）
+
+计划 PR-2.1 / PR-2.2 / PR-2.3 / PR-2.4 · BUG-04 / BUG-05 / BUG-06 / EXP-01 / S-06 / S-07 / UI-05。
+
+**1. 新增 `lsc/utils/encoder_caps.py`（唯一编码器事实源）**
+
+`resolve_encoder(preferred) -> EncoderResolution` 返回本机**实测可用**的编码器及回落理由。
+探测两级：`ffmpeg -encoders`（毫秒级）+ 真实试编码一帧 256x256（仅硬件编码器）。
+**为什么必须试编码**：2026-11-03 实测 `h264_qsv` 出现在 `-encoders` 里，但在没有 Intel
+GPU 的机器上 `Error creating a MFX session: -9` —— 有条目 ≠ 能用。
+
+回落按 codec 走（`h264_*` → libx264，`hevc_*` → libx265），并给出中文理由，供 UI 显示。
+
+**2. 两份 `codec_map` 与两份预设表合并（S-07）**
+
+新增 `lsc/exporter/profile.py`，`export_handlers` 与 `room_handler` 共用。旧的两份
+`codec_map` **都缺** `h264_qsv` / `h264_amf` / `hevc_*` / `h264_videotoolbox`，
+设置页却允许选 —— `codec_map.get(encoder, 'libx264')` 静默回落，用户以为在用硬件编码，
+实际在跑 CPU（实测确认）。内置预设表同样两份重复且已漂移，一并收敛。
+
+**3. `ClipExporter` 直调路径补上可用性检查（BUG-04）**
+
+此前完全不过滤：把 `auto` 或 `h264_nvenc` 原样交给 FFmpeg，无 N 卡的机器得到
+`Unknown encoder 'auto'` / `Unrecognized option 'rc'`。现在所有 profile 在导出前
+统一过 `resolve_encoder`。`tests/test_integration_ffmpeg.py` 两个此前失败的
+`ClipExporter` 用例现已通过。
+
+**4. 导出预设参数修正（EXP-01）**
+
+- 所有预设 `codec` 改为 `auto`（`original` 保持 `copy`）。
+- `high_quality` 的帧率从写死的 `60` 改为 `原画` —— 对 30fps 源插帧没人要求过。
+- `small_file` 从 `hevc_nvenc` 改为 `auto`（旧值在无 N 卡机器上必失败）。
+- **不放大**：`ClipExporter._optimize_profile_filters` 新增判断——源分辨率不超过
+  目标时直接跳过 scale。旧行为把 720p 源强放大到 1920x1080，体积与耗时白涨。
+- `copy` 模式的 profile 不再携带 crf/fps/码率（FFmpeg 在 `-c copy` 下不接受）。
+
+**5. 默认值收敛（BUG-06 / S-14）**
+
+- `ExportProfile.codec` 默认 `h264_nvenc` → `auto`。
+- 录制默认编码器 → `copy`（直拷）。与新手引导「保存原始流」一致；旧默认在无 N 卡
+  机器上会静默改成 libx264 medium 重编码。
+- `preferred_hw_video_codec()` 不再只看 NVENC，走统一探测（无 N 卡但有 AMF 的机器
+  不会被无谓降到 CPU）。
+
+**6. UI 显示实际编码器（UI-05）**
+
+设置页「默认编码器」新增「自动」选项；本机不可用的编码器置灰；描述行显示
+「实际将使用 X」或「本机不可用，实际将回退到 Y」。环境诊断新增 `encoder_caps` 字段。
+
+**守卫**：`tests/test_encoder_caps_and_export_profile.py`（41 条）+
+`src/pages/Settings/encoderCapability.test.tsx`（3 条）。均已验证「移除修复即失败」：
+不放大、auto 解析、UI 实际值三条分别可复现失败。
+
+**局限**：本机有 RTX 3060，无法验证「无 N 卡 + 有 AMF/QSV」的组合；`h264_qsv`
+不可用这一条是真实抓到的证据。安装包体积与真机导出耗时未测。
+
 ### 修复（P0 · BUG-01：首次启动依赖安装失败）
 
 计划 PR-1.3 / BUG-01 / S-01 / D-05 / ENG-03 / ENG-04 / UI-19。

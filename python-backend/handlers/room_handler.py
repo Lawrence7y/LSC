@@ -44,7 +44,6 @@ from handlers.timeline_handlers import (
     register_timeline_handlers,
 )
 from lsc.config import (
-    ExportProfile,
     is_platform_pipeline_component_enabled,
     is_platform_v2_hard_blocked,
     load_config,
@@ -4184,69 +4183,16 @@ def _compute_recording_to_preview_delta(
     recording_elapsed = float(sample_mono) - float(recording_start_mono)
     return float(preview_time) - recording_elapsed
 def _get_export_preset(preset_id: str) -> dict[str, Any] | None:
-    """Get export preset configuration by ID.
-    优先查找用户自定义预设（存于 settings.json 的 appSettings.custom_export_presets），
-    未命中再回退到内置预设。
+    """按 ID 取导出预设。实现见 lsc.exporter.profile（唯一事实源）。
+
+    此前本文件与 export_handlers.py 各有一份**已漂移**的预设表与 codec_map，
+    且预设都写死 h264_nvenc、codec_map 缺 QSV/AMF（2026-11-03 实测）。
     """
-    # 自定义预设优先
-    try:
-        custom_presets = load_settings().get('appSettings', {}).get('custom_export_presets', [])
-        if isinstance(custom_presets, list):
-            for cp in custom_presets:
-                if isinstance(cp, dict) and cp.get('id') == preset_id:
-                    return {
-                        'codec': cp.get('codec', 'h264_nvenc'),
-                        'crf': cp.get('crf', 23),
-                        'resolution': cp.get('resolution', ''),
-                        'framerate': cp.get('framerate', '原画'),
-                        'audio_bitrate': cp.get('audio_bitrate', '128k'),
-                        'vertical_crop': bool(cp.get('vertical_crop', False)),
-                    }
-    except Exception as exc:
-        _log.warning("读取自定义导出预设失败，回退内置预设: %s", exc)
-    presets = {
-        'douyin_vertical': {
-            'codec': 'h264_nvenc',
-            'crf': 23,
-            'resolution': '1080:1920',
-            'framerate': '30',
-            'audio_bitrate': '128k',
-            'vertical_crop': True,
-        },
-        'bilibili_horizontal': {
-            'codec': 'h264_nvenc',
-            'crf': 23,
-            'resolution': '1920:1080',
-            'framerate': '30',
-            'audio_bitrate': '128k',
-            'vertical_crop': False,
-        },
-        'original': {
-            'codec': 'copy',
-            'crf': 0,
-            'resolution': '',
-            'framerate': '原画',
-            'audio_bitrate': '128k',
-            'vertical_crop': False,
-        },
-        'high_quality': {
-            'codec': 'h264_nvenc',
-            'crf': 18,
-            'resolution': '',
-            'framerate': '60',
-            'audio_bitrate': '256k',
-            'vertical_crop': False,
-        },
-        'small_file': {
-            'codec': 'hevc_nvenc',
-            'crf': 28,
-            'resolution': '1280:720',
-            'framerate': '24',
-            'audio_bitrate': '96k',
-            'vertical_crop': False,
-        },
-    }
-    return presets.get(preset_id)
+    from lsc.exporter.profile import get_export_preset as _impl
+
+    return _impl(preset_id, load_settings)
+
+
 _settings_cache: dict[str, Any] | None = None
 _settings_cache_mtime: float = 0.0
 _settings_cache_ttl: float = 5.0
@@ -4302,7 +4248,9 @@ def load_settings():
     _settings_cache = {
         'output_dir': os.path.join(os.path.expanduser('~'), 'LSC', 'output'),
         'theme': 'dark',
-        'encoder': 'h264_nvenc',
+        # 录制默认直拷：零 CPU、零画质损失，与新手引导「保存原始流」一致。
+        # 旧默认 h264_nvenc 在无 N 卡机器上会静默改成 libx264 medium 重编码。
+        'encoder': 'copy',
         'quality': '原画',
         'param_mode': 'CRF 质量',
         'crf': 23,
@@ -6226,7 +6174,6 @@ def register_room_handlers(server, bridge):
         def _probe_dependencies() -> dict:
             # 子进程探测（2×5s 超时 + NVENC 探针）整体放 executor：
             # 缓存过期后的冷调用在事件循环内联执行会冻结所有房间消息 10s+
-            from lsc.core.services.mse_streamer import _check_nvenc
             from lsc.utils.process_launcher import prepare_launch as _prepare_launch
             cfg = load_config()
             results = {}
@@ -6266,9 +6213,26 @@ def register_room_handlers(server, bridge):
                 except Exception as exc:
                     _log.debug("检测 FFprobe 版本失败: %s", exc)
             results['ffprobe'] = {'available': ffprobe_ok, 'path': ffprobe_path, 'version': ffprobe_version}
-            # NVENC（探测一次，结果同时用于日志与结果表）
-            nvenc_ok = _check_nvenc() if ffmpeg_ok else False
-            results['nvenc'] = {'available': nvenc_ok, 'path': '', 'version': 'h264_nvenc' if nvenc_ok else ''}
+            # 编码器能力：走统一探测（lsc.utils.encoder_caps），不再只看 NVENC。
+            # 设置页据此显示「实际将使用」，并把不可用选项置灰（UI-05）——
+            # 旧实现只报 NVENC，于是同屏出现「NVENC 不可用」与
+            # 「默认编码器 h264_nvenc（推荐）」的矛盾（BUG-04/06）。
+            try:
+                from lsc.utils.encoder_caps import describe_capabilities
+
+                caps = describe_capabilities() if ffmpeg_ok else {
+                    'encoders': {}, 'auto_resolves_to': 'libx264',
+                }
+            except Exception as exc:
+                _log.warning("编码器能力探测失败: %s", exc)
+                caps = {'encoders': {}, 'auto_resolves_to': 'libx264'}
+            encoders = caps.get('encoders', {})
+            nvenc_ok = bool((encoders.get('h264_nvenc') or {}).get('available'))
+            results['nvenc'] = {
+                'available': nvenc_ok, 'path': '',
+                'version': 'h264_nvenc' if nvenc_ok else '',
+            }
+            results['encoder_caps'] = caps
             # Python
             py_version = f"Python {sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
             results['python'] = {'available': True, 'path': sys.executable, 'version': py_version}
@@ -7680,56 +7644,6 @@ def register_room_handlers(server, bridge):
                 _deferred_export_jobs.append(job)
                 _log.warning("延后导出入队失败: %s", result.get('error'))
         return flushed
-    def _build_export_profile(settings, preset_id=None):
-        """全系统唯一的 ExportProfile 构建入口。
-        从 settings + preset_id 构造导出配置。preset_id 优先于 settings 全局值，
-        供 queue_export（手动/自动导出统一入口）和 handle_export_clip 复用，
-        消除 profile 构造重复。
-        preset_id 为空或找不到时回退到全局 settings。
-        """
-        encoder = settings.get('encoder', 'h264_nvenc')
-        crf_val = int(settings.get('crf', 23))
-        resolution = settings.get('resolution', '')
-        framerate = settings.get('framerate', '原画')
-        audio_br = settings.get('audio_bitrate', '128k')
-        vertical_crop = False
-        if preset_id:
-            preset = _get_export_preset(preset_id)
-            if preset:
-                encoder = preset.get('codec', encoder)
-                crf_val = preset.get('crf', crf_val)
-                resolution = preset.get('resolution', resolution)
-                framerate = preset.get('framerate', framerate)
-                audio_br = preset.get('audio_bitrate', audio_br)
-                vertical_crop = preset.get('vertical_crop', vertical_crop)
-        codec_map = {
-            'H.264 NVENC': 'h264_nvenc', 'H.264 CPU': 'libx264',
-            'H.265 NVENC': 'hevc_nvenc', 'H.265 CPU': 'libx265',
-            'Copy': 'copy', 'h264_nvenc': 'h264_nvenc',
-            'libx264': 'libx264', 'hevc_nvenc': 'hevc_nvenc',
-            'libx265': 'libx265', 'copy': 'copy',
-        }
-        rate_mode_map = {'CRF 质量': 'crf', '码率限制': 'bitrate', '不限制': 'unrestricted'}
-        bitrate = str(settings.get('bitrate', 8000))
-        video_bitrate = f"{bitrate}k" if not bitrate.endswith(('k', 'M')) else bitrate
-        if resolution and ":" in resolution:
-            resolution = resolution.replace(":", "x")
-        enc_preset = settings.get('preset', 'medium')
-        codec = codec_map.get(encoder, 'libx264')
-        # 导出预设可能保存了 NVENC 编码器。在没有 NVIDIA 编码器的机器（例如
-        # VMware 虚拟机）上，必须在启动 FFmpeg 前回退到 CPU 编码。
-        if codec in {'h264_nvenc', 'hevc_nvenc'} and not _check_nvenc():
-            fallback_codec = 'libx265' if codec == 'hevc_nvenc' else 'libx264'
-            _log.warning("导出 NVENC 不可用，已自动回退到 %s", fallback_codec)
-            codec = fallback_codec
-        return ExportProfile(
-            codec=codec,
-            crf=crf_val, preset=enc_preset,
-            rate_mode=rate_mode_map.get(settings.get('param_mode', 'CRF 质量'), 'crf'),
-            video_bitrate=video_bitrate, audio_bitrate=audio_br,
-            resolution=resolution, fps=_parse_fps(framerate),
-            vertical_crop=vertical_crop,
-        )
     async def _continuous_valorant_worker(
         room_id, mode, game, threshold,
         _continuous_tasks, _analysis_semaphore, _analysis_thread_semaphore,

@@ -53,6 +53,8 @@ LSC 是一个多直播间录制切片系统，支持最多 **12路并发录制**
     *   `recorder/`：FFmpeg 录制控制与文件有效性验证。
     *   `exporter/`：FFmpeg 切片剪辑与直拷/转码导出。
     *   `editor/audio_aligner.py`：基于音频信号互相关的对齐补偿模块。
+    *   `exporter/profile.py`：导出预设与编码参数的**唯一**构建入口（阶段 2）。
+    *   `utils/encoder_caps.py`：编码器能力探测与统一回落（阶段 2）。
     *   `core/orchestrator.py`：`RoomOrchestrator` 纯 Python 编排核心（运行在独立编排线程）。
 *   `lsc-electron/`：前端桌面包。
     *   `electron/main.ts`：Electron 主进程，控制窗口、系统托盘、自动启动、Python 进程检测与生命周期保护。
@@ -132,7 +134,7 @@ WebSocket 统一绑定在 `localhost`，主端口为 `9876`（`main.py` 显式�
 | 配置键 | 默认值 | 可选范围 / 说明 |
 | :--- | :--- | :--- |
 | `output_dir` | `~/LSC/output` | 录制产物主目录。支持 Windows 绝对路径或带 `~` 的家目录。settings/handler 层与 `lsc/config.py` 的 `LscConfig` 默认值已统一为 `~/LSC/output`；orchestrator 预检失败的回退目录也已统一为 `~/LSC/output`（注意 `~/.lsc/cookies` 是 Cookie 存储，属另一机制，不冲突）。 |
-| `encoder` | `h264_nvenc` | `libx264` (CPU H264), `libx265` (CPU H265), `h264_nvenc` (Nvidia), `h264_qsv` (Intel), `h264_amf` (AMD), `copy` (直接拷贝) |
+| `encoder` | `copy`（录制）/ `auto`（导出） | `auto`（按本机能力探测选硬件编码，不可用则回落 CPU）, `copy` (直接拷贝), `libx264`/`libx265` (CPU), `h264_nvenc`/`hevc_nvenc` (Nvidia), `h264_qsv`/`hevc_qsv` (Intel), `h264_amf`/`hevc_amf` (AMD), `h264_videotoolbox` (macOS)。**所有入口统一经 `lsc.utils.encoder_caps.resolve_encoder()` 解析**，本机不可用时回落到同 codec 的软件编码器并给出理由（2026-11-03 阶段 2） |
 | `crf` | `23` | `0` 到 `51`，越低画质越高。 |
 | `param_mode` | `"CRF 质量"` | `"CRF 质量"` 或 `"自定义码率"` |
 | `bitrate` | `"8000"` | 单位：kbps。在自定义码率模式下起效。 |

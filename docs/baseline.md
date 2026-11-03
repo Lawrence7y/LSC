@@ -24,9 +24,9 @@
 
 | 项 | 基线（本次实测） | 说明 |
 |---|---|---|
-| `pytest` | **2307 passed / 0 failed / 1 skipped**（100s） | 阶段 0 基线 2272 → BUG-02 +9 → BUG-03 +8 → BUG-01 +19，1 条修正 |
+| `pytest` | **2348 passed / 0 failed / 1 skipped**（102s） | 阶段 0 基线 2272 → BUG-02 +9 → BUG-03 +8 → BUG-01 +19 → 阶段 2 +41，1 条修正 |
 | Python 覆盖率 | **64.90%**（29700 语句 / 10425 未覆盖） | 合并 `--cov=lsc --cov=python-backend`；`room_handler.py` 40%、`room_utils.py` 18%、`main.py` 34% |
-| `vitest run` | **46 文件 / 563 用例全过**（27s） | 阶段 0 时 44/557；BUG-03 +3、BUG-01 +3 |
+| `vitest run` | **47 文件 / 566 用例全过**（25s） | 阶段 0 时 44/557；BUG-03 +3、BUG-01 +3、阶段 2 +3 |
 | `tsc --noEmit`（renderer） | **0 错误** | |
 | `tsc --noEmit --project tsconfig.electron.json` | **0 错误** | |
 | `ruff check lsc/ python-backend/ tests/ tools/` | **All checks passed** | CI 阻塞前三处；`tools/` 仅本地检查 |
@@ -233,3 +233,43 @@ ffmpeg 8.0.1）；uv 安装的 CPython 3.13.15 与 3.12 独立环境。
 本机 ffmpeg 8.1.1 实际能力：`h264_nvenc` OK / `libx264` OK / `h264_amf` OK /
 `h264_qsv` **失败**（`Error creating a MFX session: -9`，本机无 Intel GPU）。
 说明"可选但不可用"与"可选但映射缺失"两类问题同时存在，阶段 2 需一并处理。
+
+## 10. 阶段 2 · 编码器与导出（2026-11-03）
+
+| 项 | 结果 |
+|---|---|
+| 新增后端守卫 | `tests/test_encoder_caps_and_export_profile.py`（41 条） |
+| 新增前端守卫 | `src/pages/Settings/encoderCapability.test.tsx`（3 条） |
+| 全量 | pytest **2348 passed**；vitest **47 文件 / 566 用例**；两个 tsc 0 错误；ruff 通过 |
+| 原本失败的集成用例 | `tests/test_integration_ffmpeg.py` 两个 `ClipExporter` 用例**已通过**（BUG-04 的验收条件） |
+
+### 10.1 本机实测的编码器能力
+
+ffmpeg 8.1.1（ffmpeg -encoders + 真实试编码）：
+
+| 编码器 | 结果 |
+|---|---|
+| `h264_nvenc` | ✅ 可用（RTX 3060） |
+| `h264_amf` | ✅ 可用 |
+| `libx264` / `libx265` | ✅ 可用 |
+| `h264_qsv` | ❌ **不可用**（`Error creating a MFX session: -9`，本机无 Intel GPU） |
+
+`h264_qsv` 这一条是 BUG-05 的直接证据：它出现在 `-encoders` 列表里、
+设置页也允许选，但实际初始化必失败 —— 只有真实试编码才能发现。
+
+### 10.2 修复前后的行为对照
+
+| 场景 | 修复前 | 修复后 |
+|---|---|---|
+| 选 `h264_qsv`（本机不可用） | 静默回落 `libx264`，无任何提示 | 回落 `libx264` **并给出理由**，UI 显示「本机不可用，实际将回退到 libx264」 |
+| 选 `h264_amf`（本机可用） | `codec_map` 里没有 → 静默回落 `libx264` | **真的使用 `h264_amf`** |
+| `ClipExporter` 直调传 `auto` | `Unknown encoder 'auto'` | 解析成实际可用编码器 |
+| 720p 源用「B站横屏」(1080p 目标) | 强放大到 1920x1080 | **保持 720p**（不放大） |
+| 「高品质存档」预设 | 帧率写死 60（30fps 源会插帧） | `原画`（保持源帧率） |
+| 录制默认编码器 | `h264_nvenc` | `copy`（直拷） |
+
+### 10.3 未覆盖
+
+1. **无 N 卡机器**（BUG-06 的核心场景）—— 本机有 RTX 3060，只能验证探测层逻辑。
+2. 真机导出耗时 / CPU 占用的前后对比（计划要求用 `sample_cpu.py` 附数据）。
+3. 安装包体积变化。

@@ -36,13 +36,14 @@ import time
 from collections import deque
 from collections.abc import Callable, Generator
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from threading import Thread
 from typing import Any
 from uuid import uuid4
 
 from lsc import get_logger
 from lsc.config import ExportProfile, LscConfig, preferred_hw_video_codec
+from lsc.utils.encoder_caps import resolve_encoder
 from lsc.utils.gpu_ffmpeg import (
     build_cpu_vf,
     build_cuda_vf,
@@ -287,10 +288,20 @@ class ClipExporter:
             # profile.resolution 格式为 "1920x1080"
             try:
                 target_w, target_h = profile.resolution.split("x", 1)
-                if int(target_w) == src_res[0] and int(target_h) == src_res[1]:
+                tw, th = int(target_w), int(target_h)
+                if tw == src_res[0] and th == src_res[1]:
                     _log.debug(
                         "源视频分辨率 %dx%d 与 profile 一致，跳过 scale 滤镜",
                         src_res[0], src_res[1],
+                    )
+                    new_resolution = ""
+                elif src_res[0] <= tw and src_res[1] <= th:
+                    # EXP-01：目标分辨率是**上限**，不做放大。旧实现把 720p 源
+                    # 强行放大到 1920x1080（B站横屏预设），体积与耗时白涨、
+                    # 画质不会更好 —— 一个源里不存在的信息，放大不回来。
+                    _log.debug(
+                        "源视频 %dx%d 已不超过目标 %dx%d，跳过放大",
+                        src_res[0], src_res[1], tw, th,
                     )
                     new_resolution = ""
             except (ValueError, IndexError):
@@ -466,6 +477,17 @@ class ClipExporter:
                     rate_mode=profile.rate_mode, video_bitrate=profile.video_bitrate,
                     resolution=profile.resolution, fps=profile.fps,
                 )
+
+        # 统一编码器解析（BUG-04）。ClipExporter 的直调路径此前**完全没有**
+        # 可用性检查：把 `h264_nvenc` 或 `auto` 原样交给 FFmpeg，无 N 卡的机器
+        # 会得到 `Unrecognized option 'rc'` / `Unknown encoder 'auto'`。
+        # 所有 profile（外部传入的、config 默认的、预设来的）都在这里过一遍。
+        if not profile.is_copy:
+            resolved = resolve_encoder(profile.codec)
+            if resolved.actual != profile.codec:
+                if resolved.reason:
+                    _log.warning("导出编码器回落: %s", resolved.reason)
+                profile = replace(profile, codec=resolved.actual)
 
         # 画质优化：根据源视频参数移除不必要的 scale/fps 滤镜，
         # 避免每次导出都做一次无意义的解码→滤镜→编码（减少 Generation Loss）
