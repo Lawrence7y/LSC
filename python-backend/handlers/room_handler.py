@@ -5416,37 +5416,6 @@ def register_room_handlers(server, bridge):
             except Exception as exc:
                 _log.warning("NVENC precheck failed: %s", exc)
         asyncio.get_running_loop().run_in_executor(None, _precheck_nvenc)
-    @server.on('save_rooms')
-    async def handle_save_rooms(data):
-        """保存前端传入的房间列表。
-
-        这是 rooms.json 的**第二条写入口**，判据必须与 `add_room` 同源：
-        过去它只查"是不是字符串"，既没有 URL 结构校验，也没有房间数上限 ——
-        一次批量保存就能绕过 `MAX_ROOMS` 写入任意多房间并把脏 URL 落盘。
-        """
-        rooms = data.get('rooms', [])
-        if not isinstance(rooms, list):
-            _log.warning("save_rooms 校验失败: rooms 不是列表")
-            return {'success': False, 'error': 'rooms 必须是列表'}
-        max_rooms = _get_configured_max_rooms()
-        if len(rooms) > max_rooms:
-            _log.warning("save_rooms 校验失败: %d 个房间超过上限 %d", len(rooms), max_rooms)
-            return {'success': False, 'error': f'房间数超过上限（最多 {max_rooms} 个）'}
-        for index, room in enumerate(rooms):
-            if not isinstance(room, dict):
-                _log.warning("save_rooms 校验失败: 房间数据不是对象")
-                return {'success': False, 'error': '房间数据必须是对象'}
-            room_id = room.get('room_id')
-            if not isinstance(room_id, str) or not room_id.strip():
-                _log.warning("save_rooms 校验失败: room_id 不是非空字符串 (index=%s)", index)
-                return {'success': False, 'error': 'room_id 必须是非空字符串'}
-            url, shape_error = _room_url_shape(room.get('room_url'))
-            if shape_error is not None:
-                _log.warning("save_rooms 校验失败: 第 %s 个房间 URL 非法 (%s)", index, shape_error)
-                return {'success': False, 'error': f'第 {index + 1} 个房间链接非法：{shape_error}'}
-        success = save_rooms(rooms)
-        _log.info("save_rooms: 保存 %d 个房间, success=%s", len(rooms), success)
-        return {'success': success}
     @server.on('set_preview_muted')
     async def handle_set_preview_muted(data):
         """设置房间预览静音状态。"""
@@ -10186,6 +10155,9 @@ def register_room_handlers(server, bridge):
         error_response=_error_response,
         clear_authority_snapshot=_clear_authority_snapshot,
         forget_room_registries=_forget_room_registries,
+        get_max_rooms=_get_configured_max_rooms,
+        room_url_shape=_room_url_shape,
+        save_rooms_impl=save_rooms,
     )
     from handlers.alignment_handlers import register_alignment_handlers
     register_alignment_handlers(

@@ -353,3 +353,97 @@ class _S:
 
 class _Reg:
     def pop(self, rid): return None
+
+
+# ── save_rooms：rooms.json 的第二条写入口 ───────────────────────────
+
+
+def _register_with_save(*, max_rooms=12, saved=None, url_error=None):
+    """独立注册：save_rooms 需要 max_rooms / url_shape / save 三个额外依赖。"""
+    from handlers import room_lifecycle_handlers as rlh
+
+    server = _S()
+    state = {'saved': saved}
+    rlh.register_room_lifecycle_handlers(
+        server,
+        bridge=SimpleNamespace(
+            manager=SimpleNamespace(call=lambda fn, *a, **kw: fn(*a)),
+            queue_broadcast=lambda p: None,
+        ),
+        manager=SimpleNamespace(
+            add_room=lambda url: None, list_rooms=lambda: [],
+            connect_room=lambda *a, **kw: True, get_room=lambda rid: None,
+            submit=lambda fn, *a: None, disconnect_room=lambda rid: None,
+            remove_room=lambda rid: None,
+        ),
+        bridge_executor=None,
+        broadcast_rooms=lambda **kw: None,
+        persist_rooms=lambda m: None,
+        preview_stream_registry=lambda: _Reg(),
+        stop_idle_shared_ingest=lambda rid, **kw: None,
+        invalidate_room_timeline=lambda rid, **kw: None,
+        get_timeline_service=lambda: SimpleNamespace(
+            get_active_timeline_for_room=lambda rid: None,
+            invalidate_timeline=lambda tid, r: None,
+        ),
+        load_settings=lambda: {'quality': '原画'},
+        error_response=lambda exc: {'success': False},
+        get_max_rooms=lambda: max_rooms,
+        room_url_shape=lambda raw: (
+            (str(raw).strip(), None) if url_error is None else ("", url_error)
+        ),
+        save_rooms_impl=lambda rooms: state.__setitem__('saved', rooms) or True,
+    )
+    return server, state
+
+
+def test_save_rooms_rejects_non_list() -> None:
+    server, _ = _register_with_save()
+    assert _run(server.handlers['save_rooms']({'rooms': 'nope'})) == {
+        'success': False, 'error': 'rooms 必须是列表'}
+
+
+def test_save_rooms_enforces_max_rooms() -> None:
+    """这是 rooms.json 的第二条写入口，必须与 add_room 同源地卡上限。
+
+    历史上它只查"是不是字符串"，一次批量保存就能绕过 MAX_ROOMS 写入任意多房间。
+    """
+    server, _ = _register_with_save(max_rooms=2)
+    out = _run(server.handlers['save_rooms']({'rooms': [{'room_id': 'a', 'room_url': 'u'}] * 3}))
+    assert out['success'] is False
+    assert '上限' in out['error']
+
+
+def test_save_rooms_rejects_non_object_room() -> None:
+    server, _ = _register_with_save()
+    out = _run(server.handlers['save_rooms']({'rooms': ['not-a-dict']}))
+    assert out == {'success': False, 'error': '房间数据必须是对象'}
+
+
+def test_save_rooms_rejects_empty_room_id() -> None:
+    server, _ = _register_with_save()
+    for bad in ({'room_url': 'u'}, {'room_id': '', 'room_url': 'u'}, {'room_id': 5, 'room_url': 'u'}):
+        out = _run(server.handlers['save_rooms']({'rooms': [bad]}))
+        assert out['success'] is False
+        assert 'room_id' in out['error']
+
+
+def test_save_rooms_rejects_bad_url_with_index() -> None:
+    """错误信息要带**第几个**房间 —— 用户要能定位到那一条。"""
+    server, _ = _register_with_save(url_error='链接格式无效')
+    out = _run(server.handlers['save_rooms']({
+        'rooms': [{'room_id': 'a', 'room_url': 'bad'}],
+    }))
+    assert out['success'] is False
+    assert '第 1 个' in out['error']
+    assert '链接格式无效' in out['error']
+
+
+def test_save_rooms_persists_valid_list() -> None:
+    server, state = _register_with_save()
+    rooms = [{'room_id': 'a', 'room_url': 'https://x/1'},
+             {'room_id': 'b', 'room_url': 'https://x/2'}]
+    out = _run(server.handlers['save_rooms']({'rooms': rooms}))
+
+    assert out == {'success': True}
+    assert state['saved'] == rooms
