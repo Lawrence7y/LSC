@@ -1,6 +1,18 @@
 from __future__ import annotations
 
-from scripts.audit_continuous_analysis import build_report, parse_delivery_events, parse_log
+import importlib.util
+from pathlib import Path
+
+# 该脚本是开发工具，已从 scripts/ 迁到 tools/dev/（计划 S-21）。
+# tools/ 不是 Python 包，按路径加载。
+_SCRIPT = Path(__file__).resolve().parents[1] / "tools" / "dev" / "audit_continuous_analysis.py"
+_spec = importlib.util.spec_from_file_location("audit_continuous_analysis", _SCRIPT)
+assert _spec is not None and _spec.loader is not None
+_mod = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_mod)
+build_report = _mod.build_report
+parse_delivery_events = _mod.parse_delivery_events
+parse_log = _mod.parse_log
 
 
 def test_parse_log_pairs_kick_with_worker_completion() -> None:

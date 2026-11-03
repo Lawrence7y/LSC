@@ -2,6 +2,39 @@
 
 ## v1.6.0 (计划中，2026-09-18 起在本分支累积)
 
+### 精简（P2 · 阶段 5 第二批：S-19 设计产物 / S-21 脚本整理）
+
+**S-19 设计产物迁出（✅ 完成）**
+
+`figma-export/`（1.1 MB）、`lsc-ui-design/`（832 KB）、`style-previews/`（52 KB）
+与四个 Figma 导出脚本迁到 `docs/design-archive/`。它们不在
+`electron-builder` 的打包映射范围内（只映射 `python-backend/` `lsc/` `scripts/`），
+所以迁到 `docs/` 即天然不进包。原位置零代码引用已用 `rg` 确认。
+
+**S-21 脚本整理（✅ 完成）**
+
+`scripts/` 原有 14 个脚本，按用途重新分三类：
+
+| 类别 | 位置 | 内容 |
+|---|---|---|
+| **运行时依赖** | `scripts/douyin_record.py` | 抖音适配器 `spec_from_file_location` 动态加载，**不能移** |
+| **用户运维工具** | `scripts/recover_recording.py`、`verify_live_session.py` | 面向用户的恢复/校验脚本 |
+| **开发工具** | `tools/dev/`（7 个） | 审计、验收、导出、草稿重建、依赖检查 |
+
+打包过滤相应简化为「只排除 `valorant_vision/**`」——其余脚本已不在映射目录里，
+保留排除项做兜底。
+
+**移动时的路径陷阱（第二次踩到）**：这些脚本靠目录回溯定位仓库根，
+`scripts/x.py` 用 `parents[1]` / 两层 `dirname`，移到 `tools/dev/` 后需要
+`parents[2]` / 三层。改错会让 `sys.path.insert` 插到 `tools/`，
+**脚本静默 import 失败**。已逐一修正并用 `--help` 实跑验证
+（8 个脚本全部无 ImportError，rc=1 的只是缺测试视频）。
+
+顺带修正两处依赖旧路径的测试（`test_continuous_audit_baseline` 与
+`test_platform_acceptance`），改为按文件路径加载。
+
+**守卫**：`tests/test_phase5_slimming.py` 增至 11 条。
+
 ### 精简（P2 · 阶段 5：S-03 / S-04 / S-05 / ENG-06）
 
 计划 PR-5.1 / PR-5.5。**精简前先证明** —— 三项里有两项的前提与当前代码不符。

@@ -93,19 +93,58 @@ def _build_filters() -> dict[str, list[str]]:
 def test_scripts_dir_excludes_dev_and_design_tools() -> None:
     """scripts/ 只保留运行时真正需要的 douyin_record.py。"""
     filters = _build_filters()["../scripts"]
-    must_exclude = [
-        "valorant_vision/**",
-        "dom_to_figma_svg.js",
-        "export_figma_complete.js",
-        "export_figma_json.js",
-        "figma_exporter.py",
-        "platform_acceptance.py",
-        "recover_recording.py",
+    # S-19 之后 Figma 脚本已迁到 docs/design-archive/，不在 scripts/ 里了；
+    # 这里只断言「仍在 scripts/ 的文件」被正确排除。
+    # S-21 之后开发脚本已迁到 tools/dev/，scripts/ 只剩运行时依赖与用户工具；
+    # 唯一还需要兜底排除的是训练脚本目录。
+    assert "!valorant_vision/**" in filters
+
+
+def test_dev_tools_are_outside_scripts_and_backend() -> None:
+    """S-21：开发/运维脚本已迁到 tools/dev/，不再位于打包映射的目录里。"""
+    moved = [
         "audit_continuous_analysis.py",
         "check_deps.py",
+        "platform_acceptance.py",
+        "recover_and_backfill_broadcast.py",
+        "rebuild_draft_from_finalization.py",
+        "run_and_export.py",
+        "run_full_export.py",
     ]
-    for pattern in must_exclude:
-        assert f"!{pattern}" in filters, f"scripts/ 打包未排除 {pattern}"
+    for name in moved:
+        assert (ROOT / "tools" / "dev" / name).is_file(), f"{name} 未迁到 tools/dev/"
+        assert not (ROOT / "scripts" / name).exists(), f"{name} 仍在 scripts/"
+
+
+def test_scripts_dir_keeps_only_runtime_and_user_tools() -> None:
+    """scripts/ 应只剩 douyin_record（运行时）+ 两个用户运维脚本 + 训练目录。"""
+    scripts = ROOT / "scripts"
+    py = {p.name for p in scripts.glob("*.py")}
+    assert "douyin_record.py" in py
+    assert "recover_recording.py" in py
+    dev_leftovers = {
+        "audit_continuous_analysis.py", "check_deps.py", "platform_acceptance.py",
+        "recover_and_backfill_broadcast.py", "rebuild_draft_from_finalization.py",
+        "run_and_export.py", "run_full_export.py",
+    }
+    assert py & dev_leftovers == set()
+
+
+def test_design_artifacts_are_outside_packaging_paths() -> None:
+    """S-19：设计产物迁到 docs/design-archive/，不在打包映射的任何源目录内。
+
+    打包只映射 python-backend/ lsc/ scripts/ 三处；docs/ 不在其中。
+    """
+    archive = ROOT / "docs" / "design-archive"
+    for name in ("figma-export", "lsc-ui-design", "style-previews",
+                 "figma_exporter.py", "dom_to_figma_svg.js"):
+        assert (archive / name).exists(), f"{name} 未迁到 docs/design-archive/"
+        # 原位置必须已空
+        assert not (ROOT / name).exists(), f"{name} 仍留在仓库根"
+    # scripts/ 里不应再有 figma 相关脚本
+    scripts = ROOT / "scripts"
+    leftover = [p.name for p in scripts.glob("*figma*")]
+    assert leftover == [], f"scripts/ 仍有设计脚本: {leftover}"
 
 
 def test_scripts_dir_keeps_douyin_record() -> None:

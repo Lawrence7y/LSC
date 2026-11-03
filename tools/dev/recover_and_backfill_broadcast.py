@@ -18,7 +18,8 @@ from pathlib import Path
 from typing import Any
 
 # Windows packaged Python
-ROOT = Path(__file__).resolve().parents[1]
+# 本文件位于 tools/dev/，仓库根需 parents[2]（原在 scripts/ 时是 parents[1]）。
+ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 PY_BACKEND = ROOT / "python-backend"

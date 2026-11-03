@@ -6,6 +6,10 @@
 # ruff v0.5.0 比 CI/本地（0.15.16）落后 10 个 minor 版本 —— 规则集不同，
 # 本地绿 ≠ CI 绿。现在三处（本地 ruff / 本钩子 / ci.yml lint job）钉同一版本。
 
+# 设计归档是**原始资料**，不该被空白/换行类钩子改写（否则 diff 全是噪声，
+# 且 svg/json 的字节内容会变）。2026-11 迁入 docs/design-archive/ 时加此排除。
+exclude: ^docs/design-archive/
+
 repos:
   - repo: https://github.com/astral-sh/ruff-pre-commit
     rev: v0.15.16

@@ -28,7 +28,8 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
+# 本文件位于 tools/dev/，仓库根需 parents[2]（原在 scripts/ 时是 parents[1]）。
+ROOT = Path(__file__).resolve().parents[2]
 for extra in (ROOT, ROOT / "python-backend"):
     if str(extra) not in sys.path:
         sys.path.insert(0, str(extra))
