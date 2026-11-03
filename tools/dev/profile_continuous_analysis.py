@@ -8,7 +8,8 @@ import tracemalloc
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# 本文件位于 tools/dev/，仓库根在其上两级之上的 tools/ 的父目录 —— 需三层。
+_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 

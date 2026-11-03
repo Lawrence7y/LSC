@@ -76,7 +76,12 @@
           "!NVIDIA Corporation/**",
           "!__pycache__/**",
           "!**/__pycache__/**",
-          "!*.pyc"
+          "!*.pyc",
+          "!full_pipeline_test.py",
+          "!monitor_continuous_analysis.py",
+          "!profile_continuous_analysis.py",
+          "!run_and_export.py",
+          "!run_full_export.py"
         ]
       },
       {
@@ -100,7 +105,17 @@
           "!recover_and_backfill_broadcast.py",
           "!verify_live_session.py",
           "!run_and_export.py",
-          "!run_full_export.py"
+          "!run_full_export.py",
+          "!recover_recording.py",
+          "!rebuild_draft_from_finalization.py",
+          "!audit_continuous_analysis.py",
+          "!check_deps.py",
+          "!platform_acceptance.py",
+          "!dom_to_figma_svg.js",
+          "!export_figma_complete.js",
+          "!export_figma_json.js",
+          "!figma_exporter.py",
+          "!valorant_vision/**"
         ]
       },
       {

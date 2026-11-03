@@ -2,6 +2,45 @@
 
 ## v1.6.0 (计划中，2026-09-18 起在本分支累积)
 
+### 精简（P2 · 阶段 5：S-03 / S-04 / S-05 / ENG-06）
+
+计划 PR-5.1 / PR-5.5。**精简前先证明** —— 三项里有两项的前提与当前代码不符。
+
+**S-05 调试脚本移出运行时（✅ 完成）**
+
+`python-backend/` 下的 `full_pipeline_test.py`、`monitor_continuous_analysis.py`、
+`profile_continuous_analysis.py` 迁到 `tools/dev/`（运行时与测试引用均为 0）。
+移动时踩到一个真实问题：三个脚本都用 `dirname` **两层**回溯仓库根，原位置
+（`python-backend/x.py`）刚好正确，移到 `tools/dev/` 后只到 `tools/`。已改成三层
+并加了守卫测试 —— 这类错误会让脚本静默 import 失败。
+
+**ENG-06 打包范围收紧（✅ 完成）**
+
+- `scripts/` 目录原来整包打进去（986 KB），实际运行时只用到 `douyin_record.py`
+  （抖音适配器通过 `spec_from_file_location` 动态加载）。现在排除：
+  `valorant_vision/**`（71 个训练/标注脚本、778 KB）、四个 Figma 设计产物脚本、
+  `platform_acceptance.py`、`recover_recording.py`、`audit_continuous_analysis.py`、
+  `check_deps.py` 等。
+- `python-backend/` 的 filter 里补上三个已迁走脚本的兜底排除，防止回灌。
+- **守卫锁住 `douyin_record.py` 不得被排除** —— 排除它会让抖音适配器在打包版失效。
+
+**S-04 acceptance.py 移出运行时（❌ 前提已失效，未执行）**
+
+计划说「运行时零引用，只给验收脚本和测试用」。实测 `selfcheck_handlers.py`
+真实 `from lsc.platforms.acceptance import AcceptanceOptions, run_acceptance` ——
+那是「平台自检」功能的生产依赖。移出运行时会让打包版的平台自检直接 ImportError。
+守卫 `test_acceptance_module_stays_in_runtime` 钉住这条。
+
+**S-03 死代码（❌ 无可删项）**
+
+`vulture lsc python-backend --min-confidence 80` 只报出 13 处**未使用变量**，
+全部是函数签名里的未使用参数（`ffmpeg_filter_args(force_reencode)`、
+`__exit__(*exc_info)` 等）—— 删它们会破坏 API 契约，属于 vulture 的已知误报类型。
+**没有未使用的函数或类**。计划说的「46 处零引用」在阶段 1 的清理中已经处理过
+（`CLAUDE.md §11.5` 记录了删除的 7 个模块、约 1,565 行）。
+
+**守卫**：`tests/test_phase5_slimming.py`（8 条）。
+
 ### 修复（P2 · 阶段 4 第三批：时钟标签 / 时间轴缩放 / toast / 漂移状态）
 
 计划 UI-07 / UI-08 / UI-12 / UI-17。

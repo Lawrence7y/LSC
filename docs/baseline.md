@@ -24,7 +24,7 @@
 
 | 项 | 基线（本次实测） | 说明 |
 |---|---|---|
-| `pytest` | **2386 passed / 0 failed / 1 skipped**（151s） | 阶段 0 基线 2272 → BUG-02 +9 → BUG-03 +8 → BUG-01 +19 → 阶段 2 +41，1 条修正 |
+| `pytest` | **2394 passed / 0 failed / 1 skipped**（180s） | 阶段 0 基线 2272 → BUG-02 +9 → BUG-03 +8 → BUG-01 +19 → 阶段 2 +41，1 条修正 |
 | Python 覆盖率 | **64.90%**（29700 语句 / 10425 未覆盖） | 合并 `--cov=lsc --cov=python-backend`；`room_handler.py` 40%、`room_utils.py` 18%、`main.py` 34% |
 | `vitest run` | **50 文件 / 607 用例全过**（26s） | 阶段 0 时 44/557；BUG-03 +3、BUG-01 +3、阶段 2 +3 |
 | `tsc --noEmit`（renderer） | **0 错误** | |
@@ -457,3 +457,27 @@ queue_export (export_handlers) → orchestrator.start_export
 
 - 真实窗口截图对比（累积：UI-14/16/07/08 都改了可见行为）。
 - UI-10 之外仍有 0 项 UI 待做 —— 计划 20 项至此全部处理完毕（含"已做过"与"明确不做"）。
+
+## 18. 阶段 5 · 低风险精简（2026-11-04）
+
+**三项里两项的前提与当前代码不符**（继续印证「计划基于 dbeb707，需先核实」）。
+
+| 条目 | 计划说法 | 实测 | 处理 |
+|---|---|---|---|
+| S-05 调试脚本 | `python-backend/` 下 5 个调试脚本会被打包 | 实际 3 个（`run_and_export` / `run_full_export` 在 `scripts/`） | ✅ 迁到 `tools/dev/` |
+| ENG-06 打包范围 | `scripts/` 整包打进去 | 成立（986 KB，含 778 KB 训练脚本） | ✅ 收紧 filter |
+| S-04 acceptance.py | 运行时零引用 | **有生产引用**（平台自检 `selfcheck_handlers`） | ❌ 不执行 |
+| S-03 死代码 | vulture 46 处零引用 | 只有 13 处未使用**参数**（签名契约），无未使用函数/类 | ❌ 无可删项 |
+
+| 项 | 结果 |
+|---|---|
+| 新增守卫 | `tests/test_phase5_slimming.py`（8 条） |
+| 有效性验证 | 把 `full_pipeline_test.py` 放回 `python-backend/` → 对应用例失败 |
+| 全量 | pytest **2394 passed**；ruff 通过 |
+
+### 18.1 移动脚本时踩到的真实问题
+
+三个脚本都用 `os.path.dirname` 两层回溯仓库根。原位置 `python-backend/x.py`
+两层刚好到仓库根；移到 `tools/dev/` 后两层只到 `tools/`，`sys.path.insert`
+插错目录 → 后续 import 全部静默失败。已改三层，并加守卫
+（`test_moved_scripts_resolve_repo_root_correctly`）。
