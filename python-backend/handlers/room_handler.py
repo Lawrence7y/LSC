@@ -34,6 +34,11 @@ from continuous_finalization import (
     resolve_analysis_source,
     uncovered_ranges,
 )
+from continuous_scheduling import (
+    effective_sleep_seconds,
+    should_consume_pending_result,
+    should_skip_sleep_wait,
+)
 from persistence import (
     archive_finalization_job,
     save_analysis_results,
@@ -8372,22 +8377,24 @@ def register_room_handlers(server, bridge):
                     state['resource_pressure'] = pressure
                     state['effective_interval'] = effective_interval
                 # Fix: 首次 tick 加速；扫描中短轮询；Worker 完成立即唤醒
-                _sleep_time = float(effective_interval)
-                if last_analyzed <= 0.0:
-                    _sleep_time = min(_sleep_time, 10.0)
+                # MNT-02：等待上限的四个收缩理由收进
+                # `continuous_scheduling.effective_sleep_seconds`（有用例覆盖每个分支）。
                 with _analysis_jobs_lock:
                     state = _continuous_tasks.get(room_id)
-                if state and (state.get('scan_running') or state.get('scan_requested')):
-                    _sleep_time = min(_sleep_time, 2.0)
-                # 当有足够的新录制媒体待分析时，缩短休眠，迅速追平录制沿（将滞后保持在 ≤30s）
-                if _valorant_incremental_rounds and float(current_dur) > float(last_analyzed) + 12.0:
-                    _sleep_time = min(_sleep_time, 3.0)
+                _sleep_time = effective_sleep_seconds(
+                    interval=effective_interval,
+                    last_analyzed=last_analyzed,
+                    scan_busy=bool(state and (state.get('scan_running') or state.get('scan_requested'))),
+                    incremental_rounds=_valorant_incremental_rounds,
+                    current_duration=current_dur,
+                )
                 # 精修结果是独立的可靠队列；不能只看单个 scan_result_container
                 # 的时间戳，否则粗扫/精修完成竞态会吞掉其中一方。
                 _refine_result_items = _peek_refine_results(state or {})
-                _pending_result = bool(
-                    float(scan_result.get('completed_at', 0.0) or 0.0) > last_consumed_at
-                    or _refine_result_items
+                _pending_result = should_consume_pending_result(
+                    scan_result,
+                    last_consumed_at=last_consumed_at,
+                    refine_result_items=_refine_result_items,
                 )
                 if not _pending_result:
                     try:
@@ -8397,11 +8404,11 @@ def register_room_handlers(server, bridge):
                         # 避免停止 / 结果消费被无谓延迟一整个 sleep 周期。
                         with _analysis_jobs_lock:
                             _pre_sleep_state = _continuous_tasks.get(room_id)
-                        _skip_wait = bool(
-                            _pre_sleep_state is None
-                            or _pre_sleep_state.get('cancelled')
-                            or float(scan_result.get('completed_at', 0.0) or 0.0) > last_consumed_at
-                            or _peek_refine_results(_pre_sleep_state or {})
+                        _skip_wait = should_skip_sleep_wait(
+                            _pre_sleep_state,
+                            last_consumed_at=last_consumed_at,
+                            scan_completed_at=float(scan_result.get('completed_at', 0.0) or 0.0),
+                            peek_refine_results=_peek_refine_results,
                         )
                         if not _skip_wait:
                             await asyncio.wait_for(scan_done_event.wait(), timeout=_sleep_time)
