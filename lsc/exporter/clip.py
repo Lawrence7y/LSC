@@ -149,6 +149,39 @@ def _cleanup_tmp(path: str) -> None:
         pass
 
 
+def _reserve_output_path(base_path: str) -> str | None:
+    """**原子地**占住一个不存在的输出路径，返回抢到的路径；抢不到返回 None。
+
+    为什么需要它：`export_clip` 先在开头 `os.path.exists` 挑名字，中间要跑完
+    整个 FFmpeg 转码（十几秒到几分钟）才 `os.replace`。并发导出（同组多房间
+    切片，`export_max_concurrent=2`）时两条任务会在同一瞬间看到同一个名字都
+    不存在，最后**后完成的静默覆盖先完成的** —— 实测目录里只剩一条，
+    另一条凭空消失且没有任何报错。
+
+    `O_CREAT | O_EXCL` 是文件系统级原子操作：并发调用里只有一个能成功创建。
+    **占位文件必须留着**（调用方 rename 时覆盖它）—— 早期版本抢到后立即删除，
+    结果并发调用又抢到同一个名字，等于没修。
+    """
+    stem = base_path[:-4] if base_path.lower().endswith(".mp4") else base_path
+    for index in range(0, 10_000):
+        candidate = f"{stem}.mp4" if index == 0 else f"{stem}_{index}.mp4"
+        try:
+            fd = os.open(candidate, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError:
+            continue
+        except OSError as exc:
+            _log.warning("导出：抢占输出名失败 %s: %s", candidate, exc)
+            return None
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        # 保留 0 字节占位文件：它是"名字已被占用"的唯一持久凭证。
+        return candidate
+    _log.error("导出：找不到可用的输出文件名（已尝试 10000 个）: %s", base_path)
+    return None
+
+
 class ClipExporter:
     """基于 FFmpeg 的片段导出器，支持缩略图与竖屏裁剪。
 
@@ -570,7 +603,16 @@ class ClipExporter:
                                 error="无效的片段标题（包含非法路径字符）")
 
         # Avoid overwriting existing files by appending an incremental suffix
-        base_output_path = output_path
+        #
+        # ⚠️ 这里的"先查再定名"只在**串行**导出时可靠。实测（2026-11-04）：
+        # 多房间同组切片并发导出（`export_max_concurrent=2`）时，两条任务在同一瞬间
+        # 都看到 `clip.mp4` 不存在、都选定这个名字，各自往自己的 tmp 写，最后
+        # 两次 `os.replace` 落到同一路径 —— 前一条被后一条**静默覆盖**，
+        # 目录里只剩一个文件（实测 20s 切片只剩 1.4MB 的一条）。
+        # 因此下面在真正 rename 之前还要**再抢一次名字**（`_reserve_output_path`），
+        # 那一步是原子的。
+        base_output_path = os.path.join(output_dir, f"{safe_title}.mp4")
+        output_path = base_output_path
         suffix = 1
         while os.path.exists(output_path):
             output_path = f"{base_output_path[:-4]}_{suffix}.mp4"
@@ -926,15 +968,29 @@ class ClipExporter:
                                 error=str(e))
 
         # 原子写入：临时文件 rename 到最终路径
+        #
+        # 这里**再抢一次名字**：开头的 `os.path.exists` 检查发生在整个转码之前，
+        # 并发导出时两条任务会选中同一个名字（实测：同组 2 条切片只剩 1 个文件）。
+        # `_reserve_output_path` 用 `O_CREAT|O_EXCL` 保证并发下只有一个能占到。
+        reserved = _reserve_output_path(base_output_path)
+        if reserved is None:
+            _cleanup_tmp(tmp_output_path)
+            return ExportResult(False, output_path, clip_index, safe_title,
+                                error="无法为导出产物分配唯一文件名")
+        output_path = reserved
         try:
-            os.replace(tmp_output_path, output_path)  # #34: atomic rename (caller must pick unique paths)
+            os.replace(tmp_output_path, output_path)  # 原子 rename；名字已独占
         except OSError as exc:
             _cleanup_tmp(tmp_output_path)
+            # 占位文件也要清掉：留着会让后续导出跳过一个空名字，
+            # 用户还会看到一个 0 字节的"导出产物"。
+            _cleanup_tmp(output_path)
             return ExportResult(False, output_path, clip_index, safe_title,
                                 error=f"Failed to finalize output: {exc}")
 
         # Verify output
         if not os.path.isfile(output_path):
+            _cleanup_tmp(output_path)
             return ExportResult(False, output_path, clip_index, safe_title,
                                 error="Output file not created")
 
