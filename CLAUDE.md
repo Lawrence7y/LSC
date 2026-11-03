@@ -51,6 +51,8 @@ LSC 是一个多直播间录制切片系统，支持最多 **12路并发录制**
     *   `persistence.py`：本地房间配置的持久化存储。
     *   `handlers/room_handler.py`：房间/录制/对齐/导出队列/持续分析等主 handler。
     *   `handlers/timeline_handlers.py`：`create_clip_snapshot` / `export_clip_by_id` 等时间线精确切片。
+    *   `handlers/room_ops_handlers.py`：标记（`set_mark_in/out`，含 wallclock 口径）、
+        预览播放控制、磁盘/系统统计、回看弃用桩（MNT-01 从 `room_handler` 拆出）。
 *   `lsc/`：核心 Python 包，提供业务逻辑与底层驱动。
     *   `analyzer/`：高光 / 回合检测、相位调度（Valorant）、OCR/onset 等分析管线。
     *   `core/models.py`：纯 dataclass 领域模型，定义 DTO 契约。

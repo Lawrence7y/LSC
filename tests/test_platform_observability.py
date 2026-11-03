@@ -188,11 +188,24 @@ def test_system_stats_extra_carries_platform_degradation():
     assert extra["platform_degradation"]["bilibili"]["parser_stale"] == 1
     assert "ffmpeg_budget" in extra
 
-    source = (ROOT / "python-backend" / "handlers" / "room_handler.py").read_text(
+    # 两条出口都必须走同一个构造点，否则顶栏周期刷新会漏字段。
+    # MNT-01（2026-11-04）：按需查询那条随 handler 迁到 room_ops_handlers.py，
+    # 那里接收注入的 `system_stats_extra` 并在 handler 内以 `system_stats_extra(bridge)` 调用。
+    # 判据不变：**全局恰好两处消费**，一处在 room_handler 的周期广播，
+    # 一处在按需查询；构造点仍然只有 `room_handler._system_stats_extra` 一个。
+    room_handler_src = (ROOT / "python-backend" / "handlers" / "room_handler.py").read_text(
         encoding="utf-8"
     )
-    # 两条出口都必须走同一个构造点，否则顶栏周期刷新会漏字段
-    assert source.count("_system_stats_extra(bridge)") == 2
+    ops_src = (ROOT / "python-backend" / "handlers" / "room_ops_handlers.py").read_text(
+        encoding="utf-8"
+    )
+    consumers = room_handler_src.count("_system_stats_extra(bridge)") + ops_src.count(
+        "system_stats_extra(bridge)"
+    )
+    assert consumers == 2, f"系统统计出口应恰好 2 处，实际 {consumers}"
+    # 构造点唯一
+    assert room_handler_src.count("def _system_stats_extra(") == 1
+    assert ops_src.count("def _system_stats_extra(") == 0
 
 
 def test_credential_status_route_exposes_liveness(monkeypatch):

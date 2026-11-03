@@ -5977,152 +5977,6 @@ def register_room_handlers(server, bridge):
             'room_id': room_id,
             **result,
         }
-    @server.on('start_recording_review')
-    async def handle_start_recording_review(data):
-        """已废弃（方案 A，2026-09-11）：回看不再经后端流通道。
-
-        保留声明式桩，避免旧前端版本误用后**静默失败**：回看 = 前端直接播本地录制文件
-        （录制中用 record_output_path 同目录的 .dvr.mp4 镜像，否则用 record_output_path）。
-        """
-        _log.info(
-            "start_recording_review 已废弃（回看改前端本地文件播放）: room_id=%s",
-            (data or {}).get('room_id'),
-        )
-        return {
-            'success': False,
-            'error': 'deprecated: use local file playback',
-            'room_id': (data or {}).get('room_id'),
-        }
-    @server.on('close_recording_review')
-    async def handle_close_recording_review(data):
-        """已废弃（方案 A，2026-09-11）：退出回看改为前端本地通道切换，后端无状态可清。"""
-        _log.info(
-            "close_recording_review 已废弃（回看改前端本地文件播放）: room_id=%s",
-            (data or {}).get('room_id'),
-        )
-        return {
-            'success': False,
-            'error': 'deprecated: use local file playback',
-            'room_id': (data or {}).get('room_id'),
-        }
-    @server.on('set_mark_in')
-    async def handle_set_mark_in(data):
-        """设置入点（剪辑起始标记）。
-        live=True（默认）：实时按键标记，捕获 wallclock 用于精确导出映射。
-        live=False：时间线拖动标记，不捕获 wallclock，导出时走降级路径。
-        """
-        room_id = data.get('room_id')
-        if not room_id:
-            return {'error': 'room_id is required'}
-        time_value = data.get('time')
-        live = data.get('live', True)
-        _log.debug("设置入点: room_id=%s, time=%s, live=%s", room_id, time_value, live)
-        # 支持显式传入精确计算的 wallclock（如回看或拖动微调）；未传入时 live=True 取当前 monotonic
-        wallclock_val = data.get('wallclock')
-        captured_wallclock: float | None
-        if wallclock_val is not None:
-            captured_wallclock = float(wallclock_val)
-        else:
-            captured_wallclock = time.monotonic() if live else None
-        # 删除入点 (time: null) 场景不需要 wallclock
-        if time_value is None and 'time' in data:
-            captured_wallclock = None
-        def _mark():
-            room = manager.get_room(room_id)
-            if room is None:
-                return None
-            if time_value is None and 'time' in data:
-                # time: null → 删除入点
-                room.mark_in = None
-                room.mark_in_wallclock = None
-                return None
-            if time_value is not None:
-                room.mark_in = float(time_value)
-            else:
-                room.mark_in = _get_current_pos(room)
-            room.mark_in_wallclock = captured_wallclock
-            return room.mark_in
-        value = await asyncio.get_running_loop().run_in_executor(_bridge_executor, lambda: bridge.manager.call(_mark))
-        _broadcast_rooms()
-        return {'success': True, 'mark_in': value}
-    @server.on('set_mark_out')
-    async def handle_set_mark_out(data):
-        """设置出点（剪辑结束标记）。
-        live=True（默认）：实时按键标记，捕获 wallclock 用于精确导出映射。
-        live=False：时间线拖动标记，不捕获 wallclock，导出时走降级路径。
-        """
-        room_id = data.get('room_id')
-        if not room_id:
-            return {'error': 'room_id is required'}
-        time_value = data.get('time')
-        live = data.get('live', True)
-        _log.debug("设置出点: room_id=%s, time=%s, live=%s", room_id, time_value, live)
-        # 支持显式传入精确计算的 wallclock（如回看或拖动微调）；未传入时 live=True 取当前 monotonic
-        wallclock_val = data.get('wallclock')
-        captured_wallclock: float | None
-        if wallclock_val is not None:
-            captured_wallclock = float(wallclock_val)
-        else:
-            captured_wallclock = time.monotonic() if live else None
-        if time_value is None and 'time' in data:
-            captured_wallclock = None
-        def _mark():
-            room = manager.get_room(room_id)
-            if room is None:
-                return None
-            if time_value is None and 'time' in data:
-                # time: null → 删除出点
-                room.mark_out = None
-                room.mark_out_wallclock = None
-                return None
-            if time_value is not None:
-                room.mark_out = float(time_value)
-            else:
-                room.mark_out = _get_current_pos(room)
-            room.mark_out_wallclock = captured_wallclock
-            return room.mark_out
-        value = await asyncio.get_running_loop().run_in_executor(_bridge_executor, lambda: bridge.manager.call(_mark))
-        _broadcast_rooms()
-        return {'success': True, 'mark_out': value}
-    @server.on('toggle_play_pause')
-    async def handle_toggle_play_pause(data):
-        """切换预览播放/暂停。"""
-        room_id = data.get('room_id')
-        if not room_id:
-            return {'error': 'room_id is required'}
-        _log.debug("切换播放/暂停: room_id=%s", room_id)
-        def _toggle():
-            room = manager.get_room(room_id)
-            if room is None:
-                return False
-            room.preview_paused = not room.preview_paused
-            _log.debug("toggle_play_pause: room_id=%s, paused=%s", room_id, room.preview_paused)
-            widget = room.preview_widget
-            if widget is not None:
-                pause_fn = getattr(widget, 'pause', None)
-                if callable(pause_fn):
-                    try:
-                        pause_fn(room.preview_paused)
-                        return True
-                    except Exception as exc:
-                        _log.debug("操作异常（已忽略）: %s", exc)
-            return True
-        success = await asyncio.get_running_loop().run_in_executor(_bridge_executor, lambda: bridge.manager.call(_toggle))
-        _broadcast_rooms()
-        return {'success': bool(success)}
-    @server.on('get_disk_usage')
-    async def handle_get_disk_usage(data):
-        """获取磁盘使用情况。"""
-        _log.debug("获取磁盘使用情况")
-        return get_disk_usage_info()
-    @server.on('get_system_stats')
-    async def handle_get_system_stats(data):
-        """获取系统资源快照。"""
-        _log.debug("获取系统资源快照")
-        settings = load_settings()
-        output_dir = _expand_user_path(settings.get('output_dir', ''))
-        stats = collect_system_stats(output_dir, extra=_system_stats_extra(bridge))
-        return {'type': 'system_stats', 'data': stats}
     @server.on('get_settings')
     async def handle_get_settings(data):
         """获取应用设置。"""
@@ -10888,6 +10742,19 @@ def register_room_handlers(server, bridge):
     # 与 CLAUDE.md §11.4 禁止的"每个处理器各自在函数体内 import"不是一回事。
     from handlers.credential_handlers import register_credential_handlers
     register_credential_handlers(server, log=_log)
+    from handlers.room_ops_handlers import register_room_ops_handlers
+    register_room_ops_handlers(
+        server,
+        bridge=bridge,
+        manager=manager,
+        broadcast_rooms=_broadcast_rooms,
+        bridge_executor=_bridge_executor,
+        get_current_pos=_get_current_pos,
+        system_stats_extra=_system_stats_extra,
+        collect_system_stats=collect_system_stats,
+        get_disk_usage_info=get_disk_usage_info,
+        load_settings=load_settings,
+    )
     from handlers.selfcheck_handlers import register_selfcheck_handlers
     register_selfcheck_handlers(
         server,

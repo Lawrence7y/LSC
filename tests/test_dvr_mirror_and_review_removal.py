@@ -290,8 +290,11 @@ def test_mse_channel_review_routing_is_gone() -> None:
 
 
 def test_review_handlers_are_declarative_stubs() -> None:
+    # MNT-01：这两个桩随标记/播放/统计一组迁到 room_ops_handlers.py，
+    # **判据不变**（仍是"声明式弃用桩 + 不含任何流/会话状态"），只换查找位置。
+    ops = (ROOT / "python-backend/handlers/room_ops_handlers.py").read_text(encoding="utf-8")
     for handler in ("start_recording_review", "close_recording_review"):
-        body = ROOM_HANDLER.split(f"@server.on('{handler}')", 1)[1].split("@server.on(", 1)[0]
+        body = ops.split(f"@server.on('{handler}')", 1)[1].split("@server.on(", 1)[0]
         assert "deprecated: use local file playback" in body
         assert "'success': False" in body
         # 桩里不得残留任何流 / 会话 / 房间状态操作

@@ -195,12 +195,8 @@ def test_set_preview_quality_survives_orchestrator_error(monkeypatch) -> None:
 
 
 # ── get_disk_usage ──────────────────────────────────────────────────
-
-
-def test_get_disk_usage_delegates(monkeypatch) -> None:
-    server, _ = _register(monkeypatch, _make_manager())
-    from handlers import room_handler as rh
-    monkeypatch.setattr(rh, 'get_disk_usage_info', lambda: {'total': 100, 'free': 50})
-
-    result = asyncio.run(server.handlers['get_disk_usage']({}))
-    assert result == {'total': 100, 'free': 50}
+#
+# MNT-01（2026-11-04）：`get_disk_usage` 已随标记/播放控制/系统统计一组
+# 迁到 `handlers/room_ops_handlers.py`，对应用例在
+# `tests/test_room_ops_handlers_characterization.py::test_get_disk_usage_delegates`
+# 继续覆盖（判据不变，只换了注册入口）。这里保留说明，避免有人以为漏测。
