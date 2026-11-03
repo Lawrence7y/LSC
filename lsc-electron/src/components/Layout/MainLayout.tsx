@@ -15,6 +15,7 @@ import SystemMonitor from './SystemMonitor'
 import { PillNotification } from './PillNotification'
 import { islandManager, type IslandToastItem } from '@/services/notificationBridge'
 import Settings from '@/pages/Settings'
+import logoUrl from '../../../assets/logo.svg'
 
 const { Content } = Layout
 
@@ -135,7 +136,11 @@ export default function MainLayout() {
         {/* 左侧：Logo 与产品名 */}
         <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
           <img
-            src="./assets/logo.png"
+            // BUG-15：原来写死 `./assets/logo.png`，而 `.gitignore` 的 `*.png`
+            // 规则让这个文件从未入库 —— 任何新克隆构建出来都是破图
+            // （浏览器实测 `naturalWidth === 0`）。改用已入库的 SVG，
+            // 并按 Vite 的方式 import（字符串路径不会被打包器处理）。
+            src={logoUrl}
             alt="LSC Logo"
             style={{
               width: 24,

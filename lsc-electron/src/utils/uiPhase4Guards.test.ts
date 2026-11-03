@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { readFileSync } from 'node:fs'
+import { execSync } from 'node:child_process'
+import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { formatClipDuration, formatTime } from '@/utils/time'
@@ -110,6 +111,28 @@ describe('UI-13 画质下拉不截断', () => {
     const m = card.match(/style=\{\{ width: (\d+), fontSize: 11 \}\}/)
     expect(m, '未找到画质下拉宽度').toBeTruthy()
     expect(Number(m![1])).toBeGreaterThanOrEqual(100)
+  })
+})
+
+describe('BUG-15 Logo 必须是已入库的资源', () => {
+  it('MainLayout 不得引用未入库的 .png 静态路径', () => {
+    // 实测：`src="./assets/logo.png"` 让浏览器加载出 naturalWidth 0（破图）——
+    // `.gitignore` 的 `*.png` 规则让这个文件从未入库。改用已入库的 SVG 并 import。
+    const layout = read('components/Layout/MainLayout.tsx')
+    // 只匹配真实属性，不匹配注释里提到的旧写法
+    expect(layout).not.toMatch(/src="\.\/assets\/logo\.png"/)
+    expect(layout).toMatch(/import logoUrl from '\.\.\/\.\.\/\.\.\/assets\/logo\.svg'/)
+    expect(layout).toContain('src={logoUrl}')
+  })
+
+  it('被引用的 logo 文件确实存在且已被 git 跟踪', () => {
+    const repoRoot = join(process.cwd(), '..')
+    expect(existsSync(join(repoRoot, 'lsc-electron/assets/logo.svg'))).toBe(true)
+    const tracked = execSync('git ls-files --error-unmatch lsc-electron/assets/logo.svg', {
+      cwd: repoRoot,
+      encoding: 'utf8',
+    })
+    expect(tracked.trim()).toBe('lsc-electron/assets/logo.svg')
   })
 })
 
