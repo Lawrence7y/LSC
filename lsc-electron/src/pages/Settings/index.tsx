@@ -117,12 +117,19 @@ export default function Settings() {
   const [isStoreBuild] = useState(() => window.electronAPI?.isStoreBuild?.() ?? false)
 
   useEffect(() => {
-    window.electronAPI?.getAppVersion().then((v: string) => setAppVersion(v)).catch((e: unknown) => console.error('[Settings] getAppVersion failed:', e))
-    window.electronAPI?.onUpdateStatus((status: any) => {
+    // 浏览器实测：`window.electronAPI?.getAppVersion()` 只保护了**对象**缺失，
+    // 不保护**方法**缺失 —— `electronAPI` 不带 getAppVersion 时返回 undefined，
+    // 后面的 `.then()` 立刻抛 "is not a function"，ErrorBoundary 把整个设置页吃掉
+    // （现象：点「设置」直接白屏「应用遇到问题」）。
+    // 统一用 `?.()`，与 App.tsx:33 的写法一致。
+    window.electronAPI?.getAppVersion?.()
+      .then((v: string) => setAppVersion(v))
+      .catch((e: unknown) => console.error('[Settings] getAppVersion failed:', e))
+    window.electronAPI?.onUpdateStatus?.((status: any) => {
       setUpdateStatus(status)
     })
     return () => {
-      window.electronAPI?.removeUpdateStatusListeners()
+      window.electronAPI?.removeUpdateStatusListeners?.()
     }
   }, [])
 
@@ -328,14 +335,16 @@ export default function Settings() {
   }
 
   const handleBrowse = async () => {
-    if (window.electronAPI) {
-      const dir = await window.electronAPI.selectDirectory()
-      if (dir) {
-        handleRecordChange('output_dir', dir)
-        message.success(t('存储路径已保存'))
-      }
-    } else {
+    // 判据必须是**方法**存在，不是对象存在：只判 `window.electronAPI` 时，
+    // 对象在但 selectDirectory 缺失会抛 TypeError（与 getAppVersion 同一类）。
+    if (!window.electronAPI?.selectDirectory) {
       message.info(t('请在 Electron 桌面版中使用目录选择功能'))
+      return
+    }
+    const dir = await window.electronAPI.selectDirectory()
+    if (dir) {
+      handleRecordChange('output_dir', dir)
+      message.success(t('存储路径已保存'))
     }
   }
 
@@ -358,7 +367,7 @@ export default function Settings() {
 
   const handleCheckUpdate = async () => {
     setUpdateStatus(null)
-    const result = await window.electronAPI?.checkForUpdate()
+    const result = await window.electronAPI?.checkForUpdate?.()
     if (result && !result.success) {
       message.error(t('检查更新失败: {error}', { error: result.error ?? '' }))
     }
@@ -370,7 +379,7 @@ export default function Settings() {
       message.info(t('请通过 Microsoft Store 更新'))
       return
     }
-    const result = await window.electronAPI?.downloadUpdate()
+    const result = await window.electronAPI?.downloadUpdate?.()
     if (result && !result.success) {
       message.error(t('打开下载页失败: {error}', { error: result.error ?? '' }))
     } else {

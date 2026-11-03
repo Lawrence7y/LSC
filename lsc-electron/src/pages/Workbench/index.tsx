@@ -3099,9 +3099,9 @@ export default function Workbench() {
   // 打开导出的文件
   const handleOpenExportFile = (outputPath: string) => {
     // 打开导出文件
-    if (window.electronAPI) {
-      window.electronAPI.openPath(outputPath)
-    }
+    // 判据必须是**方法**存在：只判 `window.electronAPI` 时，对象在但方法缺失
+    // 会抛 TypeError（设置页 getAppVersion 就是这样把整页吃掉的）。
+    window.electronAPI?.openPath?.(outputPath)
   }
 
   const handleConfirmExport = () => {
@@ -4021,14 +4021,13 @@ export default function Workbench() {
   // ── 导出文件操作 ──
   const handleOpenExportFolder = (outputPath: string) => {
     // 打开导出文件夹
-    if (window.electronAPI) {
-      // 优先用 showItemInFolder 在资源管理器中高亮定位文件，
-      // 避免 openPath 用默认播放器打开 .mp4（与"打开文件夹"按钮语义不符）。
-      if (window.electronAPI.showItemInFolder) {
-        window.electronAPI.showItemInFolder(outputPath)
-      } else {
-        window.electronAPI.openPath(outputPath)
-      }
+    // 优先用 showItemInFolder 在资源管理器中高亮定位文件，
+    // 避免 openPath 用默认播放器打开 .mp4（与"打开文件夹"按钮语义不符）。
+    // 逐方法判空：`electronAPI` 在但某个方法缺失时，只判对象会抛 TypeError。
+    if (window.electronAPI?.showItemInFolder) {
+      window.electronAPI.showItemInFolder(outputPath)
+    } else if (window.electronAPI?.openPath) {
+      window.electronAPI.openPath(outputPath)
     }
   }
 
