@@ -2,6 +2,52 @@
 
 ## v1.6.0 (计划中，2026-09-18 起在本分支累积)
 
+### 工程（阶段 0 安全网：让 CI 真的能跑、真的会拦）
+
+与《LSC 优化计划与清单》阶段 0 对应（PR-0.1 ~ PR-0.4）。**基线数据见 `docs/baseline.md`**，
+该文件是后续每个阶段的对账口径，所有数字都来自现场运行而不是抄文档。
+
+- **统一包管理器（D-11 / ENG-01）**：删除 `lsc-electron/pnpm-lock.yaml` 与 `pnpm-workspace.yaml`，
+  并删掉根目录遗留的 `package.json` / `package-lock.json`（无任何脚本或代码读取，只含一个陈旧的
+  `packageManager: pnpm@11.7.0` 和一份 electron 依赖，且根 `node_modules` 从未存在——真实前端工程在
+  `lsc-electron/`）。`npm ci` 实测通过：删 `node_modules` 后重装 615 包 / 18s。
+- **补回 `frontend-tests` job**：CHANGELOG（v1.0.18 债务收口）曾声明「新增 frontend-tests job
+  （ubuntu + windows 矩阵）」并加入 `release.needs`，但 `ci.yml` 里**实际不存在**——
+  `git log --all -S'frontend-tests'` 在 workflows 目录零命中。前端 44 个测试文件 / 557 条用例
+  因此**从不执行**，`i18n/coverage.test.ts` 这条「中文漏翻即失败」的硬约束也等于没有。
+  现已补回并加入 `release.needs`。
+- **`core-guard.yml` 两条恒红闸**：
+  - `ruff format --check lsc/core/ lsc/analyzer/ python-backend/handlers/` 自写入起**每次都失败**
+    （实测 36/43 个文件会被重排）。任何改动 core 路径的 PR 都会被它拦死。已移除并写明理由——
+    与 `.pre-commit-config.yaml` 早已因同样原因移除 `ruff-format` 同源；要真正引入必须先单独提一次
+    全量格式化 commit。
+  - `pip install "ruff>=0.5"` 未钉版本：上游发新版即可把 main 弄红。现与 `ci.yml`、pre-commit、
+    本地三处统一钉 `0.15.16`。
+- **`ci.yml` ruff 从 2 处扩到 3 处**：`tests/` 之前不在 lint 范围，现已纳入阻塞项。
+- **覆盖率口径修正**：CI 原本只 `--cov=lsc`（报 73%），`python-backend` 完全不被测量——那里装着
+  并发与导出编排。改为 `--cov=lsc --cov=python-backend --cov-fail-under=55`，本机实测 **64.90%**。
+- **验证工具链入库**：新增 `tools/e2e/`（`make_test_streams.py` / `measure_clip_offset.py` /
+  `sample_cpu.py` + README）。不进安装包（`build.extraResources` 未映射该目录）。实测：
+  两路偏移 2.0s 的测试流并发录 15s → 互相关 **+2.000s / score 0.89**，与工具包声称一致。
+  `sample_cpu.py` 顺带修掉一个真 bug：它在 `main()` 里硬读 `sys.argv`，`--help` 直接 `IndexError`。
+- **开发私网放行开关（BUG-10 第 3 条）**：新增 `lsc/platforms/url_policy.py::dev_private_urls_allowed`，
+  由 `LSC_DEV_ALLOW_PRIVATE_URLS=1` 开启。**安全边界**：打包版一律忽略该开关，判据来自 Electron
+  主进程注入的 `LSC_PACKAGED`（取 `app.isPackaged`）——打包后的 Python 后端不是 frozen（内置解释器
+  跑源码），不能靠 `sys.frozen` 判断。守卫：`TestDevPrivateUrlEscapeHatch`（4 条）。
+  E2E 从此可以用 `http://127.0.0.1:8080/...`，不必再用 `*.127.0.0.1.nip.io` 这类 DNS 绕过。
+- **修掉一条与实现矛盾的 Windows-only 用例**：`test_is_allowed_output_dir_allows_user_drives`
+  把盘符根 `D:\` 断言为合法，而实现明确「禁止盘符根，要求至少一层子目录」。Linux 上该参数被当
+  相对文件名、realpath 后落在工作目录，于是**长期通过**；Windows 上必红。已拆成「子目录合法」
+  与「盘符根拒绝」两条，后者 `skipif(not win32)`。
+
+**基线（实测，2026-11-03）**：pytest 2272 passed / 0 failed / 1 skipped（117s）；
+覆盖率 64.90%；vitest 44 文件 557 用例全过；两个 tsc 工程 0 错误；ruff 全仓通过；`npm ci` 通过。
+
+> 计划第 1 节记录的「10 个失败 / `npm ci` 失败 / 5 个 Windows 假设用例失败」在当前 HEAD 上
+> **已不复现**（该计划基于 `dbeb707`，本分支已在其后 10 个提交）。BUG-01/02/03/04/05/06/08/10
+> 等核心缺陷仍成立，详见 `docs/baseline.md` §2.1。
+
+
 > **编号更正（2026-09-19）**：本节原先记作 `v1.0.18`。用户定下"发布线以 1 开头"后回查标签，
 > 发现 1.x 线上**已存在 `v1.5.0`（2026-07-02）**（审计报告原先的标签全集漏了它和 `v1.0.0`），
 > ⇒ `v1.0.18` 在**同线内**也是倒退，永远发不出去。本分支的下一次发版号因此定为 **v1.6.0**；

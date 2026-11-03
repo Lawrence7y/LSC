@@ -1345,23 +1345,31 @@ Electron 应用使用 `electron-builder` 进行打包：
 # 执行完整测试套件（测试时需在 CI/本地设置 QT_QPA_PLATFORM=offscreen）
 pytest -v
 
-# 检查特定模块覆盖率
-pytest -v --cov=lsc --cov-report=term
+# 覆盖率口径 = CI 同源（lsc + python-backend 一起测，地板 55%）
+pytest -v --cov=lsc --cov=python-backend --cov-report=term --cov-fail-under=55
 
-# Ruff 代码静态检查（口径 = CI 阻塞项，全仓，不是只 lsc/）
-ruff check .
+# Ruff 代码静态检查（口径 = CI 阻塞项：lsc / python-backend / tests 三处）
+ruff check lsc/ python-backend/ tests/
 
-# Mypy 静态类型校验（口径 = CI 阻塞项，覆盖 lsc + python-backend 共 105 文件）
+# Mypy 静态类型校验（CI 中仍为 advisory，未阻塞）
 mypy --show-error-codes
 ```
 
-> 本地跑这两条与 CI 必须同版本：`ruff==0.15.16`、`mypy==2.1.0`（三处钉死：
-> `ci.yml`、`.pre-commit-config.yaml`、本地）。mypy 的存量债务以
+> ⚠️ `ruff format --check` **不是**门禁项，也不应加回：本仓库从未被 ruff format 过，
+> 实测 `lsc/core` / `lsc/analyzer` / `python-backend/handlers` 三处共 36/43 个文件会被重排。
+> `core-guard.yml` 里曾有一条该检查，自写入起恒红（2026-11-03 移除）。要引入必须先单独提一次
+> 全量格式化 commit。
+
+> 本地跑这两条与 CI 必须同版本：`ruff==0.15.16`、`mypy==2.1.0`（四处钉死：
+> `ci.yml`、`core-guard.yml`、`.pre-commit-config.yaml`、本地）。mypy 的存量债务以
 > `pyproject.toml` 的"模块 × 错误码"棘轮豁免，**新代码不在豁免名单内**；
 > 清完一种就把该码从豁免里删掉。
 
 ### 13.2 前端类型与测试检查
 ```bash
+# 包管理器只允许 npm（pnpm 锁文件已于 2026-11-03 删除，D-11）
+npm ci
+
 # 静态类型非编译校验（两个工程都要过）
 npx tsc --noEmit
 npx tsc --noEmit --project tsconfig.electron.json
@@ -1371,10 +1379,30 @@ npm test
 ```
 
 > `src/i18n/coverage.test.ts` 是硬约束：源码里每个中文 `t('…')` 文案都必须在
-> `en.part.*.ts` 里有键，否则英文界面会漏出中文。**新增文案必须同时补词典**，
-> 这条以前只在本地跑、CI 从不执行。
+> `en.part.*.ts` 里有键，否则英文界面会漏出中文。**新增文案必须同时补词典**。
+> （2026-11-03 起该守卫真正在 CI 执行：`frontend-tests` job 此前声称存在但实际未写入
+> `ci.yml`，557 条用例从不运行。）
 
-### 13.3 本地调试与日志定位
+### 13.3 E2E 验证工具（`tools/e2e/`）
+
+| 脚本 | 用途 |
+| :--- | :--- |
+| `make_test_streams.py` | 生成 N 路「已知偏移」本地 HLS 测试流并起 HTTP 服务 |
+| `measure_clip_offset.py` | 音频互相关测同组切片残余偏移，超阈值退出码 1 |
+| `sample_cpu.py` | 按进程类别采样 CPU / RSS，用于优化前后对比 |
+
+本地测试流走回环地址，会被 SSRF 防线拦下。**用放行开关，不要用 nip.io 绕过**：
+
+```bash
+LSC_DEV_ALLOW_PRIVATE_URLS=1 npm run dev
+```
+
+该开关**只在非打包构建生效**：Electron 主进程向后端注入 `LSC_PACKAGED`（取 `app.isPackaged`），
+打包版一律忽略。实现 `lsc/platforms/url_policy.py::dev_private_urls_allowed`；
+守卫 `tests/test_platform_url_policy.py::TestDevPrivateUrlEscapeHatch`。
+`tools/e2e/` **不打包**（`build.extraResources` 未映射它）。
+
+### 13.4 本地调试与日志定位
 *   **前端渲染进程控制台**：`Ctrl + Shift + I` 唤出 Chrome DevTools。
 *   **本地日志存储绝对路径**：
     *   Windows 后端：`%APPDATA%\lsc-electron\logs\backend.log` 滚动日志。
