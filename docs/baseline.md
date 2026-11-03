@@ -779,3 +779,36 @@ export completed: duration=2.50s size=0.17MB
 | pytest | 2479 passed / 1 skipped（+15） |
 | vitest | 55 files / 636 tests（+5） |
 | ruff / tsc | 全绿 |
+
+### 21.11 MNT-01 推进（2026-11-04）
+
+`room_handler.py` 的 `@server.on` 从 **29 降到 13**，行数 10,984 → 10,538，
+新抽出 5 个模块（合计 831 行）：
+
+| 新模块 | 行数 | 迁出的消息 | 特征测试 |
+|---|---|---|---|
+| `room_ops_handlers.py` | 213 | `set_mark_in/out`、`toggle_play_pause`、`get_disk_usage`、`get_system_stats`、两条回看弃用桩 | 13 条 |
+| `settings_handlers.py` | 103 | `get_settings`、`save_settings` | 13 条 |
+| `dependency_handlers.py` | 137 | `check_dependencies` | 9 条 |
+| `room_list_handlers.py` | 195 | `get_rooms`、`refresh_room_status`、`validate_room_url(s)` | 13 条 |
+| `preview_clock_handlers.py` | 183 | `seek`、`set_preview_clock` | 17 条 |
+
+**流程**：每块都**先补特征测试再搬**（65 条），拆完原样通过。
+搬的是"注册位置"，不是行为 —— 依赖全部走参数注入。
+
+**没有搬的**：`enable_preview`（913 行）。它引用约 50 个闭包辅助函数
+（`_handle_mse_preview` / `_push_mse_segment` / `_on_mse_error` /
+`_preview_stream_registry` / 各种 `_set_*` / `_clear_*` / `_stop_*`），
+硬拆的回归面远大于收益。这是**明确的取舍**，不是遗漏。
+
+**顺带收口的一处耦合**：`save_settings` 需要清 settings 缓存，而
+"清缓存 + 清 mtime"必须成对（只清缓存会让 `load_settings` 命中
+mtime 相等捷径返回 None 并永久卡死）。原来这个约束只活在一行注释里，
+现收成 `invalidate_settings_cache()` 单一入口再注入。
+
+**遇到的两类搬迁陷阱**（都靠特征测试抓到或规避）：
+
+1. `_expand_user_path` / `get_disk_usage_info` 定义在 `room_handler` 内部，
+   子模块直接 `from ... import` 会失败 —— 改成注入。
+2. `_validate_room_url_candidate` 依赖 `redact_url` / `redact_text`，它们在
+   `lsc.platforms.redaction` 而不是 `lsc.utils.redaction`（我第一次写错了路径）。
