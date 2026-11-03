@@ -349,6 +349,70 @@ def register_recording_handlers(
             'finalization_state': 'completed' if success else 'error',
         }
 
+    @server.on('stop_recording_batch')
+    async def handle_stop_recording_batch(data):
+        """批量停止：**一次**编排调用停多个房间（REC-01）。
+
+        为什么需要它：WS 连接是**串行处理消息**的（server.py 的 `await dispatch`），
+        而单个 `stop_recording` 会 `await run_in_threadpool(manager.call(...))`。
+        前端虽然一次性发出 6 个 `stop_recording`，它们在服务端仍是逐个执行的，
+        每个都要等编排线程把该房停完 —— 实测每路约 4 秒，6 路就是 24 秒。
+
+        这里把「停 N 个房」合并成**一次** `manager.call`：编排线程内逐个停，
+        但只付一次队列往返，且不与其他消息交错排队。仍然遵循
+        §11.3「不要在编排线程里阻塞等待 FFmpeg 退出」—— 用的是
+        `stop_recording_async`，FFmpeg 清理在后台线程。
+
+        请求：``{room_ids: [str]}``
+        响应：``{success: bool, stopped: [str], failed: [str]}``
+        """
+        room_ids = data.get('room_ids') if isinstance(data, dict) else None
+        if not isinstance(room_ids, list) or not room_ids:
+            return {'success': False, 'error': 'room_ids is required'}
+        ids = [str(r) for r in room_ids if r][:32]
+
+        def _stop_all() -> dict[str, bool]:
+            results: dict[str, bool] = {}
+            for rid in ids:
+                try:
+                    results[rid] = bool(manager.stop_recording_async(rid))
+                except Exception as exc:  # noqa: BLE001 - 单房失败不影响其余
+                    _log.warning("批量停止：房间 %s 失败: %s", rid, exc)
+                    results[rid] = False
+            return results
+
+        try:
+            results = await asyncio.get_running_loop().run_in_executor(
+                bridge_executor,
+                lambda: bridge.manager.call(_stop_all, timeout=30.0),
+            )
+        except Exception as exc:
+            _log.error("批量停止异常: %s", exc)
+            return {'success': False, 'error': humanize_error(str(exc))}
+
+        stopped = [rid for rid, ok in results.items() if ok]
+        failed = [rid for rid, ok in results.items() if not ok]
+
+        with recording_history_lock:
+            now = datetime.now()
+            for record in recording_history:
+                if record.get('room_id') in stopped and 'end_time' not in record:
+                    record['end_time'] = now.isoformat()
+                    try:
+                        start = datetime.fromisoformat(record['start_time'])
+                        duration = (now - start).total_seconds()
+                        record['duration'] = (
+                            f"{int(duration // 3600):02d}:"
+                            f"{int((duration % 3600) // 60):02d}:{int(duration % 60):02d}"
+                        )
+                    except (ValueError, TypeError):
+                        pass
+            save_recording_history(recording_history)
+
+        broadcast_rooms(force=True)
+        _log.info("批量停止完成: stopped=%d failed=%d", len(stopped), len(failed))
+        return {'success': not failed, 'stopped': stopped, 'failed': failed}
+
     @server.on('repair_recording')
     async def handle_repair_recording(data):
         """修复录制文件（moov atom 不完整）。"""

@@ -991,6 +991,20 @@ export default function Workbench() {
         message.error(t('停止录制失败：{err}', { err: data?.error || t('未知错误') }))
       }
     }))
+    // REC-01：批量停止只回一条汇总响应，按失败数给反馈。
+    unsubs.push(on('stop_recording_batch_response', (data: {
+      success?: boolean; stopped?: string[]; failed?: string[]; error?: string
+    }) => {
+      const stopped = data?.stopped?.length ?? 0
+      const failed = data?.failed?.length ?? 0
+      if (data?.error) {
+        message.error(t('批量停止失败：{err}', { err: data.error }))
+      } else if (failed > 0) {
+        message.warning(t('已停止 {stopped} 个房间，{failed} 个失败', { stopped, failed }))
+      } else {
+        message.success(t('已停止 {count} 个房间的录制', { count: stopped }))
+      }
+    }))
 
     // MSE 断流：按 reason 分层——仅 offline 停录并提示下线，网络类错误只提示预览异常
     unsubs.push(on('mse_error', (data: { room_id?: string; error?: string; reason?: string }) => {
@@ -1292,9 +1306,14 @@ export default function Workbench() {
       cancelText: t('取消'),
       okButtonProps: { danger: true },
       onOk: () => {
-        recordingRooms.forEach(r => {
-          send('stop_recording', { room_id: r.room_id })
-        })
+        // REC-01：多房时用**一条**批量消息，而不是并发发 N 条 stop_recording。
+        // WS 连接是串行处理消息的（server.py 的 await dispatch），N 条 stop 会
+        // 在服务端逐个执行、每个都要等编排线程把该房停完 —— 实测每路约 4 秒。
+        if (recordingRooms.length > 1) {
+          send('stop_recording_batch', { room_ids: recordingRooms.map(r => r.room_id) })
+        } else {
+          send('stop_recording', { room_id: recordingRooms[0].room_id })
+        }
       },
     })
   }, [send, modal])

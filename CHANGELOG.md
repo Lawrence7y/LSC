@@ -2,6 +2,27 @@
 
 ## v1.6.0 (计划中，2026-09-18 起在本分支累积)
 
+### 修复（P2 · 阶段 6 起步：REC-01 批量停止并行）
+
+计划 REC-01。**根因与计划描述不同**，计划说「批量停止是串行的」，实测发现：
+
+前端**已经是并发发送** N 条 `stop_recording`。真正串行的是**服务端** ——
+`server.py` 的 `await dispatch(message)` 逐条处理 WS 消息（注释写明「handlers
+非阻塞所以串行不卡」），但 `handle_stop_recording` 里有
+`await run_in_threadpool(manager.call(...))`，这是**阻塞等待**。于是 N 条 stop
+在服务端逐个执行，每个都要等编排线程把该房停完 —— 计划实测每路约 4 秒。
+
+修法：新增 `stop_recording_batch` 消息，把「停 N 个房」合并成**一次**
+`manager.call`。编排线程内逐个停，但只付一次队列往返，且不与其他消息交错排队。
+仍遵循 §11.3「不要在编排线程里阻塞等待 FFmpeg 退出」—— 用的是
+`stop_recording_async`，FFmpeg 清理在后台线程。
+
+前端多房时改发一条批量消息，单房仍走原路径；新增 `stop_recording_batch_response`
+按失败数给反馈。
+
+守卫：`tests/test_rec01_batch_stop.py`（5 条），其中一条断言**批量 handler 里
+只出现一次 `bridge.manager.call`** —— 防止有人改回逐个调用。
+
 ### 精简（P2 · 阶段 5 第三批：S-13 平台分级 / S-16 设置项 / S-20 文档）
 
 **S-13 平台分级（完成，按 D-02 推荐）**
