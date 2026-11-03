@@ -561,3 +561,66 @@ queue_export (export_handlers) → orchestrator.start_export
 
 **S-18 关键事实**：`dvr_mirror_enabled=True` 只在 `StreamCapture` 路径生效；
 共享进样零 `dvr` 代码。生产下该开关空转。
+
+## 21. 阶段完成度总账（2026-11-04）
+
+### 21.1 计划八阶段对照
+
+| 阶段 | 状态 | 说明 |
+|---|---|---|
+| 0 安全网 | ✅ 完成 | npm 统一、CI 补 frontend-tests、两条恒红闸、tools/e2e、baseline |
+| 1 P0 修复 | ✅ 完成 | BUG-01 / 02 / 03 全部修复并验证 |
+| 2 编码器与导出 | ✅ 完成 | encoder_caps、codec_map 合一、预设修正、S-06（按实情收敛） |
+| 3 安全与依赖 | ⚠️ 部分 | BUG-10 / SEC-01 / SEC-02 完成；SEC-03 只评估（无法验证）；SEC-04/05/06 未做 |
+| 4 UI 补充 | ✅ 完成 | 20 项全部处理（13 项修复、5 项早已完成、2 项需视觉判断） |
+| 5 低风险精简 | ✅ 完成 | S-03（无可删）/ 04（前提失效）/ 05 / 13 / 16 / 19 / 20 / 21 |
+| 6 性能与架构 | ⚠️ 部分 | REC-01 / ENG-08 完成；BUG-07/08、S-08/09 需真机或决策 |
+| 7 可维护性 | ❌ 未做 | MNT-01/02/03 都是巨型函数拆分，需持续投入 |
+
+### 21.2 未完成项与卡点
+
+| 条目 | 卡点 |
+|---|---|
+| BUG-07 预览直通 | 验收要求 CPU 87%→10%，需真机 `sample_cpu.py` 闭环 |
+| BUG-08 PTS 锚定 | 验收要求切片残余 ≤100ms，需多路真机录制 |
+| S-08 只留共享拉流 | 需先重跑多路录制 E2E；`StreamCapture` 是回退路径不能盲删 |
+| S-09 管线二选一 | 需 D-03 决策 + 真平台验收 |
+| SEC-03 Electron 升级 | 需打包环境与干净 Windows 安装验证 |
+| SEC-04/05/06 | WS Origin / `_isSafePath` 白名单 / electron shim，未做 |
+| MNT-01/02/03 | 巨型文件拆分，属持续工作 |
+| **真实窗口截图对比** | **全阶段 4 一次都没做** —— 本会话无 Electron 运行环境 |
+
+### 21.3 最终质量门禁
+
+```
+pytest     2438 passed / 0 failed / 1 skipped
+vitest     51 文件 / 612 用例
+tsc        两个工程各 0 错误
+ruff       lsc/ python-backend/ tests/ tools/ scripts/ 全通过
+npm ci     通过
+```
+
+### 21.4 本轮新增守卫一览
+
+| 文件 | 条数 | 守什么 |
+|---|---|---|
+| `test_shared_ingest_posix_partial_write.py` | 4 | BUG-02 部分写入 / flush EAGAIN |
+| `test_timeline_service.py`（新增类） | 5 | BUG-03 clip_ready 更新通知 |
+| `test_clip_snapshot_handlers.py`（新增类） | 3 | BUG-03 timeline_updated 广播 |
+| `test_dependency_gate_bug01.py` | 19 | BUG-01 门禁 / 版本 / 失败分类 |
+| `test_encoder_caps_and_export_profile.py` | 41 | 阶段 2 编码器与预设 |
+| `test_export_entry_convergence.py` | 9 | PR-2.2 导出入口契约 |
+| `test_platform_url_policy.py`（新增类） | 8 | BUG-10 SSRF |
+| `test_cookie_security.py` | 19 | SEC-01/02 |
+| `uiPhase4Guards.test.ts` | 13 | UI-01/02/03/06/09/13/15 |
+| `uiPhase4bGuards.test.ts` | 14 | UI-10/14/16/20 |
+| `uiPhase4cGuards.test.ts` | 14 | UI-07/08/12/17 |
+| `test_phase5_slimming.py` | 11 | S-19/S-21 脚本与打包 |
+| `test_phase5_platform_and_settings.py` | 11 | S-13/S-16 |
+| `test_phase5_docs.py` | 9 | S-20 文档结构 |
+| `test_rec01_batch_stop.py` | 5 | REC-01 |
+| `startupNoise.test.ts` | 5 | ENG-08 |
+| `test_version_single_source.py` | 2 | ENG-02 |
+| `test_phase6_pipeline_and_shared_ingest.py` | 14 | S-08/09/17/18 |
+| `muteSyncGuard.test.ts` | 6 | 静音同步抑制 |
+| **合计** | **约 250 条** | |
