@@ -24,7 +24,7 @@
 
 | 项 | 基线（本次实测） | 说明 |
 |---|---|---|
-| `pytest` | **2422 passed / 0 failed / 1 skipped**（187s） | 阶段 0 基线 2272 → BUG-02 +9 → BUG-03 +8 → BUG-01 +19 → 阶段 2 +41，1 条修正 |
+| `pytest` | **2431 passed / 0 failed / 1 skipped**（164s） | 阶段 0 基线 2272 → BUG-02 +9 → BUG-03 +8 → BUG-01 +19 → 阶段 2 +41，1 条修正 |
 | Python 覆盖率 | **64.90%**（29700 语句 / 10425 未覆盖） | 合并 `--cov=lsc --cov=python-backend`；`room_handler.py` 40%、`room_utils.py` 18%、`main.py` 34% |
 | `vitest run` | **50 文件 / 607 用例全过**（26s） | 阶段 0 时 44/557；BUG-03 +3、BUG-01 +3、阶段 2 +3 |
 | `tsc --noEmit`（renderer） | **0 错误** | |
@@ -534,3 +534,19 @@ queue_export (export_handlers) → orchestrator.start_export
 | ENG-02 | 新增 `tests/test_version_single_source.py`：三处版本必须一致 |
 | CI | `ruff check` 扩到 `tools/ scripts/`（此前完全不在静态检查范围） |
 | 全量 | pytest **2422 passed**；vitest 51/612；ruff 通过 |
+
+### 20.3 S-08 / S-09（2026-11-04）
+
+| 条目 | 结果 |
+|---|---|
+| S-08 共享进样 | **只收敛口径**：设置页标「推荐开启」+ 写明关闭是旧模式；未删代码 |
+| S-09 平台管线 | **评估报告**（`docs/reports/platform-pipeline-legacy-vs-v2-20261104.md`）；未删模块、未改开关 |
+| 新增守卫 | `test_phase6_pipeline_and_shared_ingest.py`（9） |
+| 全量 | pytest **2431 passed**；vitest 51/612；ruff 通过 |
+
+**S-08 不能删的关键事实**：`StreamCapture` 是共享进样**失败时的回退路径**，
+不是独立模式专属。删掉"独立模式分支"会让共享进样失败后无路可走。
+
+**S-09 的关键事实**：7 个 `_v2` 开关里只有总闸是 False，其余 6 个全是 True；
+`ingest_supervisor_v2` 还不受总闸约束（生产开着）。「V2 默认关闭」这句话
+只对解析/候选/租约链成立。

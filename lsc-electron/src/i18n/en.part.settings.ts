@@ -57,6 +57,8 @@ export const enPartSettings: Record<string, string> = {
   '未能从浏览器读取到 Cookie': 'Could not read cookies from the browser',
   '自动（按本机能力选择）': 'Auto (detect on this machine)',
   '自动（探测最快可用）': 'Auto (pick the fastest available)',
+  '共享进样（推荐开启）': 'Shared ingest (recommended)',
+  '预览与录制共用一条上游连接，节省显存与 CDN 连接数。关闭后每路预览/录制各自建立连接（旧模式，仅在排查兼容性问题时使用）': 'Preview and recording share one upstream connection, saving VRAM and CDN connections. When off, each preview/recording opens its own connection (legacy mode; use only for compatibility troubleshooting)',
   'DirectML（Windows GPU）': 'DirectML (Windows GPU)',
   '首选与实际情况：{actual}': 'Preference and reality: {actual}',
   '自动选择 {codec}': 'Auto-selected {codec}',

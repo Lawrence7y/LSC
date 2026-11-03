@@ -208,6 +208,13 @@ WebSocket 统一绑定在 `localhost`，主端口为 `9876`（`main.py` 显式�
 
 > [!NOTE]
 > **V2 解析管线（feature-gated）**：`lsc/platforms/` 另有一套候选/探测/租约模型（`resolver.py` + `models.py` + `probe.py` + `lease_manager.py`），使用完整 typed `FailureKind` 失败分类（`failure.py`）。由 `config.py: platform_pipeline_v2_enabled` 控制（**默认 `False`**，生产实际走 legacy `parse_stream`），启用 V2 时对外错误码仍归一化为上述四类。
+>
+> ⚠️ **「V2 默认关闭」只对解析/候选/租约这条链成立**。6 个子开关的默认值如下（2026-11-04 实测）：
+> `unified_resolver_v2` / `media_probe_v2` / `stream_lease_v2` / `ingest_supervisor_v2` /
+> `segmented_recording_v2` / `runtime_events_v2` **全部为 `True`**，且只有 `unified_resolver_v2`
+> 等解析类受总闸约束。**`ingest_supervisor_v2` 走 `_pipeline_component_enabled()`，
+> 不受总闸约束，生产里是开着的**（`orchestrator.py` 4 处调用）。
+> 评估与删除边界见 `docs/reports/platform-pipeline-legacy-vs-v2-20261104.md`。
 
 ---
 

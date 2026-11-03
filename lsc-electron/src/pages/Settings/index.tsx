@@ -870,8 +870,10 @@ export default function Settings() {
               />
             </SettingsRow>
             <SettingsRow
-              label={t('共享进样')}
-              description={t('预览与录制共用同一进程，节省近 50% 系统显存')}
+              label={t('共享进样（推荐开启）')}
+              // 必须是一个完整的字符串字面量：i18n 覆盖测试按 `t('…')` 抽键，
+              // 用 `+` 拼接时只会抓到前半句（实测漏翻）。
+              description={t('预览与录制共用一条上游连接，节省显存与 CDN 连接数。关闭后每路预览/录制各自建立连接（旧模式，仅在排查兼容性问题时使用）')}
             >
               <ToggleSwitch
                 checked={!!settings.shared_ingest_enabled}

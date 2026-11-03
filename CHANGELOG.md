@@ -2,6 +2,48 @@
 
 ## v1.6.0 (计划中，2026-09-18 起在本分支累积)
 
+### 精简（P2 · S-08 共享进样开关口径 / S-09 管线评估报告）
+
+**S-08：只收敛口径，不删代码**
+
+计划 S-08 要「只留共享拉流，删掉独立双进程路径和开关」。核实后发现**不能直接删**：
+
+- `StreamCapture` **不是**独立模式专属 —— 它是 `recording_service` 里共享进样失败时的
+  **回退路径**（`falling back to StreamCapture`）。删掉"独立模式分支"会让共享进样
+  一旦失败就无路可走。
+- 计划的删除前提是「BUG-02 已修复，且 Windows 和 Linux 上 30 分钟 E2E 都稳定」。
+  BUG-02 代码已修、Linux soak 也做过，但**还没有在 30 分钟 soak 之后重跑完整的
+  多路录制 E2E**。
+
+本轮只做不改变行为的部分：设置页把开关标为「共享进样（推荐开启）」，描述写明
+关闭后是「旧模式，仅在排查兼容性问题时使用」。默认值本来就是 `True`，
+`_apply_shared_ingest_from_settings` 的回填逻辑保持不动 —— 老用户设了 `false` 照常生效。
+
+**S-09：评估报告（第一步）**
+
+新增 `docs/reports/platform-pipeline-legacy-vs-v2-20261104.md`。**核心澄清：
+「V2 默认关闭」只对解析/候选/租约那条链成立。**
+
+实测 7 个 `_v2` 开关的默认值：
+
+| 开关 | 默认 |
+|---|---|
+| `platform_pipeline_v2_enabled`（总闸） | **False** |
+| `unified_resolver_v2` / `media_probe_v2` / `stream_lease_v2` | **True** |
+| `ingest_supervisor_v2` / `segmented_recording_v2` / `runtime_events_v2` | **True** |
+
+`ingest_supervisor_v2` 走 `_pipeline_component_enabled()`，**不受总闸约束，
+生产里是开着的**（`orchestrator.py` 4 处调用）。把它当成"V2 的一部分"一起删，
+会让进样监督与恢复整体失效 —— 这是评估里最需要说清的一条。
+
+报告给出删除边界（legacy 链 vs 2,310 行 V2 链 vs 生产开着的 V2 组件）与建议
+（倾向保留 V2、删 legacy），但**二选一执行需要 D-03 决策 + 真机验收，本轮不做**。
+CLAUDE.md §4.3 同步补了这段澄清。
+
+**守卫**：`tests/test_phase6_pipeline_and_shared_ingest.py`（9 条），
+钉住「总闸关 / 子开关开」「ingest_supervisor_v2 不得被当成 V2 一并删」
+「StreamCapture 回退必须保留」三件事。
+
 ### 工程（阶段 6 收尾：版本单一来源守卫 + CI lint 扩面）
 
 - **ENG-02 版本号一致性守卫**：`pyproject.toml` / `lsc-electron/package.json` /
