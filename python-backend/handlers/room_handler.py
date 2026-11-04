@@ -5391,62 +5391,6 @@ def register_room_handlers(server, bridge):
             except Exception as exc:
                 _log.warning("NVENC precheck failed: %s", exc)
         asyncio.get_running_loop().run_in_executor(None, _precheck_nvenc)
-    @server.on('set_preview_quality')
-    async def handle_set_preview_quality(data):
-        """保存预览画质并立即重启预览以生效（支持录制中切换）。"""
-        room_id = data.get('room_id')
-        quality = data.get('quality')
-        if not room_id or not quality:
-            return {'success': False, 'error': 'room_id and quality are required'}
-        _quality_map = {
-            'original': '原画', 'hd': '高清', 'sd': '标清', 'ld': '流畅',
-            'high': '高清', 'medium': '标清', 'low': '流畅',
-            '原画': '原画', '高清': '高清', '标清': '标清', '流畅': '流畅',
-        }
-        quality = _quality_map.get(quality, quality)
-        _log.info("保存预览画质: room_id=%s, quality=%s", room_id, quality)
-        # 1. 保存到全局 settings
-        settings = load_settings()
-        settings['preview_quality'] = quality
-        save_settings(settings)
-        # 2. 更新 room.preview_quality（前端可感知当前画质）
-        def _set_room_quality():
-            room = manager.get_room(room_id)
-            if room is not None:
-                room.preview_quality = quality
-            return room is not None
-        try:
-            await asyncio.get_running_loop().run_in_executor(
-                _bridge_executor, lambda: bridge.manager.call(_set_room_quality)
-            )
-        except Exception as exc:
-            _log.warning("更新 room.preview_quality 失败: room_id=%s, error=%s", room_id, exc)
-        # 3. 如果预览正在运行，重启预览以应用新画质
-        def _check_preview():
-            room = manager.get_room(room_id)
-            if room is not None:
-                return room.preview_enabled and room.is_connected
-            return False
-        try:
-            was_preview_enabled = await asyncio.get_running_loop().run_in_executor(
-                _bridge_executor, lambda: bridge.manager.call(_check_preview)
-            )
-        except Exception:
-            was_preview_enabled = False
-        if was_preview_enabled:
-            _log.info("重启预览以应用新画质: room_id=%s, quality=%s", room_id, quality)
-            # 停止预览（等 stop 完成再启动，消除竞态）
-            try:
-                await _handle_mse_preview(server, manager, room_id, False, {'mode': 'mse'})
-            except Exception as exc:
-                _log.warning("停止预览失败(画质切换): room_id=%s, error=%s", room_id, exc)
-            # 重新启动预览（force_restart=True 确保录制中也重启 FFmpeg）
-            try:
-                await _handle_mse_preview(server, manager, room_id, True, {'mode': 'mse'}, force_restart=True)
-            except Exception as exc:
-                _log.error("重启预览失败: room_id=%s, error=%s", room_id, exc)
-        _broadcast_rooms()
-        return {'success': True}
     @server.on('enable_preview')
     async def handle_enable_preview(data):
         """开启/关闭房间预览（支持 qt / electron / mse 模式）。"""
@@ -9952,6 +9896,17 @@ def register_room_handlers(server, bridge):
     # 与 CLAUDE.md §11.4 禁止的"每个处理器各自在函数体内 import"不是一回事。
     from handlers.credential_handlers import register_credential_handlers
     register_credential_handlers(server, log=_log)
+    from handlers.preview_quality_handlers import register_preview_quality_handlers
+    register_preview_quality_handlers(
+        server,
+        bridge=bridge,
+        manager=manager,
+        bridge_executor=_bridge_executor,
+        broadcast_rooms=_broadcast_rooms,
+        load_settings=load_settings,
+        save_settings=save_settings,
+        handle_mse_preview=_handle_mse_preview,
+    )
     from handlers.clip_management_handlers import register_clip_management_handlers
     register_clip_management_handlers(
         server,

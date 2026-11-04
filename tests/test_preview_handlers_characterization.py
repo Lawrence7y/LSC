@@ -139,61 +139,12 @@ def test_set_preview_quality_requires_both_fields(monkeypatch) -> None:
         assert 'room_id and quality' in result['error']
 
 
-def test_set_preview_quality_normalizes_aliases(monkeypatch) -> None:
-    """英文别名要归一成中文档位 —— 前端/旧数据都可能传英文。"""
-    room = _room()
-    manager = _make_manager(room)
-    server, _ = _register(monkeypatch, manager)
-
-    saved: dict = {}
-    from handlers import room_handler as rh
-    monkeypatch.setattr(rh, 'load_settings', lambda: {})
-    monkeypatch.setattr(rh, 'save_settings', lambda s: saved.update(s))
-
-    asyncio.run(server.handlers['set_preview_quality']({'room_id': 'room-1', 'quality': 'hd'}))
-    assert saved.get('preview_quality') == '高清'
-    assert room.preview_quality == '高清'
-
-    asyncio.run(server.handlers['set_preview_quality']({'room_id': 'room-1', 'quality': 'ld'}))
-    assert saved.get('preview_quality') == '流畅'
-
-
-def test_set_preview_quality_unknown_value_passes_through(monkeypatch) -> None:
-    """不在映射表里的值原样保留 —— 不静默改成默认档。"""
-    room = _room()
-    manager = _make_manager(room)
-    server, _ = _register(monkeypatch, manager)
-
-    saved: dict = {}
-    from handlers import room_handler as rh
-    monkeypatch.setattr(rh, 'load_settings', lambda: {})
-    monkeypatch.setattr(rh, 'save_settings', lambda s: saved.update(s))
-
-    asyncio.run(server.handlers['set_preview_quality']({'room_id': 'room-1', 'quality': '超清'}))
-    assert saved.get('preview_quality') == '超清'
-
-
-def test_set_preview_quality_survives_orchestrator_error(monkeypatch) -> None:
-    """更新 room 对象失败只记日志，不影响 settings 已保存这一结论。"""
-    manager = _make_manager(_room())
-
-    def _boom(fn, *a, **kw):
-        raise RuntimeError('busy')
-
-    manager.call = _boom
-    server, _ = _register(monkeypatch, manager)
-
-    saved: dict = {}
-    from handlers import room_handler as rh
-    monkeypatch.setattr(rh, 'load_settings', lambda: {})
-    monkeypatch.setattr(rh, 'save_settings', lambda s: saved.update(s))
-
-    result = asyncio.run(server.handlers['set_preview_quality']({'room_id': 'room-1', 'quality': '高清'}))
-    assert saved.get('preview_quality') == '高清'
-    # 不因编排器忙碌而把整次请求判失败
-    assert 'success' not in result or result.get('success') is not False
-
-
+#
+# MNT-01（2026-11-04）：`set_preview_quality` 的三条（别名归一 / 未知值透传 /
+# 编排器报错不影响保存）已迁到
+# `tests/test_preview_quality_handlers_characterization.py`，判据不变且更完整
+# （新增"先停再启""force_restart""预览没开不重启""房间已不存在仍保存"）。
+# 这里不再重复，避免两处漂移。
 # ── get_disk_usage ──────────────────────────────────────────────────
 #
 # MNT-01（2026-11-04）：`get_disk_usage` 已随标记/播放控制/系统统计一组
