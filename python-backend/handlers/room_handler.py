@@ -9947,41 +9947,25 @@ def register_room_handlers(server, bridge):
             )
     # ── 切片精修 handlers ──────────────────────────────────────────
     _clip_refine_state: dict[str, dict[str, Any]] = {}  # { round_key: { status, start, end, room_ids } }
-    @server.on('delete_clip')
-    async def handle_delete_clip(data):
-        """删除已入列切片：从权威快照移除并记 tombstone，防止 OCR upsert 复活。"""
-        room_id = data.get('room_id', '')
-        round_key = data.get('round_key', '') or data.get('clip_id', '')
-        if not room_id or not round_key:
-            return {'success': False, 'error': 'room_id 与 round_key 均不能为空'}
-        listed_key = f"{room_id}:{round_key}"
-        removed = False
-        with _analysis_jobs_lock:
-            if listed_key in _listed_clip_ids:
-                _listed_clip_ids.pop(listed_key, None)
-                removed = True
-            _listed_clip_bounds.pop(listed_key, None)
-            _bounded_clip_key_add(_deleted_clip_keys, listed_key)
-            for task_state in _continuous_tasks.values():
-                snapshots = task_state.get("listed_clips")
-                if snapshots and listed_key in snapshots:
-                    snapshots.pop(listed_key, None)
-            for job_state in _analysis_jobs.values():
-                snapshots = job_state.get("listed_clips")
-                if snapshots and listed_key in snapshots:
-                    snapshots.pop(listed_key, None)
-        # 解除精修冻结与残留状态，避免引用已删切片（room 作用域 + 裸键兼容）
-        with _refined_round_keys_lock:
-            _refined_round_keys.discard(f"{room_id}:{round_key}")
-            _refined_round_keys.discard(round_key)
-        _clip_refine_state.pop(round_key, None)
-        _log.info("删除切片: room=%s, round_key=%s, removed=%s", room_id, round_key, removed)
-        return {'success': True, 'removed': removed}
     # ── 职责域子模块注册（拆分自 room_handler，保持 WebSocket 路由不变）──
     # 这里刻意用函数级 import：子模块与 room_handler 互相引用，提到模块级会成环。
     # 与 CLAUDE.md §11.4 禁止的"每个处理器各自在函数体内 import"不是一回事。
     from handlers.credential_handlers import register_credential_handlers
     register_credential_handlers(server, log=_log)
+    from handlers.clip_management_handlers import register_clip_management_handlers
+    register_clip_management_handlers(
+        server,
+        analysis_jobs_lock=_analysis_jobs_lock,
+        listed_clip_ids=_listed_clip_ids,
+        listed_clip_bounds=_listed_clip_bounds,
+        deleted_clip_keys=_deleted_clip_keys,
+        bounded_clip_key_add=_bounded_clip_key_add,
+        continuous_tasks=_continuous_tasks,
+        analysis_jobs=_analysis_jobs,
+        refined_round_keys_lock=_refined_round_keys_lock,
+        refined_round_keys=_refined_round_keys,
+        clip_refine_state=_clip_refine_state,
+    )
     from handlers.room_ops_handlers import register_room_ops_handlers
     register_room_ops_handlers(
         server,
