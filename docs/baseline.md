@@ -979,3 +979,64 @@ get_system_stats: shared=2 sinks=2 preview=2
 | pytest | 2573 passed / 1 skipped |
 | vitest | 58 files / 672 tests |
 | ruff / tsc | 全绿 |
+
+### 21.15 MNT-01 收尾（2026-11-04 下午）
+
+`room_handler.py` 的 `@server.on` 从 **29 降到 2**（-93%），行数 10,984 → 10,121。
+
+本轮新增的 6 个模块：
+
+| 模块 | 行数 | 迁出 |
+|---|---|---|
+| `room_lifecycle_handlers.py` | 429 | `add_room` / `connect_room` / `disconnect_room` / `remove_room` / `save_rooms` |
+| `mse_backpressure_handlers.py` | 117 | `mse_backpressure` + **状态本身**（三张表 + 锁） |
+| `preview_quality_handlers.py` | 127 | `set_preview_quality` |
+| `clip_management_handlers.py` | 94 | `delete_clip` |
+| `clip_preview_handlers.py` | 95 | `render_clip_preview` |
+| `mse_init_handlers.py` | 71 | `request_mse_init` |
+
+#### 这一轮里唯一一次"不只是搬迁"的改动
+
+`disconnect_room` 与 `remove_room` 的时间轴软失效判据此前是**逐字复制**的
+（`remove_room` 照着 `disconnect_room` 抄）。合并成 `resolve_timeline_action()`：
+
+| 情况 | 处置 |
+|---|---|
+| 参考房 | 整组失效 |
+| 非参考房，剩余 < 2 | 仍然失效 |
+| 非参考房，剩余 **≥ 2** | **保留公共轴**，只移出对齐组 |
+
+合并的理由是防漂移 —— 任何一边改了判据（比如把 `< 2` 改成 `< 1`）都不报错，
+而用户侧的差别是「断一个非参考房，公共轴该不该毁」。行为未变，15 条既有
+特征测试原样通过。
+
+顺带收口两套并存的 reason 命名：`invalidate_timeline` 收
+`reference_disconnected:` / `rooms_below_minimum:`，返回给调用方的
+`reason` 是 `reference_room_disconnected` / `insufficient_rooms`。
+
+#### 明确不拆的两个
+
+| handler | 行数 | 原因 |
+|---|---|---|
+| `enable_preview` | 913 | 引用约 50 个闭包辅助函数（`_handle_mse_preview` / `_push_mse_segment` / `_on_mse_error` / `_preview_stream_registry` / 各种 `_set_*` `_clear_*` `_stop_*`），硬拆回归面远大于收益 |
+| `on_connect` | ~60 | 推送初始房间快照，与 `_continuous_tasks` 等全局状态直连 |
+
+#### 搬迁中反复踩到的三类坑（都靠特征测试兜住）
+
+1. **守卫测试按源码位置切**：`split("async def handle_xxx", 1)[1]` 在 handler
+   搬走后 `IndexError`。全部改成查新位置并注明"判据不变"；其中
+   `test_frontend_stability_guards` 的 MSE 事件名契约**扩大**到扫整个
+   `handlers/` 目录 —— 比原来更强。
+2. **heredoc 把 `\n` 变成真换行**：写测试文件时 `"\n".join(...)` 被 shell
+   展开成断行字符串，两次导致语法错误。改用 Edit 精确改。
+3. **`bridge.manager.call` 的 mock 签名**：真实实现会把参数转发给 `fn`，
+   而 `SimpleNamespace(call=lambda fn, *a, **kw: fn())` 会吞掉参数 ——
+   `manager.remove_room` 这类带参调用立刻 `TypeError`。
+
+#### 测试规模
+
+| 套件 | 数值 |
+|---|---|
+| pytest | 2643 passed / 1 skipped |
+| vitest | 58 files / 672 tests |
+| ruff / tsc | 全绿 |

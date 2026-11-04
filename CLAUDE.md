@@ -52,7 +52,27 @@ LSC 是一个多直播间录制切片系统，支持最多 **12路并发录制**
     *   `handlers/room_handler.py`：房间/录制/对齐/导出队列/持续分析等主 handler。
     *   `handlers/timeline_handlers.py`：`create_clip_snapshot` / `export_clip_by_id` 等时间线精确切片。
     *   `handlers/room_ops_handlers.py`：标记（`set_mark_in/out`，含 wallclock 口径）、
-        预览播放控制、磁盘/系统统计、回看弃用桩（MNT-01 从 `room_handler` 拆出）。
+        预览播放控制与静音、磁盘/系统统计、回看弃用桩。
+    *   `handlers/room_lifecycle_handlers.py`：`add_room` / `connect_room` /
+        `disconnect_room` / `remove_room` / `save_rooms`。**断/删房间的时间轴软失效判据
+        合并在一处**（`resolve_timeline_action`）：参考房→整组失效；非参考房且剩余 <2→
+        仍失效；剩余 ≥2→保留公共轴，只移出对齐组。
+    *   `handlers/preview_quality_handlers.py`：`set_preview_quality`（写 settings →
+        写 room → **先停再启**预览 `force_restart=True` → 广播）。
+    *   `handlers/preview_clock_handlers.py`：`seek` / `set_preview_clock`
+        （§5.3 预览轴锚点的唯一写入点，9 条拒绝原因）。
+    *   `handlers/mse_init_handlers.py`：`request_mse_init`（init 段补发，解决启动竞态）。
+    *   `handlers/mse_backpressure_handlers.py`：backpressure 状态 + handler
+        （`pause` 必须记时刻，超 20s 由推送侧自愈）。
+    *   `handlers/clip_preview_handlers.py`：`render_clip_preview`（导出入/中/出三帧）。
+    *   `handlers/clip_management_handlers.py`：`delete_clip`（四处账本 + tombstone）。
+    *   `handlers/settings_handlers.py` / `dependency_handlers.py` / `room_list_handlers.py`：
+        设置读写、依赖探测、房间列表与链接校验。
+
+    > **MNT-01 进度（2026-11-04）**：`room_handler.py` 的 `@server.on` 从 **29 降到 2**，
+    > 行数 10,984 → 10,121，拆出 11 个模块（合计 1,786 行，另配 100+ 条特征测试）。
+    > **剩余 2 个明确不拆**：`enable_preview`（913 行，约 50 个闭包辅助函数，
+    > 硬拆回归面远大于收益）与 `on_connect`（推送初始房间快照）。
 *   `lsc/`：核心 Python 包，提供业务逻辑与底层驱动。
     *   `analyzer/`：高光 / 回合检测、相位调度（Valorant）、OCR/onset 等分析管线。
     *   `core/models.py`：纯 dataclass 领域模型，定义 DTO 契约。
