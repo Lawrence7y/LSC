@@ -6328,13 +6328,9 @@ def register_room_handlers(server, bridge):
         """
         from lsc.analyzer.pipeline import _deduplicate_highlights
         return _deduplicate_highlights(existing + new_hl, iou_threshold=0.6)
-    _CLIP_KEY_CACHE_MAX = 20000  # clip key 缓存上限：超限裁掉最旧一半，防长期运行无限增长
-    def _bounded_clip_key_add(cache: dict, key: str, value: Any = None) -> None:
-        """向保序 dict 缓存写入 key；超上限时裁掉最旧一半（近似 LRU）。"""
-        if len(cache) >= _CLIP_KEY_CACHE_MAX:
-            for _old_key in list(cache)[: _CLIP_KEY_CACHE_MAX // 2]:
-                cache.pop(_old_key, None)
-        cache[key] = value
+    # MNT-01：有界缓存实现与 analysis_handlers.py 的那份**逐字相同**，
+    # 已合并到 lsc.utils.bounded_cache（策略只留一处）。
+    from lsc.utils.bounded_cache import bounded_clip_key_add as _bounded_clip_key_add
     _exported_clip_ids: dict[str, None] = {}  # 已真正导出 / 入导出队列（保序、有界）
     _listed_clip_ids: dict[str, None] = {}  # 已向切片列表广播过的 room:round_key（保序、有界）
     _listed_clip_bounds: dict[str, tuple[float, float, str]] = {}  # listed_key -> (start, end, status)

@@ -34,6 +34,10 @@ from lsc.analyzer.valorant_profile import (
     resolve_valorant_profile,
 )
 from lsc.recorder.assets import RecordingAsset
+from lsc.utils.bounded_cache import (
+    CLIP_KEY_CACHE_MAX,
+    bounded_clip_key_add,
+)
 
 _log = logging.getLogger('lsc.handlers')
 
@@ -53,7 +57,7 @@ _listed_clip_bounds: dict[str, tuple[float, float, str]] = {}
 _refined_round_keys: set[str] = set()
 _refined_round_keys_lock = threading.Lock()
 
-_CLIP_KEY_CACHE_MAX = 20000
+_CLIP_KEY_CACHE_MAX = CLIP_KEY_CACHE_MAX
 
 
 @contextmanager
@@ -79,12 +83,9 @@ def _room_recording_input(room):
     yield media_path
 
 
-def _bounded_clip_key_add(cache: dict, key: str, value: Any = None) -> None:
-    """向保序 dict 缓存写入 key；超上限时裁掉最旧一半。"""
-    if len(cache) >= _CLIP_KEY_CACHE_MAX:
-        for _old_key in list(cache)[: _CLIP_KEY_CACHE_MAX // 2]:
-            cache.pop(_old_key, None)
-    cache[key] = value
+# MNT-01：有界缓存实现已合并到 lsc.utils.bounded_cache（原先这里是
+# room_handler.py 的逐字副本）。别名保持调用点不变。
+_bounded_clip_key_add = bounded_clip_key_add
 
 
 def _persist_finalization_checkpoint(
