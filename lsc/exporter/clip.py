@@ -56,6 +56,11 @@ _log = get_logger(__name__)
 
 _DEFAULT_CRF = 23
 _DEFAULT_AUDIO_BITRATE = "128k"
+
+# 导出产物的最小有效体积。低于此值只可能是「FFmpeg 成功退出但写出空容器」——
+# 实测请求超出源时长的范围会得到 262 字节的 header-only mp4。
+# 真实切片最小也有几十 KB，1 KiB 足够区分且不会误伤极短片段。
+_MIN_VALID_EXPORT_BYTES = 1024
 _DEFAULT_VSCALE = "scale=1080:1920"
 
 # 帧率比较容差：源帧率与目标差异小于此值视为相等，避免无意义的 fps 滤镜
@@ -1002,6 +1007,19 @@ class ClipExporter:
             _cleanup_tmp(tmp_output_path)
             return ExportResult(False, output_path, clip_index, safe_title,
                                 error=f"Output file vanished: {exc}")
+
+        # 空产物必须判失败（2026-11-04 实机复现）。
+        # 当请求的时间范围**完全落在源文件之外**（例如录制只有 40s 却请求
+        # 45–60s），FFmpeg 仍会"成功"退出并写出一个只有 header 的 mp4
+        # （实测 262 字节）。旧实现只检查 `isfile`，于是把这种空壳当成功产物
+        # 返回给前端 —— 用户在列表里看到"导出完成"，点开却什么都没有。
+        # 阈值取 1 KiB：真实切片最小也有几十 KB；低于这个量级只可能是空容器。
+        if os.path.getsize(output_path) < _MIN_VALID_EXPORT_BYTES:
+            _cleanup_tmp(output_path)
+            return ExportResult(
+                False, output_path, clip_index, safe_title,
+                error="导出产物为空（请求的时间范围可能超出录制文件长度）",
+            )
 
         # FFmpeg 已按 -t 精确生成目标时长，此处不再同步调用 ffprobe。
         # 在虚拟机或系统高负载时，额外探测可能阻塞最长 10 秒，导致文件已经

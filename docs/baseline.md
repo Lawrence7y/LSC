@@ -1094,3 +1094,72 @@ get_system_stats: shared=2 sinks=2 preview=2
 | vitest | 60 files / 701 tests |
 | `ruff check lsc/ python-backend/ tests/` | 通过 |
 | `tsc --noEmit`（两个工程） | 通过 |
+
+### 21.17 BUG-08 首次取得量化结果（2026-11-04 晚）
+
+前几轮卡在「没有浏览器就拿不到真实音频」。这一轮换了个思路：**合成同构 PCM**。
+
+测试流的音频是「1.7s 周期脉冲包络的粉噪声，第 k 路延迟 k×offset」。
+脚本按同样公式合成单声道 16 kHz float32 PCM，走**真实的**
+`align_preview_audio` → `align_audio_map` → `set_content_offset` 链路。
+后端只做波形互相关，不关心音频来源 —— 所以验证的是**真实对齐算法**。
+
+#### 对齐精度：通过
+
+```
+注入偏移 2.0s
+align offsets: {'9ab6ee': 2.0, 'd48196': 0.0}
+align scores:  {'9ab6ee': 1.0, 'd48196': 1.0}
+content_offset 回写: 1.9999999999821083 / 0.0
+```
+
+误差 < 1e-10 秒；最慢房间归一为 0（符合 §8.5 的跨语言约定）。
+`content_offset` 回写后与注入值一致，说明 `set_content_offset` 也正确落地。
+
+#### 切残余偏移：**未达标**
+
+```
+[e2e] snapshot clips: ['c8deab50', 'b3c902ea']     ← 真实 create_clip_snapshot 路径
+[e2e] exported: ['clip.mp4', 'clip_1.mp4']          ← 并发覆盖修复生效（两个文件都在）
+offset=+0.212s  score=0.93  阈值 0.1s  FAIL
+```
+
+| 指标 | 值 |
+|---|---|
+| 残余偏移 | **+212 ms** |
+| 判据（BUG-08 验收） | ≤ 100 ms |
+| 结论 | **未达标**（超出 2 倍） |
+
+相对的进展：文档此前记录的残余是 **1.463 s**，现在 **212 ms** —— 降了 7 倍，
+但仍未达标。
+
+#### 卡点已定位
+
+`create_clip_snapshot` 把公共轴换算成录制轴时用的是
+`recording_media_start_mono`，而残余 212 ms 的量级与
+「MSE 预览分片的帧边界对齐」相当（分片时长 1 s，帧 33 ms）。
+要压到 100 ms 以内需要改录制 sink 的时间戳记录方式（BUG-08 原本的 L 级改造），
+不是调参能解决的。
+
+**本轮不做这项改造**：它需要改动录制主路径，回归面覆盖录制/对齐/导出三条链，
+而当前没有真机多路稳定环境做完整回归。
+
+#### 顺带修掉的一个真实缺陷
+
+测量过程中发现：当请求的导出范围**完全落在录制文件之外**（录制只有 40 s，
+请求 45–60 s），FFmpeg 会"成功"退出并写出一个 **262 字节的 header-only mp4**。
+`_export_clip_impl` 只检查 `isfile`，于是把它当成功产物返回 —— 用户看到
+「导出完成」，点开什么都没有。
+
+修复：产物 < 1 KiB 判失败，错误信息点明「时间范围可能超出录制文件长度」。
+守卫 `tests/test_export_empty_output_guard.py`（4 条）。
+
+#### 脚本自身修掉的三个坑（都记在代码注释里）
+
+1. **合成 PCM 必须整段右移**：早期写法只把包络按 `t-delay` 算、载波用绝对
+   索引，两路在同一时刻的载波完全相同 ⇒ 互相关峰值恒在 0，看着像"对齐正确"，
+   实际什么都没测。
+2. **`websockets` 默认 20 s ping**：45 s warmup 期间不消费入站帧会被判
+   keepalive 超时。改 `ping_interval=None` + warmup 期间定期往返。
+3. **`get_timeline` 必须带 `timeline_id` 或 `room_id`**：传空 dict 返回 400，
+   脚本会静默退化到 `export_clip`（走不到真正的公共轴映射）。
