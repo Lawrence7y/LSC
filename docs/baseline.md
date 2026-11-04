@@ -1040,3 +1040,57 @@ get_system_stats: shared=2 sinks=2 preview=2
 | pytest | 2643 passed / 1 skipped |
 | vitest | 58 files / 672 tests |
 | ruff / tsc | 全绿 |
+
+### 21.16 重复实现合并与 MNT-03 续（2026-11-04 晚）
+
+#### 合并的两处生产代码重复
+
+| 重复 | 位置 | 风险 |
+|---|---|---|
+| `_bounded_clip_key_add` | `analysis_handlers.py` 与 `room_handler.py` **逐字相同**，常量也各写一遍 | 一边改阈值/比例，另一边的长挂机内存曲线就与它不一致，且无测试能发现 |
+| 回合身份键 | `continuous_finalization._terminal_key` 与 `valorant_plugin._candidate_merge_key` **逐字相同** | 一边改策略，同一条回合在两个账本里得到**不同身份** ⇒ 重复入列/重复导出 |
+
+两处都合并到 `lsc/utils/bounded_cache.py` 与 `lsc/analyzer/round_identity.py`，
+共 30 条用例（含"两处旧实现必须都改成 import"的结构守卫）。
+
+**顺带修掉的边界缺陷**：`_bounded_clip_key_add` 在 `max_size == 1` 时
+`limit // 2` 为 0，**裁了个空**却仍判定已裁剪 ⇒ 长度无限增长。改为
+`max(1, limit // 2)`。
+
+**一个反直觉但必须锁住的现状**：回合分桶用 `round(start / 10)`，而 Python 的
+`round(0.5)` 是**银行家舍入取偶** ⇒ `start=5.0` 落在 0 号桶而不是 1 号。
+旧 in-flight 状态是按这个行为落盘的，改成截断会让所有旧检查点的键错位。
+
+#### MNT-03 续
+
+| 抽出物 | 行数 | 用例 |
+|---|---|---|
+| `utils/dvrReplayWindow.ts` | 200 | 19 条 |
+| `utils/shortcutGuards.ts` | 62 | 10 条 |
+
+`Workbench/index.tsx` 5,269 → 5,176 行。
+
+`dvrReplayWindow` 锁住了 CLAUDE.md §8.9 的口径：**紫标画在真实缓冲起点**，
+不是「liveEdge − 用户配置时长」（后者在缓冲不足时会承诺点进去放不了的范围）。
+`resolveDvrSourceRoomId` 的 5 级选源过滤此前只能靠肉眼看紫标出不出来验证。
+
+`shortcutGuards` 锁住 UI-09 / BUG-12 修过一次的判据：多选但没点过卡片时
+**也算有目标**（旧实现要求 `size === 1`，而 Dock 上同样按钮可用）。
+
+#### 试过但放弃的两项（记录以免重复尝试）
+
+1. **按"私有函数零引用"找死代码**：判据不可靠 —— `rg --fixed-strings _name`
+   匹配不到 `self._name` / 模块内已定义的调用。实测把 `_load_config_unlocked`
+   （有 2 处调用）误判为死代码。要做得用 AST 建引用图，成本远超收益。
+2. **拆 `_continuous_analysis_loop` / `_continuous_valorant_worker`**：
+   两者分别 2,188 / 884 行，状态几乎全在闭包变量里。已改为摘出可独立测试的
+   纯判据（`continuous_scheduling.py`，20 条用例），继续深挖的收益递减。
+
+#### 门禁
+
+| 项 | 结果 |
+|---|---|
+| pytest | 2679 passed / 1 skipped |
+| vitest | 60 files / 701 tests |
+| `ruff check lsc/ python-backend/ tests/` | 通过 |
+| `tsc --noEmit`（两个工程） | 通过 |
