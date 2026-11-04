@@ -17,6 +17,7 @@ import { useAppStore } from '@/store/appStore'
 import { useKeyboardShortcuts, PLAYBACK_RATE_STEPS, type PlaybackRate } from '@/hooks/useKeyboardShortcuts'
 import { useUiPref } from '@/hooks/useUiPref'
 import { sortRooms } from '@/utils/roomSort'
+import { buildDvrReplayWindow, readRoomBufferedRange } from '@/utils/dvrReplayWindow'
 import { buildTimelineHighlights } from '@/utils/timelineHighlights'
 import { RoomCard } from './components/RoomCard'
 import { ControlBar } from './components/ControlBar'
@@ -48,8 +49,7 @@ import {
   recordingToPreviewLocal,
   resolveRecordingReviewSpan,
 } from '@/utils/timelineCoords'
-import { clampSeekToRange, computeDvrLeftEdge, isWithinSeekRange } from '@/utils/timelineWindow'
-import { normalizeReplayBufferSeconds } from '@/utils/replaySettings'
+import { clampSeekToRange, isWithinSeekRange } from '@/utils/timelineWindow'
 import type { DvrReplayWindow } from '@/components/Timeline'
 import { useTimelineViewModel } from '@/hooks/useTimelineViewModel'
 import {
@@ -137,56 +137,6 @@ function parseRoomUrlsForValidation(raw: string): { urls: string[]; error?: stri
     seen.add(duplicateKey)
   }
   return { urls }
-}
-
-function getRoomBufferedRange(roomId: string): { start: number; end: number } | null {
-  const registry = window.__msePlayers
-  const entry = registry?.[roomId]
-  return entry?.player?.getBufferedRange?.() ?? null
-}
-
-/**
- * 播放器侧的回放缓冲现状（设置值 / 实际保留量 / 是否被配额缩容）。
- *
- * 时间线标签必须能如实回答"为什么设置 5 分钟却只有 2 分钟可回放"：
- * 前者是用户设置，后者受 MSE 连续缓冲深度与 QuotaExceeded 缩容共同影响。
- */
-function getRoomReplayBufferStatus(roomId: string): {
-  configuredSeconds: number
-  effectiveSeconds: number
-  degraded: boolean
-} | null {
-  const registry = window.__msePlayers
-  const entry = registry?.[roomId]
-  return entry?.player?.getReplayBufferStatus?.() ?? null
-}
-
-/** 优先参考房，否则选中列表里第一个有缓冲的预览房 */
-function resolveDvrSourceRoomId(
-  referenceRoomId: string | null,
-  selectedRoomId: string | null,
-  selectedRoomIds: Iterable<string>,
-  rooms: { room_id: string; preview_enabled?: boolean; preview_phase?: string; preview_mode?: string }[],
-): string | null {
-  const candidates = [
-    referenceRoomId,
-    selectedRoomId,
-    ...selectedRoomIds,
-    ...rooms.map((r) => r.room_id),
-  ].filter(Boolean) as string[]
-  const seen = new Set<string>()
-  for (const rid of candidates) {
-    if (seen.has(rid)) continue
-    seen.add(rid)
-    const room = rooms.find((r) => r.room_id === rid)
-    if (!room?.preview_enabled) continue
-    if (room.preview_mode === 'recording_review' || room.preview_mode === 'degraded') continue
-    // preview_phase 可能被 rooms_updated 冲掉；有缓冲即可作为 DVR 源
-    const phase = room.preview_phase
-    if (phase === 'error' || phase === 'idle' || phase === 'refreshing_url' || phase === 'probing') continue
-    if (getRoomBufferedRange(rid)) return rid
-  }
-  return null
 }
 
 function getRoomMediaDuration(roomId: string): number | null {
@@ -740,56 +690,18 @@ export default function Workbench() {
   //   · `configuredStart` = liveEdge − 用户配置时长 —— 设置承诺窗口，另画一条淡虚线；
   //   · `availableSeconds` = 真实缓冲深度；`configuredSeconds`/`effectiveSeconds`
   //     来自播放器（含配额缩容），供 UI 说清"设置 5 分钟为什么只有 2 分钟"。
-  const dvrReplay = useMemo((): DvrReplayWindow | null => {
-    const rid = resolveDvrSourceRoomId(
-      referenceRoomId,
-      selectedRoomId,
-      selectedRoomIds,
-      rooms,
-    )
-    if (!rid) return null
-    const room = rooms.find(r => r.room_id === rid)
-    if (isNoDvrPreviewMode(room?.preview_mode)) return null
-    if (!room?.preview_enabled) return null
-    const phase = room.preview_phase
-    if (phase === 'error' || phase === 'idle' || phase === 'refreshing_url' || phase === 'probing') {
-      return null
-    }
-    const buf = getRoomBufferedRange(rid)
-    if (!buf) return null
-    const configuredSeconds = normalizeReplayBufferSeconds(timelineReplaySeconds)
-    const status = getRoomReplayBufferStatus(rid)
-    const effectiveSeconds = status?.effectiveSeconds ?? configuredSeconds
-    const degraded = status?.degraded ?? false
-    const availableSeconds = Math.max(0, buf.end - buf.start)
-    // 关闭回放档位：不画"设置窗口"参考线（没有承诺可参照），只如实显示当前缓冲
-    const configuredStart = configuredSeconds > 0
-      ? computeDvrLeftEdge(buf.end, configuredSeconds)
-      : null
-    const window = {
-      start: Math.max(0, buf.start),
-      configuredStart,
-      availableSeconds,
-      configuredSeconds,
-      effectiveSeconds,
-      degraded,
-    }
-    if (commonMode && timelineContext?.room_snapshots[rid]) {
-      try {
-        return {
-          ...window,
-          start: previewToCommon(timelineContext, rid, window.start),
-          configuredStart: configuredStart == null
-            ? null
-            : previewToCommon(timelineContext, rid, configuredStart),
-        }
-      } catch {
-        // 对齐快照瞬时不可用时回退 preview 轴，避免紫标整段消失
-        return window
-      }
-    }
-    return window
-  }, [referenceRoomId, selectedRoomId, selectedRoomIds, rooms, commonMode, timelineContext, previewPositions, timelineTick, timelineReplaySeconds])
+  // MNT-03：DVR 紫标窗口的构造抽到 `utils/dvrReplayWindow`
+  // （含"紫标画在真实缓冲起点"与 5 级选源过滤，见 CLAUDE.md §8.9）。
+  const dvrReplay = useMemo((): DvrReplayWindow | null => buildDvrReplayWindow({
+    referenceRoomId,
+    selectedRoomId,
+    selectedRoomIds,
+    rooms,
+    commonMode,
+    timelineContext,
+    timelineReplaySeconds,
+    previewToCommon,
+  }), [referenceRoomId, selectedRoomId, selectedRoomIds, rooms, commonMode, timelineContext, previewPositions, timelineTick, timelineReplaySeconds])
 
   const dvrStart = dvrReplay?.start ?? null
 
@@ -1997,7 +1909,7 @@ export default function Workbench() {
 
   const handleExpandedPreviewSeek = useCallback((roomId: string, requestedTime: number) => {
     const room = useAppStore.getState().rooms.find(item => item.room_id === roomId)
-    const range = getRoomBufferedRange(roomId)
+    const range = readRoomBufferedRange(roomId)
     let target = Math.max(0, requestedTime)
     if (range && !isNoDvrPreviewMode(room?.preview_mode)) {
       // 只限制不能越过当前直播沿/缓冲右端；早于缓冲左端的位置保留给
