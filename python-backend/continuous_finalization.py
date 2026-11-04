@@ -10,6 +10,8 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
+from lsc.analyzer.round_identity import resolve_round_identity
+
 FINALIZATION_SCHEMA_VERSION = 3
 DEFAULT_FULL_RESCAN_LAG_SEC = 30.0
 DEFAULT_COVERAGE_EPSILON_SEC = 2.0
@@ -450,15 +452,12 @@ class FinalizationJob:
 
     @staticmethod
     def _terminal_key(candidate: dict[str, Any]) -> str:
-        """Return the stable round identity used by accepted/rejected projections."""
-        key = str(candidate.get("round_key") or "").strip()
-        if key:
-            return key
-        try:
-            start = float(candidate.get("start", 0.0) or 0.0)
-        except (TypeError, ValueError):
-            return ""
-        return f"round-{int(round(start / 10.0)):06d}"
+        """稳定回合身份 —— 与 valorant_plugin 的 pending 合并键**同源**。
+
+        两处必须给出同一个键，否则同一条回合会被当成两条（重复入列/导出）。
+        实现见 `lsc.analyzer.round_identity`。
+        """
+        return resolve_round_identity(candidate)
 
     def record_terminal_candidate(
         self,

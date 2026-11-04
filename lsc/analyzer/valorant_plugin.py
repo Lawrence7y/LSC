@@ -8,6 +8,7 @@ from collections.abc import Callable
 from typing import Any
 
 from lsc.analyzer.base import AnalyzerCapabilities, ScanWindow
+from lsc.analyzer.round_identity import resolve_round_identity
 from lsc.platforms.redaction import redact_text
 from lsc.utils.coerce import try_float
 
@@ -171,19 +172,12 @@ def _cap_broadcast_audit_cache(audit_cache: dict[str, Any]) -> None:
 
 
 def _candidate_merge_key(candidate: dict[str, Any]) -> str:
-    """Return the immutable round identity for pending-queue merge.
+    """pending 队列的合并键 —— 与收尾账本的 `_terminal_key`**同源**。
 
-    Prefer the explicit ``round_key`` assigned at OCR birth; fall back to the
-    legacy 10-second bucket so old in-flight state remains compatible.
+    两处必须给出同一个键，否则同一条回合会被当成两条（重复入列/导出）。
+    实现见 `lsc.analyzer.round_identity`。
     """
-    key = str(candidate.get("round_key") or "").strip()
-    if key:
-        return key
-    try:
-        start = float(candidate.get("start", 0.0) or 0.0)
-    except (TypeError, ValueError):
-        return ""
-    return f"round-{int(round(start / 10.0)):06d}"
+    return resolve_round_identity(candidate)
 
 
 def _mark_broadcast_audit_skipped(
