@@ -315,7 +315,12 @@ def test_request_mse_init_has_no_review_branch() -> None:
 
 
 def test_mse_backpressure_drops_file_stream_exemption() -> None:
-    body = ROOM_HANDLER.split("async def handle_mse_backpressure", 1)[1].split("@server.on(", 1)[0]
+    # MNT-01（2026-11-04）：随暂停状态一并迁到 mse_backpressure_handlers.py，
+    # **判据不变**（回看已不走后端流，「文件流豁免」这条历史分支不得复活）。
+    mb = (ROOT / "python-backend/handlers/mse_backpressure_handlers.py").read_text(
+        encoding="utf-8"
+    )
+    body = mb.split("async def handle_mse_backpressure", 1)[1]
     assert "is_file_stream" not in body
     assert "_mse_push_paused.add(room_id)" in body
 

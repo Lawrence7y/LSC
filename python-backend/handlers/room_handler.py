@@ -513,7 +513,6 @@ _VALORANT_MAX_ROUND_DURATION_SEC = 150.0
 _MAX_SKIP_SLEEP_TICKS = 5  # 主循环连续跳过 sleep 的防御上限：超过强制 0.5s 节流，防忙循环广播风暴
 # MSE 预览 backpressure：单次暂停的最长保留时间（前端正常排空只要 1-2 秒；20s 足以区分
 # 「渲染慢但在推进」与「管线卡死」，超时后由推送侧自动恢复，见 _push_mse_segment）。
-_MSE_PUSH_PAUSE_MAX_SEC = 20.0
 _SCAN_ERROR_BACKOFF_SEC = 30.0  # 持续分析 worker 失败后的重试退避（非收尾）
 _REFINE_PREEMPT_BACKLOG_SEC = 60.0  # 审计运行中 backlog 超过该值即允许粗扫抢占审计，防止 coverage 长期停滞
 _BCAST_REFINE_KEEP_LAG_SEC = 90.0  # backlog 未超过该值时保留健康的后台审计
@@ -989,43 +988,23 @@ def _probe_stream_offline(mgr: RoomOrchestrator, room_id: str) -> tuple[bool, st
     if _is_stream_info_offline(info):
         return True, _mse_offline_error_message(info.error or '')
     return False, ''
-def _mse_pause_should_auto_resume(
-    now: float,
-    paused_at: float | None,
-    *,
-    max_pause_sec: float = _MSE_PUSH_PAUSE_MAX_SEC,
-) -> bool:
-    """暂停是否已超时、必须由推送侧自动恢复（前端的 resume 可能永远不来）。
+# MNT-01：暂停状态与三个访问函数迁到 mse_backpressure_handlers.py
+# （状态不再散落在这个 10,000 行文件的两个位置）。这里只做别名，
+# 调用点保持不变。
+from handlers import mse_backpressure_handlers as _mse_bp  # noqa: E402
 
-    纯函数便于单测：读不出暂停时刻（旧状态/被清过）时返回 False，
-    由调用方按「没有时刻就是刚暂停」处理。
-    """
-    if paused_at is None:
-        return False
-    try:
-        elapsed = float(now) - float(paused_at)
-        limit = max(0.0, float(max_pause_sec))
-    except (TypeError, ValueError):
-        return False
-    return elapsed >= limit
+# 兼容别名：既有测试直接操作 `rh._mse_push_paused*` 来构造暂停态。
+# 它们**指向同一批对象**，不是副本 —— 改这里等于改模块内的状态。
+_mse_push_paused = _mse_bp._mse_push_paused
+_mse_push_paused_at = _mse_bp._mse_push_paused_at
+_mse_push_dropped = _mse_bp._mse_push_dropped
+_mse_push_paused_lock = _mse_bp._mse_push_paused_lock
+# 阈值同样转发（既有测试读 `rh._MSE_PUSH_PAUSE_MAX_SEC` 做边界断言）
+_MSE_PUSH_PAUSE_MAX_SEC = _mse_bp.MSE_PUSH_PAUSE_MAX_SEC
 
-
-def _mse_pause_snapshot(room_id: str) -> tuple[bool, float | None, int]:
-    """(是否暂停, 暂停时刻, 暂停期间被丢弃的分段数)。"""
-    with _mse_push_paused_lock:
-        return (
-            room_id in _mse_push_paused,
-            _mse_push_paused_at.get(room_id),
-            int(_mse_push_dropped.get(room_id) or 0),
-        )
-
-
-def _clear_mse_push_paused(room_id: str) -> None:
-    """清除 backpressure 暂停标记（预览停止 / 自动恢复时调用）。"""
-    with _mse_push_paused_lock:
-        _mse_push_paused.discard(room_id)
-        _mse_push_paused_at.pop(room_id, None)
-        _mse_push_dropped.pop(room_id, None)
+_mse_pause_snapshot = _mse_bp.mse_pause_snapshot
+_clear_mse_push_paused = _mse_bp.clear_mse_push_paused
+_mse_pause_should_auto_resume = _mse_bp.mse_pause_should_auto_resume
 def _stop_live_preview_streamer(room_id: str) -> None:
     """停止房间的直播 CDN / 共享进样预览 sink（下播后降级为本地文件回看时调用）。"""
     old = _preview_stream_registry().pop(room_id)
@@ -4404,10 +4383,7 @@ def get_disk_usage_info():
 # 变成「有 init、永远没有 media」的永久断流，前端任何自动恢复都拿不到数据，用户只能
 # 「请手动重新开启预览」（现场日志：12:03:42 pause 之后再无 resume，直到 12:06:19 手动重开）。
 # 因此暂停必须记录时刻，超过 _MSE_PUSH_PAUSE_MAX_SEC 由推送侧自动恢复。
-_mse_push_paused: set[str] = set()
-_mse_push_paused_at: dict[str, float] = {}
-_mse_push_dropped: dict[str, int] = {}
-_mse_push_paused_lock = threading.Lock()
+# （状态住在 mse_backpressure_handlers.py，见上方别名）
 # （阈值 _MSE_PUSH_PAUSE_MAX_SEC 定义在文件顶部常量区：helper 的默认参数在 def 时求值）
 def _push_mse_segment(
     ws_server: Any,
@@ -4444,8 +4420,7 @@ def _push_mse_segment(
                 )
                 _clear_mse_push_paused(room_id)
             else:
-                with _mse_push_paused_lock:
-                    _mse_push_dropped[room_id] = dropped + 1
+                _mse_bp.note_mse_push_dropped(room_id)
                 return
     asyncio.run_coroutine_threadsafe(
         ws_server.broadcast_mse(normalized_kind, room_id, seg),
@@ -6385,31 +6360,6 @@ def register_room_handlers(server, bridge):
             _log.info("MSE 预览已停止: room_id=%s", room_id)
             await srv.broadcast('preview_phase', {'room_id': room_id, 'phase': 'idle'})
             return {'success': True, 'note': 'mse streaming stopped'}
-    @server.on('mse_backpressure')
-    async def handle_mse_backpressure(data):
-        """前端 MSE pending 过高时通知后端暂停推送 media 段。
-        data: { room_id, state: 'pause'|'resume', pending?: number }
-        """
-        room_id = (data or {}).get('room_id') or ''
-        state = (data or {}).get('state') or ''
-        if not room_id or state not in ('pause', 'resume'):
-            return {'success': False, 'error': 'room_id and state=pause|resume required'}
-        with _mse_push_paused_lock:
-            if state == 'pause':
-                _mse_push_paused.add(room_id)
-                # 记录暂停时刻：推送侧据此超时自愈（前端 resume 可能永远不来）
-                _mse_push_paused_at[room_id] = time.monotonic()
-                _mse_push_dropped.setdefault(room_id, 0)
-            else:
-                _mse_push_paused.discard(room_id)
-                _mse_push_paused_at.pop(room_id, None)
-                _mse_push_dropped.pop(room_id, None)
-            paused = room_id in _mse_push_paused
-        _log.debug(
-            "mse_backpressure: room=%s state=%s pending=%s paused=%s",
-            room_id, state, (data or {}).get('pending'), paused,
-        )
-        return {'success': True, 'room_id': room_id, 'state': state}
     def _broadcast_analysis_progress(room_id: str, stage: str, progress: float, detail: str) -> None:
         """广播 AI 分析进度到前端。
         使用 bridge.queue_broadcast 线程安全地投递消息，
@@ -10119,6 +10069,8 @@ def register_room_handlers(server, bridge):
         server,
         preview_stream_registry=_preview_stream_registry,
     )
+    from handlers.mse_backpressure_handlers import register_mse_backpressure_handlers
+    register_mse_backpressure_handlers(server, log=_log)
     from handlers.room_lifecycle_handlers import register_room_lifecycle_handlers
     from lsc.core.services.timeline_service import get_timeline_service as _get_timeline_service
     register_room_lifecycle_handlers(
