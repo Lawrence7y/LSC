@@ -18,6 +18,7 @@ import { useKeyboardShortcuts, PLAYBACK_RATE_STEPS, type PlaybackRate } from '@/
 import { useUiPref } from '@/hooks/useUiPref'
 import { sortRooms } from '@/utils/roomSort'
 import { buildDvrReplayWindow, readRoomBufferedRange } from '@/utils/dvrReplayWindow'
+import { canRunShortcut, resolveShortcutTargetRoom } from '@/utils/shortcutGuards'
 import { buildTimelineHighlights } from '@/utils/timelineHighlights'
 import { RoomCard } from './components/RoomCard'
 import { ControlBar } from './components/ControlBar'
@@ -4088,19 +4089,13 @@ export default function Workbench() {
   // ── 工作区全局快捷键 ──
   const handleWorkbenchShortcut = useCallback(
     (id: string) => {
-      // UI-09 / BUG-12：多选时不再要求"先点某张卡片"。
-      // 旧判据只在 size===1 时取房间，多选且未点卡片（selectedRoomId 为空）
-      // 就报「请先选择房间」——而 Dock 上同样的按钮是可用的，行为不一致。
-      // 现在的判据与 Dock 一致：**只要有任何选中房间**就算有目标。
-      const firstSelectedId =
-        selectedRoomIds.size > 0 ? [...selectedRoomIds][0] : selectedRoomId
-      const hasAnyTarget = Boolean(firstSelectedId)
-
-      const noRoomNeeded = ['batch:record', 'batch:stop', 'select:all', 'export:clip']
-      if (!hasAnyTarget && !noRoomNeeded.includes(id)) {
+      // UI-09 / BUG-12：判据抽到 `utils/shortcutGuards`（含"多选但未点卡片
+      // 也算有目标"与"哪些动作不需要房间"的用例，见该文件注释）。
+      if (!canRunShortcut(id, selectedRoomIds, selectedRoomId)) {
         message.info(t('请先选择房间'))
         return
       }
+      const firstSelectedId = resolveShortcutTargetRoom(selectedRoomIds, selectedRoomId)
 
       switch (id) {
         case 'play:toggle':

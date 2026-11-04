@@ -99,9 +99,19 @@ describe('UI-02 导出完成提示可跳转到产物', () => {
 
 describe('UI-09 多选时快捷键生效', () => {
   it('判据是「有任何选中房间」，不再要求唯一选中', () => {
+    // MNT-03：判据抽到 utils/shortcutGuards，**判据不变** ——
+    // 仍以"有任何选中"为准（多选时取首个），不要求唯一选中。
     const workbench = read('pages/Workbench/index.tsx')
-    expect(workbench).toContain('const hasAnyTarget = Boolean(firstSelectedId)')
-    expect(workbench).toContain('selectedRoomIds.size > 0 ? [...selectedRoomIds][0] : selectedRoomId')
+    expect(workbench).toContain('canRunShortcut(id, selectedRoomIds, selectedRoomId)')
+    expect(workbench).toContain('resolveShortcutTargetRoom(selectedRoomIds, selectedRoomId)')
+
+    const guards = read('utils/shortcutGuards.ts')
+    expect(guards).toContain('if (selectedRoomIds.size > 0)')
+    expect(guards).toContain('return first ?? null')
+    // 不需要房间的动作列表必须还在（批量录制/停止、全选、导出）
+    for (const action of ['batch:record', 'batch:stop', 'select:all', 'export:clip']) {
+      expect(guards).toContain(action)
+    }
   })
 })
 
