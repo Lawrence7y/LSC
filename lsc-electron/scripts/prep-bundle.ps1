@@ -105,6 +105,25 @@ function Download-File($url, $dest) {
     Invoke-WebRequest -Uri $url -OutFile $dest -UseBasicParsing
 }
 
+# 解压到 $dest（已存在则先清空）。
+#
+# **不要用 `Expand-Archive -Force`**：在 Windows PowerShell 5.1 + 旧 .NET Framework
+# 上，-Force 会让它去找 `ExtractToDirectory(string, string, bool)` 这个三参重载，
+# 而 .NET Framework 4.x 只有两参版本，于是直接报：
+#
+#     Expand-Archive : Cannot find an overload for "ExtractToDirectory"
+#     and the argument count: "3".
+#
+# 2026-12-10 实测：本机（较新的 PS/.NET）打包正常，GitHub windows-latest 上发布
+# 直接死在解压嵌入式 Python —— 正是"依赖本机环境"的又一例。
+# 这里改为"先清空目标目录，再用两参重载"，在 5.1 与 7.x 上都能跑。
+function Expand-Zip($zipPath, $destPath) {
+    if (Test-Path $destPath) { Remove-Item $destPath -Recurse -Force }
+    New-Item -ItemType Directory -Path $destPath -Force | Out-Null
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [System.IO.Compression.ZipFile]::ExtractToDirectory($zipPath, $destPath)
+}
+
 # ----- Main -----
 $mode = if ($WithDeps) { "with bundled dependencies (offline Store build)" } else { "runtime-download build" }
 Write-Step "LSC Bundle Prep - Python $PythonVersion ($mode)"
@@ -121,7 +140,7 @@ if (-not (Test-Path $PythonExe)) {
     $PythonZipUrl = "https://www.python.org/ftp/python/$PythonVersion/python-$PythonVersion-embed-$PythonArch.zip"
     $PythonZip = Join-Path $TempDir "python-embed.zip"
     Download-File $PythonZipUrl $PythonZip
-    Expand-Archive -Path $PythonZip -DestinationPath $PythonDir -Force
+    Expand-Zip $PythonZip $PythonDir
     Remove-Item $PythonZip -Force
     Write-OK "Embedded Python extracted to $PythonDir"
 } else {
@@ -164,7 +183,7 @@ if (-not (Test-Path $UvExe)) {
     $UvZip = Join-Path $TempDir "uv.zip"
     $UvExtract = Join-Path $TempDir "uv-extract"
     Download-File $UvUrl $UvZip
-    Expand-Archive -LiteralPath $UvZip -DestinationPath $UvExtract -Force
+    Expand-Zip $UvZip $UvExtract
     $UvSource = Get-ChildItem -LiteralPath $UvExtract -Recurse -Filter "uv.exe" | Select-Object -First 1
     if (-not $UvSource) {
         Write-Err "uv.exe not found in downloaded archive"
@@ -331,7 +350,7 @@ if ($WithDeps) {
             exit 1
         }
         if (Test-Path $ffmpegExtract) { Remove-Item $ffmpegExtract -Recurse -Force }
-        Expand-Archive -LiteralPath $ffmpegZip -DestinationPath $ffmpegExtract -Force
+        Expand-Zip $ffmpegZip $ffmpegExtract
         $binDir = Get-ChildItem -LiteralPath $ffmpegExtract -Recurse -Directory |
             Where-Object { Test-Path (Join-Path $_.FullName 'ffmpeg.exe') } |
             Select-Object -First 1

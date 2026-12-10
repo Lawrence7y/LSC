@@ -269,7 +269,12 @@ try {
         if (Test-Path $ffmpegExtract) {
             Remove-Item -LiteralPath $ffmpegExtract -Recurse -Force
         }
-        Expand-Archive -LiteralPath $ffmpegZip -DestinationPath $ffmpegExtract -Force
+        # 同 prep-bundle：不能对 `Expand-Archive` 用 -Force（PS 5.1 + .NET Framework 上
+# 会去找不存在的三参 ExtractToDirectory 重载，直接抛 MethodException）。
+if (Test-Path $ffmpegExtract) { Remove-Item $ffmpegExtract -Recurse -Force }
+New-Item -ItemType Directory -Path $ffmpegExtract -Force | Out-Null
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+[System.IO.Compression.ZipFile]::ExtractToDirectory($ffmpegZip, $ffmpegExtract)
         $binDir = Get-ChildItem -LiteralPath $ffmpegExtract -Recurse -Directory |
             Where-Object { Test-Path (Join-Path $_.FullName 'ffmpeg.exe') } |
             Select-Object -First 1
