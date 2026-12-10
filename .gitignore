@@ -238,3 +238,13 @@ output/playwright/
 # Windows shell 在缺 SystemDrive 变量时会把图标缓存写成字面目录（安装器/打包时偶发）
 %SystemDrive%/
 *%SystemDrive%*/
+
+# 2026-12-10：没有可用 TMP/TEMP 时 pytest 与 pip 会把临时目录/解包目录建在
+# **仓库根**（实测出现过 pytest-of-<user>/、pip-unpack-*/、tmp*/ —— 一次
+# `git add -A` 就把 wheel 和临时产物全带进来了）。这些都不属于源码。
+pytest-of-*/
+pip-unpack-*/
+# pre-commit / pytest 在 TMP 不可用时会把这些落成仓库根下的**文件**（不是目录），
+# 所以这里不能用带尾斜杠的写法（那只匹配目录）。
+tmp*
+.local/
