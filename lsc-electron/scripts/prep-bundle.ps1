@@ -229,7 +229,9 @@ if ($WithDeps) {
         $fileSha = [System.Security.Cryptography.SHA256]::Create()
         try {
             $fileBytes = [System.IO.File]::ReadAllBytes($reqFile)
-            $fileHash = ($fileSha.ComputeHash($fileBytes) | ForEach-Object { $_.ToString("x2") }) -join ""
+            # 保持大写十六进制：`Get-FileHash.Hash` 就是大写形态，换写法后指纹值必须不变，
+            # 否则每个已有 .bundle 都会白装一次 ~350MB 依赖。
+            $fileHash = ($fileSha.ComputeHash($fileBytes) | ForEach-Object { $_.ToString("X2") }) -join ""
         } finally {
             $fileSha.Dispose()
         }
