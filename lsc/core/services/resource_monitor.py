@@ -11,7 +11,10 @@ _log = logging.getLogger(__name__)
 try:
     import psutil
 except ImportError:
-    psutil = None
+    # psutil 是可选依赖：装不上时降级（stats 返回空 dict），不能因此启动失败。
+    # `type: ignore[assignment]` 是因为装了 types-psutil 时 `import psutil`
+    # 会被推成 Module，再赋 None 会报 assignment（CI lint job 实测）。
+    psutil = None  # type: ignore[assignment]
 
 
 def classify_resource_pressure(stats: dict[str, Any]) -> dict[str, Any]:

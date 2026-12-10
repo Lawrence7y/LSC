@@ -230,7 +230,10 @@ class ClipExporter:
         )
         codec_name = self._probe_codec_name(video_path)
         hw = input_hwaccel_args(
-            codec_name=codec_name, prefer_cuvid=True, output_format_cuda=False,
+            codec_name=codec_name,
+            prefer_cuvid=True,
+            output_format_cuda=False,
+            ffmpeg_path=self.ffmpeg,
         )
         cmd = [self.ffmpeg, "-y", "-loglevel", "warning", "-abort_on", "empty_output", *hw]
         cmd += ["-ss", f"{start_sec:.3f}", "-i", video_path, "-t", f"{duration:.3f}"]
@@ -529,7 +532,10 @@ class ClipExporter:
         )
         if use_gpu_filters:
             hwaccel = input_hwaccel_args(
-                codec_name=codec_name, prefer_cuvid=True, pix_fmt=source_pix_fmt,
+                codec_name=codec_name,
+                prefer_cuvid=True,
+                pix_fmt=source_pix_fmt,
+                ffmpeg_path=self.ffmpeg,
             )
             filter_args = build_cuda_vf(
                 vertical_crop=effective_profile.vertical_crop,
@@ -555,6 +561,7 @@ class ClipExporter:
                 prefer_cuvid=True,
                 output_format_cuda=False,  # 无 GPU 滤镜时让帧落系统内存
                 pix_fmt=source_pix_fmt,
+                ffmpeg_path=self.ffmpeg,
             )
         else:
             hwaccel = []

@@ -17,8 +17,22 @@ ROOM = "room-l3"
 
 
 def _run(*args: str) -> subprocess.CompletedProcess:
+    """跑校验器并抓输出。
+
+    **必须显式 encoding="utf-8"**：脚本的输出里有中文（检查项 name/detail），
+    而 `text=True` 不给编码时是按系统 locale 解码的 —— 中文 Windows 上是 GBK。
+    两边不一致时，崩的不是脚本，是 subprocess 的读取线程：
+    `_readerthread` 抛 UnicodeDecodeError，于是 `CompletedProcess.stdout` 变成
+    None，调用方拿到的是"NoneType is not iterable"，与真实原因毫不相干。
+    （docs/baseline.md 早先把它归结为"测量方法错误"，本次一并修在测量侧。）
+    """
     return subprocess.run(
-        [sys.executable, str(SCRIPT), *args], cwd=str(ROOT), capture_output=True, text=True
+        [sys.executable, str(SCRIPT), *args],
+        cwd=str(ROOT),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
     )
 
 

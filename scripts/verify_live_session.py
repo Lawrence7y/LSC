@@ -43,6 +43,19 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+# 输出里带中文（检查项 name/detail 全是中文）。Windows 控制台默认 cp936/cp1252，
+# `print` 遇到编码不了的字符会抛 UnicodeEncodeError 并以 1 退出 —— 一个只读校验
+# 工具因此报"不通过"，与被检查的会话毫无关系（2026-12-10 CI 实测：三项用例
+# 全部死在 stdout 编码上）。这里把两个流钉成 UTF-8，并把不可编码字符替换掉，
+# 保证"报告能不能看到"不再取决于终端代码页。
+for _stream in (sys.stdout, sys.stderr):
+    reconfigure = getattr(_stream, "reconfigure", None)
+    if reconfigure is not None:
+        try:
+            reconfigure(encoding="utf-8", errors="replace")
+        except (ValueError, OSError):  # 已被重定向/包装时保持原样
+            pass
+
 _VALID_END_BY = frozenset({"next_prep", "broadcast_exclusion"})
 _TERMINAL_LOG_MARKERS = (
     "精修候选终态入可靠队列",

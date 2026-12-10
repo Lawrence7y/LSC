@@ -9,7 +9,7 @@ from urllib.parse import ParseResult, parse_qsl, urlparse
 
 from .base import BasePlatformAdapter, StreamInfo
 from .redaction import redact_url
-from .url_policy import validate_public_url
+from .url_policy import validate_stream_candidate, validate_url_syntax
 
 _DIRECT_SUFFIXES = (".m3u8", ".flv")
 _DIRECT_QUERY_FORMAT_KEYS = {"type", "format", "container", "ext"}
@@ -25,7 +25,9 @@ class DirectAdapter(BasePlatformAdapter):
         _log.debug("Direct: checking %s", redact_url(url)[:60])
         clean_url = (url or "").strip()
         parsed = urlparse(clean_url)
-        safe, _reason = validate_public_url(clean_url)
+        # 识别阶段**不做 DNS**：见 url_policy.validate_url_syntax 的注释
+        # （DNS 抖动会把直链判成 unknown 平台）。
+        safe, _reason = validate_url_syntax(clean_url)
         if not safe or not parsed.netloc:
             return False
         if parsed.path.lower().endswith(_DIRECT_SUFFIXES):
@@ -35,7 +37,8 @@ class DirectAdapter(BasePlatformAdapter):
     def parse(self, url: str) -> StreamInfo:
         _log.info("Direct: parsing %s", redact_url(url)[:80])
         clean_url = (url or "").strip()
-        safe, reason = validate_public_url(clean_url)
+        # 解析阶段容忍 DNS 失败（内网/回环仍拒绝），连通性交给 probe/FFmpeg。
+        safe, reason = validate_stream_candidate(clean_url)
         if not safe:
             return self._failed(clean_url, reason, "restricted")
         return self._success(

@@ -554,7 +554,13 @@ def export_decode_hwaccel_args(codec: str | None = None) -> list[str]:
     import platform
 
     if platform.system() == "Windows":
-        return ["-hwaccel", "d3d11va"]
+        # 与 gpu_ffmpeg.input_hwaccel_args 同一口径：设备真的存在才发。
+        # 无 D3D11 设备的 Windows（核显机/远程桌面/虚拟机/驱动异常）拿到
+        # `-hwaccel d3d11va` 会直接解码失败，而这里只是"省点 CPU"的优化项。
+        from lsc.utils.gpu_ffmpeg import d3d11va_available
+
+        if d3d11va_available():
+            return ["-hwaccel", "d3d11va"]
     return []
 
 

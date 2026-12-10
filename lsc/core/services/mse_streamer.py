@@ -26,6 +26,7 @@ from lsc.config import load_config
 from lsc.core.services.fmp4_segments import Fmp4SegmentParser
 from lsc.platforms.base import headers_to_ffmpeg_input_args
 from lsc.platforms.redaction import redact_command, redact_text
+from lsc.utils.ffmpeg_caps import thread_queue_size_input_supported
 from lsc.utils.gpu_ffmpeg import scale_cuda_available
 from lsc.utils.process_launcher import (
     forget_child,
@@ -368,10 +369,11 @@ class MseStreamer:
                 # 文件回放刻意把 MSE 片段归一到本次 -ss 后的 0 秒；
                 # 回看已改为前端本地文件播放（方案 A），本文件模式暂无业务调用者。
                 cmd += ["-copyts", "-start_at_zero", "-ss", f"{self._start_offset_sec:.3f}"]
-        cmd += [
-            "-fflags", "+genpts",
-            "-thread_queue_size", "1024",
-        ]
+        cmd += ["-fflags", "+genpts"]
+        # FFmpeg 9 把 -thread_queue_size 挪到 muxer 侧，输入侧带上即硬错误
+        # （详见 lsc/utils/ffmpeg_caps.py）；探测一次、进程内缓存。
+        if thread_queue_size_input_supported(self._ffmpeg_path):
+            cmd += ["-thread_queue_size", "1024"]
 
         # 硬件解码参数（插在 -i 之前）
         if hwaccel_mode == "cuda_full":

@@ -430,8 +430,17 @@ def test_startup_heals_orphan_recordings() -> None:
 # 录制失败、持续分析随即被拒（"主直播间尚未开始录制"）。
 
 
-def test_fallback_recording_calls_real_capture_api(tmp_path) -> None:
+def test_fallback_recording_calls_real_capture_api(tmp_path, monkeypatch) -> None:
     import lsc.core.controller as mod
+
+    # 这条用例守的是「回退路径按解析后的编码器拼参数」，不是「本机真有 NVENC」。
+    # 不钉能力时，CI runner（无 NVIDIA 卡）会真实试编码失败 → 回落到 libx264，
+    # 于是断言里的 h264_nvenc 变成 libx264，用例在任何无卡机器上都会红
+    # （2026-12-10 CI 实测）。把可用性探测钉成"可用"，让解析逻辑照常跑。
+    monkeypatch.setattr(
+        "lsc.utils.encoder_caps.encoder_available",
+        lambda codec: (True, ""),
+    )
 
     calls: list[dict] = []
 

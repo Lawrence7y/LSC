@@ -181,9 +181,11 @@ def _candidate_from_url(
     if not isinstance(url, str) or not url.startswith(("http://", "https://")):
         return None
     from .signature_family import signature_family_id as _signature_family_id
-    from .url_policy import validate_public_url
+    from .url_policy import validate_stream_candidate
 
-    safe, _reason = validate_public_url(url)
+    # 候选过滤用「DNS 失败不死」的口径：内网/回环/元数据仍一律拒绝，
+    # 但一次 DNS 抖动不该把所有候选丢成 NO_STREAM_CANDIDATE。
+    safe, _reason = validate_stream_candidate(url)
     if not safe:
         return None
     default_confidence = 0.3 if platform == "generic" else 0.65
