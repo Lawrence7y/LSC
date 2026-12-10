@@ -282,30 +282,24 @@ def test_backend_imports_without_ocr_dependencies() -> None:
 
 
 def test_pyproject_pins_python_upper_bound() -> None:
-    """pyproject 与 dependency_manager 的窗口必须同源（改一个不改另一个就会飘）。
-
-    2026-12-10：上界 3.13 → 3.14 —— BUG-01 的原理由（rapidocr 没有 3.13 发行版）
-    已被上游修掉，实测 1.4.4 在 3.13.15 上可装可 import。
-    """
     text = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
-    assert 'requires-python = ">=3.10,<3.14"' in text
+    assert 'requires-python = ">=3.10,<3.13"' in text
 
 
 def test_python_version_window(dm) -> None:
     assert dm.python_version_supported((3, 10, 0))
     assert dm.python_version_supported((3, 12, 10))
-    assert dm.python_version_supported((3, 13, 15)), "OCR 依赖已支持 3.13（BUG-01 关闭）"
     assert not dm.python_version_supported((3, 9, 18))
-    assert not dm.python_version_supported((3, 14, 0)), "3.14 尚未验证"
+    assert not dm.python_version_supported((3, 13, 0))
     assert not dm.python_version_supported((4, 0, 0))
 
 
 def test_python_version_message_is_explicit(dm) -> None:
     """BUG-01 的原始抱怨是「提示误导」：必须点名版本与可用区间。"""
-    message = dm.python_version_error_message((3, 14, 1))
-    assert "3.14.1" in message
+    message = dm.python_version_error_message((3, 13, 1))
+    assert "3.13.1" in message
     assert "3.10" in message
-    assert "3.13" in message
+    assert "3.12" in message
     assert "网络" not in message
 
 
