@@ -1,4 +1,27 @@
 # LSC 直播切片系统 — 更新说明
+## v1.5.1（2026-12-10）
+
+### 安装体验
+- **安装包一次装完**：GitHub NSIS 安装包改为默认自包含，内置 Python 运行时 / 全部依赖 / FFmpeg，安装阶段不再联网下载；安装失败不再回滚整个安装。
+- **打包前硬校验**：新增 `verify-bundle`，缺嵌入式 Python / uv / 依赖 / FFmpeg 时直接让构建失败（electron-builder 对缺失资源只警告，此前会静默产出装不上的包）。
+- **CI 发布链路修复**：release job 补上 `prep-bundle` 与 `verify-bundle`；`build-installer.bat` 不再自己实现一遍构建流程。
+- 打包版缺运行时不再回退系统 Python，改为明确提示「安装包不完整」。
+
+### 功能
+- **预览直通（免转码）**：上游 TS PMT 确认源为 H.264 且本次不缩放时，预览 sink 使用 `-c:v copy`，省掉每路一个编码进程；copy 失败/停滞自动降级转码。新配置键 `shared_ingest_preview_copy`（默认 true）。
+- **抖音分享短链**：`v.douyin.com/xxx` 自动解析分享落地页中的 `webRid` 还原直播间；`live.douyin.com/房间号` 直链不受影响。
+- **平台自检如实上报**：修复「网络超时被显示成未配 Cookie」；解析预算 20s → 35s 以覆盖实测网络尖峰。
+
+### 安全与隐私
+- **Cookie 加密真正生效**：改用系统 `crypt32` DPAPI（ctypes，零第三方依赖），替换在 embeddable Python 中注定失败的 `pywin32` 路径；日志不再把「打算加密」写成「已加密」。
+- **隐私声明补齐**：`PRIVACY.md` 新增浏览器 Cookie 读取章节（触发条件、路径、范围、不上传、清除方式）。
+
+### 工程
+- 新增守卫测试：安装链路、打包资源白名单、Cookie 加密诚实性、抖音短链、自检凭据、可维护性棘轮。
+- 设计产物迁出仓库（`docs/design-archive/`，不入版本库）；补 `LICENSE`（GPL-2.0）。
+- 新增 `tools/e2e/run_functional_check.py`：后端功能端到端 71 项检查（录制→对齐→切片→导出）。
+- 打包 `scripts/` 改显式白名单（仅保留抖音运行时依赖 `douyin_record.py`）。
+
 
 ## v1.6.0 (计划中，2026-09-18 起在本分支累积)
 
