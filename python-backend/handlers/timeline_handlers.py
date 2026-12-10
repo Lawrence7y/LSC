@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import logging
 import os
+import threading
+import weakref
 from typing import Any
 from uuid import uuid4
 
@@ -41,6 +43,38 @@ def timeline_to_dict(ctx) -> dict[str, Any]:
     }
 
 
+# register_timeline_handlers 可能被多次调用（测试、热重载）：每个 (TimelineService, bridge)
+# 组合只允许注册一个 context 广播回调。否则同一 clip_ready 变化会广播多条
+# timeline_updated，且旧 bridge 的回调会被永久钉在 service 上。以 service 为弱键：
+# service 被回收时条目一起消失，测试之间不互相污染。
+_context_broadcast_listeners: weakref.WeakKeyDictionary[Any, dict[int, Any]] = (
+    weakref.WeakKeyDictionary()
+)
+_context_listener_lock = threading.Lock()
+
+
+def _ensure_context_listener(timeline_svc: Any, bridge: Any) -> None:
+    """注册 clip_ready 变化 → timeline_updated 广播（幂等）。"""
+    with _context_listener_lock:
+        by_bridge = _context_broadcast_listeners.setdefault(timeline_svc, {})
+        # 值里的回调持有 bridge 强引用，所以 id(bridge) 在其存活期间不会被复用。
+        if id(bridge) in by_bridge:
+            return
+
+        def _on_context_changed(ctx: Any) -> None:
+            try:
+                bridge.queue_broadcast({
+                    'type': 'timeline_updated',
+                    # 与 timeline_ready 同构：整份 TimelineContext 包在 timeline 键下
+                    'data': {'timeline': timeline_to_dict(ctx)},
+                })
+            except Exception as exc:
+                _log.debug("broadcast timeline_updated 失败: %s", exc)
+
+        timeline_svc.add_context_listener(_on_context_changed)
+        by_bridge[id(bridge)] = _on_context_changed
+
+
 def register_timeline_handlers(server, *, bridge, manager, queue_export) -> None:
     """注册 timeline / clip snapshot / export_clip_by_id / get_timeline handlers。
 
@@ -62,6 +96,9 @@ def register_timeline_handlers(server, *, bridge, manager, queue_export) -> None
             _log.debug("broadcast timeline_invalidated 失败: %s", exc)
 
     timeline_svc.add_invalidate_listener(_on_timeline_invalidated)
+    # 录制首次就绪（clip_ready False→True）时广播最新上下文；前端据此刷新
+    # 对齐时刻缓存的 clip_ready，不再被本地预检误拦。
+    _ensure_context_listener(timeline_svc, bridge)
 
     # ── create_clip_snapshot handler ──
     @server.on('create_clip_snapshot')

@@ -212,3 +212,95 @@ class TestExportClipById:
         assert result["success"] is True
         assert queued["args"][1:3] == (20.0, 35.0)
         assert queued["kwargs"]["pre_mapped"] is True
+
+
+class TestTimelineUpdatedBroadcast:
+    """clip_ready 由 False 翻 True 时广播 timeline_updated（BUG-03 后端侧）。"""
+
+    @staticmethod
+    def _register(timeline_service, monkeypatch, times: int = 1):
+        from handlers import timeline_handlers
+
+        server = _FakeServer()
+        bridge = _FakeBridge()
+        manager = SimpleNamespace(get_room=lambda room_id: None)
+
+        async def fake_queue_export(*args, **kwargs):
+            return {"success": True, "job_id": "job-1"}
+
+        monkeypatch.setattr(timeline_handlers, "get_timeline_service", lambda: timeline_service)
+        for _ in range(times):
+            timeline_handlers.register_timeline_handlers(
+                server,
+                bridge=bridge,
+                manager=manager,
+                queue_export=fake_queue_export,
+            )
+        return bridge
+
+    @staticmethod
+    def _timeline_updated(bridge: _FakeBridge) -> list[dict]:
+        return [msg for msg in bridge.broadcasts if msg.get("type") == "timeline_updated"]
+
+    def test_clip_ready_flip_broadcasts_timeline_updated(
+        self, timeline_service, monkeypatch,
+    ):
+        bridge = self._register(timeline_service, monkeypatch)
+        snapshots = {
+            "room-1": RoomTimeSnapshot(room_id="room-1", align_confidence=0.9),
+            "room-2": RoomTimeSnapshot(room_id="room-2", align_confidence=0.9),
+        }
+        ctx = timeline_service.create_timeline("room-1", snapshots)
+        assert ctx is not None
+        assert ctx.clip_ready is False
+        bridge.broadcasts.clear()
+
+        # 两路录制依次就绪：只有最后一路让 clip_ready False→True 才广播
+        timeline_service.on_recording_id_change("room-1", "rec-1", media_start_mono=100.0)
+        assert self._timeline_updated(bridge) == []
+        timeline_service.on_recording_id_change("room-2", "rec-2", media_start_mono=105.0)
+
+        updated = self._timeline_updated(bridge)
+        assert len(updated) == 1
+        # payload 与 timeline_ready 同构：整份 TimelineContext 包在 timeline 键下
+        assert set(updated[0]["data"].keys()) == {"timeline"}
+        payload = updated[0]["data"]["timeline"]
+        from handlers import timeline_handlers
+
+        assert payload == timeline_handlers.timeline_to_dict(ctx)
+        assert payload["timeline_id"] == ctx.timeline_id
+        assert payload["clip_ready"] is True
+        assert payload["room_snapshots"]["room-1"]["recording_id"] == "rec-1"
+        assert payload["room_snapshots"]["room-2"]["recording_id"] == "rec-2"
+
+    def test_repeated_registration_broadcasts_once(self, timeline_service, monkeypatch):
+        """register_timeline_handlers 被重复调用时监听器不得重复注册。"""
+        bridge = self._register(timeline_service, monkeypatch, times=2)
+        snapshots = {
+            "room-1": RoomTimeSnapshot(room_id="room-1", align_confidence=0.9),
+        }
+        ctx = timeline_service.create_timeline("room-1", snapshots)
+        assert ctx is not None
+        bridge.broadcasts.clear()
+
+        timeline_service.on_recording_id_change("room-1", "rec-1", media_start_mono=100.0)
+
+        updated = self._timeline_updated(bridge)
+        assert len(updated) == 1, f"重复注册导致广播了 {len(updated)} 次"
+
+    def test_unchanged_clip_ready_does_not_broadcast(self, timeline_service, monkeypatch):
+        """clip_ready 未变化（如首帧校正）时不得重复广播 timeline_updated。"""
+        bridge = self._register(timeline_service, monkeypatch)
+        snapshots = {
+            "room-1": RoomTimeSnapshot(
+                room_id="room-1", recording_id="rec-1", align_confidence=0.9,
+            ),
+        }
+        ctx = timeline_service.create_timeline("room-1", snapshots)
+        assert ctx is not None
+        assert ctx.clip_ready is True
+        bridge.broadcasts.clear()
+
+        timeline_service.on_recording_id_change("room-1", "rec-1", media_start_mono=300.0)
+
+        assert self._timeline_updated(bridge) == []

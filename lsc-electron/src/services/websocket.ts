@@ -1,5 +1,5 @@
 import { type WSPayloadMap, type WSMessageType } from '@/types'
-import { resolveWebSocketUrl, type BackendElectronApi, type WebSocketEnv } from './websocketUrl'
+import { resolveWebSocketUrlDetailed, type BackendElectronApi, type WebSocketEnv } from './websocketUrl'
 import { tryParseMseBinaryFrame } from '@/utils/mseBinary'
 
 type MessageHandler<T = unknown> = (data: T) => void
@@ -153,6 +153,11 @@ export class WebSocketClient {
   // server.drain_merge_broadcasts 的 _coalesced），不得谎报缺号。
   private _knownCoalescedSeq = 0
   private readonly usesDynamicBackendUrl: boolean
+  /**
+   * 是否已经成功连接过（ENG-08）。首次连上之前的所有断连/错误都属于启动噪声
+   * （后端还在起、端口还没打印），降级为 debug；连上之后一律保持 WARN/ERROR。
+   */
+  private _everConnected = false
 
   constructor(url: string | null = null) {
     this.url = url
@@ -170,12 +175,20 @@ export class WebSocketClient {
         ? window.electronAPI as BackendElectronApi | undefined
         : undefined
 
-      this.resolvingUrl = resolveWebSocketUrl(env, electronAPI)
-        .then((url) => {
+      this.resolvingUrl = resolveWebSocketUrlDetailed(env, electronAPI)
+        .then((resolved) => {
+          // ENG-08：把「等到了真实地址」与「超时回退默认地址」分开记。
+          // 前者 INFO 一次即可，后者由 websocketUrl 内部做一次性 WARN，
+          // 避免启动阶段每次重连都刷一行。
+          if (resolved.source === 'ipc') {
+            console.log(
+              `[WebSocket] backend URL resolved via IPC after ${Math.round(resolved.waitedMs)}ms`,
+            )
+          }
           // Electron 后端端口由启动时动态分配。不要缓存默认兜底地址，
           // 后端尚未就绪时的下一次重连必须重新向主进程查询真实端口。
-          if (!this.usesDynamicBackendUrl) this.url = url
-          return url
+          if (!this.usesDynamicBackendUrl) this.url = resolved.url
+          return resolved.url
         })
         .finally(() => {
           this.resolvingUrl = null
@@ -269,6 +282,10 @@ export class WebSocketClient {
             this._lastBroadcastSeq = null
             this._knownCoalescedSeq = 0
             this.flushQueue()
+            // ENG-08：连上即复位启动期重连计数，并打一行汇总（若有折叠掉的尝试）。
+            this._everConnected = true
+            this._flushStartupReconnectNoise(false)
+            this._startupReconnectAttempts = 0
             // P3-2: 启动心跳检测
             this._startHeartbeatCheck()
             this.emit('connected', null)
@@ -348,10 +365,16 @@ export class WebSocketClient {
 
         socket.onclose = (event) => {
           clearTimeout(connectTimeout)
-          console.warn(
+          // ENG-08：**首次成功连接之前**的断开是启动噪声（后端还没监听），
+          // 降为 debug；连上过之后的断开仍是 WARN —— 那是真实的运行时故障。
+          const closeLine =
             `[WebSocket] disconnected ${describeWebSocketError(event, socket)} `
-            + `reconnect_attempt=${this.reconnectAttempts}`,
-          )
+            + `reconnect_attempt=${this.reconnectAttempts}`
+          if (this._everConnected) {
+            console.warn(closeLine)
+          } else if (isDev) {
+            console.debug(closeLine)
+          }
           this.isConnected = false
           this.pendingConnect = null
           // 断连期间停止心跳检测，避免旧 interval 在断连 15s 后误报 backend_crashed
@@ -365,10 +388,16 @@ export class WebSocketClient {
 
         socket.onerror = (error) => {
           clearTimeout(connectTimeout)
-          console.error(
+          // ENG-08：同 onclose —— 启动期（首次连上之前）降为 debug。
+          // 注意这里**不能**降成静默：连接建立后的 error 必须留 ERROR。
+          const errorLine =
             `[WebSocket] error ${describeWebSocketError(error, socket)} `
-            + `reconnect_attempt=${this.reconnectAttempts}`,
-          )
+            + `reconnect_attempt=${this.reconnectAttempts}`
+          if (this._everConnected) {
+            console.error(errorLine)
+          } else if (isDev) {
+            console.debug(errorLine)
+          }
           reject(error)
         }
       }))
@@ -390,7 +419,12 @@ export class WebSocketClient {
     }
     // 超过最大重连次数，停止重连，通知 UI 显示"后端不可用"
     if (this.reconnectAttempts >= this.maxReconnectAttempts) {
-      console.error(`Max reconnect attempts (${this.maxReconnectAttempts}) reached, giving up`)
+      // 「最终放弃」必须保留一条 ERROR —— 这是启动失败唯一可检索的结论行。
+      console.error(
+        `Max reconnect attempts (${this.maxReconnectAttempts}) reached, giving up`
+        + ` after ${this._startupReconnectAttempts} startup attempts`,
+      )
+      this._flushStartupReconnectNoise(true)
       this.emit('reconnect_failed', null)
       return
     }
@@ -402,11 +436,61 @@ export class WebSocketClient {
       ? startupDelays[this.reconnectAttempts]
       : Math.min(2000 * Math.pow(2, this.reconnectAttempts - startupDelays.length), 15000)
     this.reconnectAttempts++
+    // ENG-08：启动阶段（后端还没吐出地址/还没监听）的重连会成片刷屏。
+    // 保留**首次**一条 INFO，其余降为计数；连上或最终放弃时各汇总一行。
+    this._startupReconnectAttempts += 1
+    const isFirstAttempt = this._startupReconnectAttempts === 1
+    if (isFirstAttempt) {
+      console.log(
+        `Attempting to reconnect (1/${this.maxReconnectAttempts}, delay=${delay}ms)...`,
+      )
+    }
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null
-      console.log(`Attempting to reconnect (${this.reconnectAttempts}/${this.maxReconnectAttempts}, delay=${delay}ms)...`)
+      if (!isFirstAttempt) {
+        this._logStartupReconnectNoise(delay)
+      }
       this.connect().catch(() => {})
     }, delay)
+  }
+
+  /** 启动阶段重连尝试计数（ENG-08 日志降噪用）。 */
+  private _startupReconnectAttempts = 0
+  /** 启动阶段被折叠掉的重连尝试数与累计延迟（供汇总行使用）。 */
+  private _suppressedReconnectAttempts = 0
+  private _suppressedReconnectDelayMs = 0
+
+  /**
+   * 把启动阶段第 2..N 次重连降级为 debug，并只累计计数。
+   *
+   * 为什么不是直接删日志：现场排查「后端到底起没起来」需要知道重试次数与
+   * 总等待时长，只是不需要每次一行。汇总在连上/最终放弃时各打一次。
+   */
+  private _logStartupReconnectNoise(delayMs: number): void {
+    this._suppressedReconnectAttempts += 1
+    this._suppressedReconnectDelayMs += delayMs
+    if (isDev) {
+      console.debug(
+        `[WebSocket] reconnect attempt ${this.reconnectAttempts}/${this.maxReconnectAttempts} `
+        + `(delay=${delayMs}ms)`,
+      )
+    }
+  }
+
+  /** 输出一行启动阶段重连汇总（连上 = INFO，最终放弃 = ERROR）。 */
+  private _flushStartupReconnectNoise(gaveUp: boolean): void {
+    if (this._suppressedReconnectAttempts === 0) return
+    const summary =
+      `[WebSocket] startup reconnect: ${this._startupReconnectAttempts} attempts, `
+      + `${this._suppressedReconnectAttempts} suppressed, `
+      + `total backoff ${Math.round(this._suppressedReconnectDelayMs / 1000)}s`
+    if (gaveUp) {
+      console.error(summary)
+    } else {
+      console.log(summary)
+    }
+    this._suppressedReconnectAttempts = 0
+    this._suppressedReconnectDelayMs = 0
   }
 
   // P3-2: 后端心跳检测

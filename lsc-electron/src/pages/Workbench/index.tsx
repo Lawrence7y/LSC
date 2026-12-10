@@ -20,9 +20,10 @@ import { ControlBar } from './components/ControlBar'
 import { ClipList, getClipStableId, type ExportProgressInfo } from './components/ClipList'
 import { RefreshButton } from './components/RefreshButton'
 import { Onboarding } from './components/Onboarding'
-import { ClipSegment, ContinuousAnalysisStatus, TimelineHighlightBand, JianyingDraftResult } from '@/types'
-import { EXPORT_PRESETS, getDefaultPreset } from '@/services/exportPresets'
-import { formatTime } from '@/utils/time'
+import { ClipSegment, ContinuousAnalysisStatus, TimelineContext, TimelineHighlightBand, JianyingDraftResult } from '@/types'
+import { EXPORT_PRESETS, getDefaultPreset, getPresetById } from '@/services/exportPresets'
+import { encoderStatus, originalExportEncoderStatus } from '@/utils/encoderStatus'
+import { formatDuration, formatTime } from '@/utils/time'
 import { getAligner, type PreviewAudioCaptureDiagnostics } from '@/utils/previewAudioAligner'
 import { applyAlignmentSeek } from '@/utils/previewAlignment'
 import { writePlayhead, writeDisplayPlayhead } from '@/utils/playheadStore'
@@ -329,6 +330,12 @@ export default function Workbench() {
   const selectedRoomId = useAppStore((state) => state.selectedRoomId)
   const connectionStatus = useAppStore((state) => state.connectionStatus)
   const appSettings = useAppStore((state) => state.appSettings)
+  const encoders = useAppStore((state) => state.dependencyStatus?.encoders)
+  useEffect(() => {
+    if (isConnected && !useAppStore.getState().dependencyStatus?.encoders) {
+      send('check_dependencies', {})
+    }
+  }, [isConnected, send])
   // L11: WebSocket 断连提示防抖——仅在断开超过 2 秒后才显示 banner，
   // 避免后端启动慢时反复 connect/disconnect 导致 banner 闪烁
   const [showDisconnectAlert, setShowDisconnectAlert] = useState(false)
@@ -359,6 +366,10 @@ export default function Workbench() {
   })
   const [previewClip, setPreviewClip] = useState<ClipSegment | null>(null)
   const [exportPresetId, setExportPresetId] = useState(appSettings.default_export_preset || getDefaultPreset().id)
+  const exportPreset = getPresetById(exportPresetId)
+  const exportEncoderStatus = exportPreset?.codec === 'copy'
+    ? originalExportEncoderStatus(t, previewClip?.recording_start_sec, encoders)
+    : encoderStatus(t, exportPreset?.codec_preference === 'hevc' ? 'auto_hevc' : (exportPreset?.codec ?? ''), encoders)
   // 同步 store 的默认预设变更（如用户在设置页修改后切回工作台）
   useEffect(() => {
     const storeDefault = useAppStore.getState().appSettings.default_export_preset || getDefaultPreset().id
@@ -453,6 +464,10 @@ export default function Workbench() {
   const alignButtonRef = useRef<HTMLButtonElement | null>(null)
   // 公共轴失效（预览重启/画质切换）后自动重新对齐的入口（由 timeline_invalidated 触发）
   const autoRealignRef = useRef<() => void>(() => {})
+  // UI-04：CLIP_NOT_READY 提示里的「一键对齐」入口。handleControlAddClip 定义在
+  // handleAlignLive 之前，而 useCallback 依赖数组在渲染期求值（直接引用会 TDZ），
+  // 因此用 ref 转发到最新的 handleAlignLive。
+  const alignLiveRef = useRef<() => void>(() => {})
   const loopRafRef = useRef<number | null>(null)
   const loopBoundsRef = useRef<{ in: number; out: number; common: boolean } | null>(null)
   // 长按刷新：由 RefreshButton 组件内部管理粒子动效
@@ -630,9 +645,20 @@ export default function Workbench() {
         5,
       )
     })
+    // 后端在 clip_ready 真变化（录制首次就绪）时推送最新上下文。旧实现只有
+    // timeline_invalidated 一种通知，前端只能一直用对齐那一刻缓存的 clip_ready。
+    // 只接受当前上下文的更新：迟到的旧上下文推送（已重新对齐/已失效）不得覆盖新轴。
+    const unsubUpdated = on('timeline_updated', (data: { timeline?: TimelineContext }) => {
+      const ctx = data?.timeline
+      if (!ctx?.timeline_id) return
+      const current = useAppStore.getState().timelineContext
+      if (!current || current.timeline_id !== ctx.timeline_id) return
+      setTimelineContext(ctx)
+    })
     return () => {
       unsubReady()
       unsubInvalid()
+      unsubUpdated()
     }
   }, [on, send, setTimelineContext, setTimelineInvalidated])
 
@@ -1235,6 +1261,10 @@ export default function Workbench() {
       title: t('选择批量录制规格（{count} 个房间）', { count: connectableRooms.length }),
       icon: null,
       width: 620,
+      // 设置是 920px 的模态抽屉（zIndex 高于普通 modal）。用户在设置里打开
+      // 卡片上的「开始录制」时，规格弹窗会被它整块盖住（2026-11-28 桌面实测）。
+      // 给这类"从工作台二次弹出"的规格弹窗一个明确更高的层级。
+      zIndex: 2100,
       content: (
         <RecordingSpecSelector
           initial={spec}
@@ -1271,12 +1301,44 @@ export default function Workbench() {
       cancelText: t('取消'),
       okButtonProps: { danger: true },
       onOk: () => {
-        recordingRooms.forEach(r => {
-          send('stop_recording', { room_id: r.room_id })
+        // REC-01：批量停止发**一条** `stop_recordings`，不要 forEach 连发 N 条
+        // `stop_recording`。后端 WS 是单连接逐条 await（server.py），而每条
+        // stop 的阻塞段又在单线程编排器上就地执行 ⇒ N 条消息必然排队。
+        // 实测 6 房 × 100ms：6 条独立消息 594ms，1 条批量消息 203ms。
+        // 逐房语义（三层验证 / 定稿 / 状态翻转）由后端复用同一份代码。
+        const roomIds = recordingRooms.map(r => r.room_id)
+        // send() 内部已对"断连未送达"弹出 DISCONNECTED_SEND_WARNING，这里不重复提示。
+        if (!send('stop_recordings', { room_ids: roomIds })) return
+        // 逐房结果回来后再给最终反馈：部分失败必须让用户看见，不能静默吞掉。
+        const unsub = on('stop_recordings_response', (data: {
+          success?: boolean
+          error?: string
+          results?: Record<string, boolean>
+          failed_room_ids?: string[]
+        }) => {
+          unsub()
+          const failedIds = data?.failed_room_ids
+            ?? Object.entries(data?.results ?? {}).filter(([, ok]) => !ok).map(([id]) => id)
+          if (data?.success && failedIds.length === 0) {
+            message.success(t('已停止 {count} 个房间的录制', { count: roomIds.length }))
+            return
+          }
+          if (data?.error && failedIds.length === 0) {
+            message.error(t('批量停止失败：{err}', { err: data.error }))
+            return
+          }
+          const names = failedIds
+            .map(id => useAppStore.getState().rooms.find(r => r.room_id === id)?.streamer_name || id)
+            .join('、')
+          message.warning(t('已停止 {count} 个房间的录制（{failed} 个失败：{names}）', {
+            count: roomIds.length - failedIds.length,
+            failed: failedIds.length,
+            names,
+          }))
         })
       },
     })
-  }, [send, modal])
+  }, [send, modal, on])
 
   // 获取 MSE player 的当前播放位置
   const getPreviewCurrentTime = useCallback((roomId: string): number => {
@@ -1882,10 +1944,9 @@ export default function Workbench() {
     const ctx = useAppStore.getState().timelineContext
     const status = getAlignStatus(ctx, useAppStore.getState().timelineInvalidated)
     if (status === 'ready' && ctx && commonMarkIn != null && commonMarkOut != null && commonMarkIn < commonMarkOut) {
-      if (!ctx.clip_ready) {
-        message.warning(t('已对齐但录制未就绪，无法创建精确切片；请确认各房间正在录制'))
-        return
-      }
+      // 不再用本地缓存的 ctx.clip_ready 预检：那份快照可能还停在「对齐那一刻」，
+      // 录制其实已就绪时会把合法请求误拦（BUG-03）。后端 create_clip_snapshot 会用
+      // 最新上下文复核并返回 CLIP_NOT_READY，因此这里直接请求、按后端错误码处理。
       const targetIds = [...selectedRoomIds].filter(rid => {
         const room = useAppStore.getState().rooms.find(r => r.room_id === rid)
         return !!room?.record_output_path && !!ctx.room_snapshots[rid]
@@ -1915,6 +1976,27 @@ export default function Workbench() {
           failed_room?: string
         }
         if (!res?.success || !res.clips?.length) {
+          if (res?.error === 'CLIP_NOT_READY') {
+            // UI-04：后端用最新状态复核后判定录制未就绪。给出可操作入口——
+            // 重新对齐会重建上下文（clip_ready 随即是最新值），避免用户反复重试。
+            message.warning({
+              content: (
+                <span>
+                  {t('录制尚未就绪，请稍候或点击重新对齐')}
+                  <Button
+                    type="link"
+                    size="small"
+                    style={{ padding: '0 4px' }}
+                    onClick={() => alignLiveRef.current()}
+                  >
+                    {t('一键对齐')}
+                  </Button>
+                </span>
+              ),
+              duration: 6,
+            })
+            return
+          }
           message.error(res?.error === 'RANGE_UNAVAILABLE'
             ? t('时间范围不可用: {room}', { room: res.failed_room ?? '' })
             : (res?.error || t('创建切片失败')))
@@ -2386,6 +2468,11 @@ export default function Workbench() {
     // Phase 2: 并行音频捕获 + 后端多特征计算
     await captureAndSendAlignment(new Set(selectedRoomIds), false)
   }, [selectedRoomIds, captureAndSendAlignment, seekAlignmentRoomsToLive, rooms])
+
+  // 供 UI-04 提示里的「一键对齐」入口调用：始终指向最近一次渲染的 handleAlignLive。
+  useEffect(() => {
+    alignLiveRef.current = () => { void handleAlignLive() }
+  }, [handleAlignLive])
 
   // 持续分析期间定期复核对齐。仅在所有目标房都贴近直播沿时运行，
   // 用户正在 DVR 回看时跳过，避免后台 seek 打断操作。
@@ -3817,7 +3904,7 @@ export default function Workbench() {
           if (pendingCount > 0) {
             message.success(t('新增 {count} 个回合（累计 {total} 个，{pending} 个待调整）', { count, total: totalClips, pending: pendingCount }), 3)
           } else if (count === 1) {
-            message.success(t('[AI] {label} · {dur}', { label: data.label || t('回合'), dur: formatTime(data.end - data.start) }), 3)
+            message.success(t('[AI] {label} · {dur}', { label: data.label || t('回合'), dur: formatDuration(data.end - data.start) }), 3)
           } else {
             message.success(t('[AI] 新增 {count} 个高光回合', { count }), 3)
           }
@@ -4943,7 +5030,7 @@ export default function Workbench() {
             </div>
             <div><strong>{t('入点：')}</strong>{formatTime(previewClip.start)}</div>
             <div><strong>{t('出点：')}</strong>{formatTime(previewClip.end)}</div>
-            <div><strong>{t('时长：')}</strong>{formatTime(previewClip.end - previewClip.start)}</div>
+            <div><strong>{t('时长：')}</strong>{formatDuration(previewClip.end - previewClip.start)}</div>
             <div>
               <strong>实际导出（录制轴）：</strong>
               {previewClip.recording_start_sec != null && previewClip.recording_end_sec != null
@@ -4962,6 +5049,7 @@ export default function Workbench() {
                   title: `${p.name} — ${p.description}`,
                 }))}
               />
+              <span role="status" style={{ color: 'var(--text-secondary)' }}>{exportEncoderStatus}</span>
             </div>
           </div>
         )}

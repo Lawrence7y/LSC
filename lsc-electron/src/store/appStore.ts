@@ -102,7 +102,7 @@ interface AppActions {
 
 const defaultSettings: RecordSettings = {
   output_dir: '~/LSC/output',
-  encoder: 'h264_nvenc',
+  encoder: 'copy',
   crf: 23,
   param_mode: 'CRF 质量',
   bitrate: '8000',

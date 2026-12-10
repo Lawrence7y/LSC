@@ -547,6 +547,8 @@ export const RoomCard = memo(function RoomCard({
           type="text"
           size="small"
           icon={localMuted ? <AudioMutedOutlined /> : <SoundOutlined />}
+          aria-label={localMuted ? t('取消静音') : t('静音')}
+          aria-pressed={localMuted}
           style={overlayBtnStyle}
           onClick={(e) => {
             e.stopPropagation()
@@ -619,6 +621,7 @@ export const RoomCard = memo(function RoomCard({
         type="text"
         size="small"
         icon={<StopOutlined />}
+        aria-label={t('取消预览')}
         style={overlayBtnStyle}
         onClick={(e) => {
           e.stopPropagation()
@@ -1080,7 +1083,7 @@ export const RoomCard = memo(function RoomCard({
                 <div className="room-card__expanded-actions">
                   <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
                     <Tooltip title={isPreviewPlaying ? t('暂停') : t('播放')}>
-                      <Button type="text" size="small" icon={isPreviewPlaying ? <PauseCircleOutlined /> : <PlayCircleOutlined />} style={overlayBtnStyle} onClick={(e) => { e.stopPropagation(); onPlayPause?.() }} />
+                      <Button type="text" size="small" icon={isPreviewPlaying ? <PauseCircleOutlined /> : <PlayCircleOutlined />} aria-label={t('播放/暂停')} aria-pressed={isPreviewPlaying} style={overlayBtnStyle} onClick={(e) => { e.stopPropagation(); onPlayPause?.() }} />
                     </Tooltip>
                     <Tooltip title={t('后退 10 秒（与总体时间线一致）')}>
                       <Button type="text" size="small" icon={<StepBackwardOutlined />} style={overlayBtnStyle} onClick={(e) => { e.stopPropagation(); onSeekBack?.() }}>10s</Button>
@@ -1095,7 +1098,7 @@ export const RoomCard = memo(function RoomCard({
                     {/* 缩小回网格 → 缩小为窗口播放 → 全屏：三个“画面在哪看”的出口紧挨着，
                         窗口播放用画中画图标 + 文字标签 + 品牌青描边，一眼与其它两个箭头图标区分。 */}
                     <Tooltip title={t('缩小（回到网格，不改变播放）')}>
-                      <Button type="text" size="small" icon={<ShrinkOutlined />} style={overlayBtnStyle} onClick={(e) => { e.stopPropagation(); onCollapse?.(room.room_id) }} />
+                      <Button type="text" size="small" icon={<ShrinkOutlined />} aria-label={t('缩小（回到网格，不改变播放）')} style={overlayBtnStyle} onClick={(e) => { e.stopPropagation(); onCollapse?.(room.room_id) }} />
                     </Tooltip>
                     {pipBtn}
                     <Tooltip title={isBrowserFullscreen ? t('退出全屏') : t('全屏放大')}>
@@ -1103,6 +1106,8 @@ export const RoomCard = memo(function RoomCard({
                         type="text"
                         size="small"
                         icon={isBrowserFullscreen ? <FullscreenExitOutlined /> : <FullscreenOutlined />}
+                        aria-label={isBrowserFullscreen ? t('退出全屏') : t('全屏放大')}
+                        aria-pressed={isBrowserFullscreen}
                         style={overlayBtnStyle}
                         onClick={(e) => { e.stopPropagation(); onBrowserFullscreen?.(room.room_id) }}
                       />
@@ -1134,6 +1139,7 @@ export const RoomCard = memo(function RoomCard({
                       type="text"
                       size="small"
                       icon={<FullscreenOutlined />}
+                      aria-label={t('放大')}
                       style={overlayBtnStyle}
                       onClick={(e) => {
                         e.stopPropagation()
@@ -1359,6 +1365,7 @@ export const RoomCard = memo(function RoomCard({
             type="text"
             size="small"
             icon={<DeleteOutlined />}
+            aria-label={t('删除房间')}
             danger
             onClick={(e) => {
               e.stopPropagation()

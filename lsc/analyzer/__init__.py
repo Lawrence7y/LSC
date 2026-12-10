@@ -1,8 +1,9 @@
 """AI 高光分析模块。
 
-提供基于多模态（语音 + 视觉 + 场景）的直播高光片段自动识别能力。
-通过 faster-whisper 语音转录、open-clip-torch 视觉嵌入和规则评分，
-融合多维度信号检测直播中的精彩瞬间。
+提供基于 OCR / 视觉 / 场景的直播高光片段自动识别能力。
+Valorant 回合检测走 OCR（rapidocr-onnxruntime）与规则评分融合，
+不依赖 faster-whisper / open-clip-torch（这两个包已于 2026-10-19 从依赖清单中移除，
+运行时代码零导入）。
 
 主要入口::
 

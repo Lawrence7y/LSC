@@ -26,17 +26,26 @@ export const enPartMisc: Record<string, string> = {
 
   // RecordingSpecSelector 规格方案
   '规格方案': 'Preset scheme',
-  '高端默认规格（设置中的默认值）': 'High-end default preset (default values in Settings)',
+  '使用设置中的默认规格': 'Use defaults from Settings',
   '原画直拷（体积较大、占用最低）': 'Lossless direct copy (large size, lowest CPU usage)',
   '1080p 30fps 均衡规格': 'Balanced 1080p 30fps preset',
   '自定义': 'Custom',
-  '默认使用“设置 → 录制与编码”中的高端默认规格；本次调整不会修改全局设置。':
-    'Uses the high-end default preset from "Settings → Recording & Encoding" by default; this change does not modify the global settings.',
+  '默认沿用设置中的录制规格。本次调整仅用于本次录制。':
+    'Defaults come from Settings. Changes here apply to this recording only.',
 
   // RecordingSpecSelector 编码器
   '编码器': 'Encoder',
   'H.264 CPU（兼容）': 'H.264 CPU (compatible)',
   '原画直拷': 'Lossless direct copy',
+  '自动选择编码器': 'Automatic encoder selection',
+  '直拷保留原始音视频参数。': 'Stream copy preserves the source video and audio settings.',
+  'FFmpeg 未就绪，录制与导出暂不可用。': 'Recording and export require FFmpeg.',
+  '编码器可用性待检测。': 'Encoder availability has yet to be checked.',
+  '实际将使用 {actual}（本机的 {preferred} 不可用）。': 'Will use {actual} ({preferred} is unavailable on this device).',
+  '实际将使用 {actual}（本机没有可用的硬件 HEVC 编码器）。': 'Will use {actual} (no hardware HEVC encoder is available).',
+  '实际将使用 {actual}。': 'Will use {actual}.',
+  '实际将使用 {actual} 重新编码，以保留切片精度。': 'Will re-encode with {actual} for an accurate cut.',
+  '原画直出会优先直拷。非零入点需要重新编码以保留切片精度。': 'Original export prefers stream copy. A nonzero start requires re-encoding for accurate cuts.',
 
   // RecordingSpecSelector 编码参数
   '编码参数': 'Encoding parameters',

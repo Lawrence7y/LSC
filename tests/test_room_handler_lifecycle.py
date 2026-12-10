@@ -21,6 +21,25 @@ from lsc.core.services.shared_ingest import (
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def test_enable_preview_legacy_mode_uses_controller_signature(monkeypatch):
+    started: list[str] = []
+    manager = _FakeManager([])
+
+    def start_preview(room_id: str) -> bool:
+        started.append(room_id)
+        return True
+
+    monkeypatch.setattr(manager, "start_preview", start_preview, raising=False)
+    server = _FakeServer()
+
+    async def scenario():
+        room_handler.register_room_handlers(server, _FakeBridge(manager))
+        return await server.handlers["enable_preview"]({"room_id": "room-1"})
+
+    assert asyncio.run(scenario()) == {"success": True}
+    assert started == ["room-1"]
+
+
 class _DummyTask:
     def __init__(self) -> None:
         self.cancelled = False

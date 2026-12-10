@@ -1,4 +1,4 @@
-import { useEffect, useState, useRef } from 'react'
+import { useEffect, useMemo, useState, useRef } from 'react'
 import type { ReactNode } from 'react'
 import { Button, App, Slider, Input, Select, Tooltip } from 'antd'
 import {
@@ -24,6 +24,7 @@ import LogViewer from '@/components/LogViewer'
 import { useI18n, LOCALES, type I18nT } from '@/i18n'
 import { RecordSettings, AppSettings } from '@/types'
 import { EXPORT_PRESETS } from '@/services/exportPresets'
+import { encoderId, encoderStatus, recordingEncoderOptions } from '@/utils/encoderStatus'
 import { SettingsSection } from './SettingsSection'
 import { SettingsRow } from './SettingsRow'
 import { ToggleSwitch } from './ToggleSwitch'
@@ -91,6 +92,25 @@ export default function Settings() {
   const appSettings = useAppStore((state) => state.appSettings)
   const setAppSettings = useAppStore((state) => state.setAppSettings)
   const dependencyStatus = useAppStore((state) => state.dependencyStatus)
+  // 「硬件编码器」状态来自逐编码器能力表（`encoders`），不再读历史字段 `nvenc`：
+  // 后端 `check_dependencies` 自 PR-2.3 起只发 `encoders`，读 `nvenc` 会拿到
+  // undefined 并对 undefined 取属性 —— 实测那行文案与真实探测结果相反
+  // （显示「h264_nvenc 可用」而四个硬编全都不可用）。
+  const hardwareEncoderStatus = useMemo(() => {
+    const capabilities = dependencyStatus?.encoders
+    const hardwareIds = ['h264_nvenc', 'hevc_nvenc', 'h264_qsv', 'h264_amf']
+    const usable = hardwareIds.filter((id) => capabilities?.[id]?.available)
+    if (capabilities?.copy?.available === false) {
+      return { available: false, label: t('FFmpeg 未就绪') }
+    }
+    if (!capabilities) return { available: undefined, label: t('待检测') }
+    if (usable.length === 0) {
+      return { available: false, label: t('不可用（将使用 {actual}）', { actual: capabilities.copy_reencode?.actual || 'libx264' }) }
+    }
+    return { available: true, label: usable.join(' / ') }
+  }, [dependencyStatus, t])
+  const preferredEncoder = encoderId(settings.encoder)
+  const isCopy = preferredEncoder === 'copy'
   const [checkingDeps, setCheckingDeps] = useState(false)
   const depCheckTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -586,12 +606,12 @@ export default function Settings() {
               />
             </SettingsRow>
             <SettingsRow
-              label={t('NVENC 硬件加速')}
-              description={t('NVIDIA 独立显卡 GPU 视频硬件编码支持')}
+              label={t('硬件编码器')}
+              description={t('NVIDIA / Intel / AMD 显卡的视频硬件编码支持')}
             >
               <DepStatus
-                ok={dependencyStatus?.nvenc.available}
-                version={dependencyStatus?.nvenc.available ? t('h264_nvenc 可用') : t('不可用')}
+                ok={hardwareEncoderStatus.available}
+                version={hardwareEncoderStatus.label}
               />
             </SettingsRow>
             <SettingsRow
@@ -631,22 +651,15 @@ export default function Settings() {
             </SettingsRow>
             <SettingsRow
               label={t('默认编码器')}
-              description={t('优先选用 GPU 硬件加速，可大幅降低系统 CPU 占用')}
+              description={encoderStatus(t, preferredEncoder, dependencyStatus?.encoders)}
             >
               <Select
+                aria-label={t('默认编码器')}
                 size="small"
                 style={SELECT_W}
-                value={settings.encoder}
+                value={preferredEncoder}
                 onChange={(v) => handleRecordChange('encoder', v)}
-                options={[
-                  { value: 'h264_nvenc', label: t('h264_nvenc (NVIDIA，推荐)') },
-                  { value: 'hevc_nvenc', label: t('hevc_nvenc (NVIDIA)') },
-                  { value: 'h264_qsv', label: t('h264_qsv (Intel)') },
-                  { value: 'h264_amf', label: t('h264_amf (AMD)') },
-                  { value: 'copy', label: t('copy（直拷，最省）') },
-                  { value: 'libx264', label: t('libx264（CPU）') },
-                  { value: 'libx265', label: t('libx265（CPU）') },
-                ]}
+                options={recordingEncoderOptions(t, dependencyStatus?.encoders)}
               />
             </SettingsRow>
             <SettingsRow
@@ -657,6 +670,7 @@ export default function Settings() {
                 size="small"
                 style={SELECT_W}
                 value={settings.param_mode}
+                disabled={isCopy}
                 onChange={(v) => handleRecordChange('param_mode', v)}
                 options={[
                   { value: 'CRF 质量', label: t('CRF 质量') },
@@ -673,6 +687,7 @@ export default function Settings() {
                 size="small"
                 style={SELECT_W}
                 value={settings.preset || 'medium'}
+                disabled={isCopy}
                 onChange={(v) => handleRecordChange('preset', v)}
                 options={[
                   { value: 'ultrafast', label: t('ultrafast（最快）') },
@@ -682,13 +697,14 @@ export default function Settings() {
                 ]}
               />
             </SettingsRow>
-            {settings.param_mode === '自定义码率' && settings.encoder !== 'copy' && (
+            {settings.param_mode === '自定义码率' && (
               <SettingsRow label={t('码率')}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
                   <Select
                     size="small"
                     style={{ width: 90 }}
                     value={settings.bitrate_unit}
+                    disabled={isCopy}
                     onChange={(v) => handleRecordChange('bitrate_unit', v)}
                     options={[
                       { value: 'kbps', label: 'kbps' },
@@ -699,6 +715,7 @@ export default function Settings() {
                     size="small"
                     style={{ width: 120 }}
                     value={String(settings.bitrate)}
+                    disabled={isCopy}
                     onChange={(v) => handleRecordChange('bitrate', v)}
                     options={[1000, 2000, 4000, 6000, 8000, 10000, 12000, 15000, 20000].map((b) => ({
                       value: String(b),
@@ -708,7 +725,7 @@ export default function Settings() {
                 </div>
               </SettingsRow>
             )}
-            {settings.param_mode === 'CRF 质量' && settings.encoder !== 'copy' && (
+            {settings.param_mode === 'CRF 质量' && (
               <SettingsRow label="CRF">
                 <div style={{ width: '100%', maxWidth: 320, padding: '0 4px' }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 10, color: 'var(--text-tertiary)' }}>
@@ -720,6 +737,7 @@ export default function Settings() {
                     min={18}
                     max={28}
                     value={settings.crf}
+                    disabled={isCopy}
                     onChange={(v) => handleRecordChange('crf', v)}
                     marks={{ 18: '18', 23: t('推荐'), 28: '28' }}
                     tooltip={{ formatter: (v) => `CRF ${v}` }}
@@ -733,6 +751,7 @@ export default function Settings() {
                 size="small"
                 style={SELECT_W}
                 value={settings.resolution}
+                disabled={isCopy}
                 onChange={(v) => handleRecordChange('resolution', v)}
                 options={[
                   { value: '原画', label: t('原画') },
@@ -747,6 +766,7 @@ export default function Settings() {
                 size="small"
                 style={SELECT_W}
                 value={settings.framerate}
+                disabled={isCopy}
                 onChange={(v) => handleRecordChange('framerate', v)}
                 options={[
                   { value: '原画', label: t('原画') },
@@ -761,6 +781,7 @@ export default function Settings() {
                 size="small"
                 style={SELECT_W}
                 value={settings.audio_bitrate}
+                disabled={isCopy}
                 onChange={(v) => handleRecordChange('audio_bitrate', v)}
                 options={[
                   { value: '128k', label: t('AAC 128k') },

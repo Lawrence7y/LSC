@@ -296,3 +296,73 @@ def test_invalidate_listener_registration_is_idempotent() -> None:
     assert ctx is not None
     svc.invalidate_timeline(ctx.timeline_id, "epoch_reset")
     assert len(seen) == 1, f"回调被重复投递 {len(seen)} 次"
+
+
+class TestTimelineServiceContextListener:
+    """clip_ready 变化必须通知 context listener（BUG-03 后端侧）。"""
+
+    def test_context_listener_registration_is_idempotent(self) -> None:
+        """同一 callback 重复注册只投递一次（与 invalidate listener 同构）。"""
+        svc = TimelineService()
+        seen: list[str] = []
+
+        def listener(ctx) -> None:
+            seen.append(ctx.timeline_id)
+
+        svc.add_context_listener(listener)
+        svc.add_context_listener(listener)
+        svc.add_context_listener(listener)
+
+        ctx = svc.create_timeline(
+            "room-a",
+            {"room-a": RoomTimeSnapshot(room_id="room-a", align_confidence=0.9)},
+            ["room-a"],
+        )
+        assert ctx is not None
+        assert ctx.clip_ready is False
+        svc.on_recording_id_change("room-a", "rec-a", media_start_mono=100.0)
+        assert len(seen) == 1, f"callback 被重复投递 {len(seen)} 次"
+
+    def test_context_listener_fires_only_when_clip_ready_flips(self) -> None:
+        """仅在 clip_ready 真正翻转时通知；不变化时不得刷屏。"""
+        svc = TimelineService()
+        snapshots = {
+            "room-1": RoomTimeSnapshot(room_id="room-1", align_confidence=0.9),
+            "room-2": RoomTimeSnapshot(room_id="room-2", align_confidence=0.9),
+        }
+        ctx = svc.create_timeline("room-1", snapshots)
+        assert ctx is not None
+        assert ctx.clip_ready is False
+
+        seen: list[object] = []
+        svc.add_context_listener(seen.append)
+
+        # 第一路录制就绪，但还差第二路：clip_ready 仍为 False，不应通知
+        svc.on_recording_id_change("room-1", "rec-1", media_start_mono=100.0)
+        assert ctx.clip_ready is False
+        assert seen == []
+
+        # 第二路就绪：False → True，通知一次
+        svc.on_recording_id_change("room-2", "rec-2", media_start_mono=105.0)
+        assert len(seen) == 1
+        assert seen[0] is ctx
+        assert ctx.clip_ready is True
+
+        # 首帧校正路径会带同一 recording_id 再次调用：clip_ready 不变，不得重复通知
+        svc.on_recording_id_change("room-2", "rec-2", media_start_mono=205.0)
+        assert len(seen) == 1
+
+    def test_context_listener_silent_when_recording_epoch_invalidates(
+        self, service, valid_snapshots,
+    ) -> None:
+        """录制重连走 invalidate_timeline（timeline_invalidated），不得再发 context 通知。"""
+        ctx = service.create_timeline("room-1", valid_snapshots)
+        assert ctx is not None
+        assert ctx.clip_ready is True
+        seen: list[object] = []
+        service.add_context_listener(seen.append)
+
+        service.on_recording_id_change("room-1", "rec-new", media_start_mono=300.0)
+
+        assert service.get_timeline(ctx.timeline_id) is None
+        assert seen == []

@@ -1,9 +1,11 @@
 """B站/抖音/虎牙直播流 Cookie 认证支持。"""
+import ctypes
 import json
 import logging
 import os
 import shutil
 import sqlite3
+import sys
 import tempfile
 
 from .redaction import redact_text
@@ -45,30 +47,104 @@ def _sanitize_cookie_map(cookies: dict[str, str]) -> dict[str, str]:
 _DPAPI_PREFIX = b"ENC:DPAPI:"
 
 
-def _encrypt_dpapi(data: bytes) -> bytes:
-    """使用 Windows DPAPI 加密凭据（绑定当前 Windows 登录用户）。"""
+# ── Windows DPAPI（ctypes 直调 crypt32，不依赖 pywin32）──────────────────
+# 为什么不用 win32crypt：安装包里的 Python 是 embeddable 发行版，靠 `._pth`
+# 静态指定 sys.path，**不会执行 site.py**，因此 pywin32 的 .pth/postinstall DLL
+# 注册机制失效，`import win32crypt` 在成品包里极易失败。DPAPI 本身就是
+# crypt32.dll 的两个导出函数，Windows 系统自带，用 ctypes 直接调，零依赖、
+# 零安装，embedded Python 下同样可用。
+
+
+class _DataBlob(ctypes.Structure):
+    """与 Win32 `DATA_BLOB` 对齐的内存块描述。"""
+
+    _fields_ = [
+        ("cbData", ctypes.c_uint32),
+        ("pbData", ctypes.POINTER(ctypes.c_char)),
+    ]
+
+
+def _dpapi_libraries() -> tuple[ctypes.CDLL, ctypes.CDLL]:
+    """取 crypt32/kernel32 句柄；非 Windows 或库缺失时抛 OSError。"""
+    if sys.platform != "win32":
+        raise OSError("DPAPI 仅在 Windows 可用")
+    windll = getattr(ctypes, "windll", None)
+    if windll is None:  # pragma: no cover - 只在非 Windows 触发
+        raise OSError("ctypes.windll 不可用")
+    return windll.crypt32, windll.kernel32
+
+
+def _dpapi_protect(data: bytes, description: str = "LSC_COOKIE") -> bytes:
+    """用当前登录用户的 DPAPI 主密钥加密。失败抛 OSError。"""
+    crypt32, kernel32 = _dpapi_libraries()
+    buffer = ctypes.create_string_buffer(data, len(data))
+    blob_in = _DataBlob(len(data), ctypes.cast(buffer, ctypes.POINTER(ctypes.c_char)))
+    blob_out = _DataBlob()
+    ok = crypt32.CryptProtectData(
+        ctypes.byref(blob_in),
+        ctypes.c_wchar_p(description),
+        None,
+        None,
+        None,
+        0,
+        ctypes.byref(blob_out),
+    )
+    if not ok:
+        raise OSError(f"CryptProtectData failed (err={ctypes.GetLastError()})")
     try:
-        import win32crypt  # type: ignore[import-untyped]
-        encrypted = win32crypt.CryptProtectData(data, "LSC_COOKIE", None, None, None, 0)
-        if encrypted:
-            # win32crypt 无 stub，返回按 Any 处理；显式转 bytes 把边界钉住
-            return _DPAPI_PREFIX + bytes(encrypted)
+        return ctypes.string_at(blob_out.pbData, blob_out.cbData)
+    finally:
+        if blob_out.pbData:
+            kernel32.LocalFree(blob_out.pbData)
+
+
+def _dpapi_unprotect(blob: bytes) -> bytes:
+    """DPAPI 解密。失败抛 OSError（调用方决定如何降级）。"""
+    crypt32, kernel32 = _dpapi_libraries()
+    buffer = ctypes.create_string_buffer(blob, len(blob))
+    blob_in = _DataBlob(len(blob), ctypes.cast(buffer, ctypes.POINTER(ctypes.c_char)))
+    blob_out = _DataBlob()
+    ok = crypt32.CryptUnprotectData(
+        ctypes.byref(blob_in),
+        None,
+        None,
+        None,
+        None,
+        0,
+        ctypes.byref(blob_out),
+    )
+    if not ok:
+        raise OSError(f"CryptUnprotectData failed (err={ctypes.GetLastError()})")
+    try:
+        return ctypes.string_at(blob_out.pbData, blob_out.cbData)
+    finally:
+        if blob_out.pbData:
+            kernel32.LocalFree(blob_out.pbData)
+
+
+def _encrypt_dpapi(data: bytes) -> tuple[bytes, str]:
+    """用 Windows DPAPI 加密凭据（绑定当前 Windows 登录用户）。
+
+    返回 ``(payload, reason)``：
+
+    - ``reason == ""``：**确实加密了**，payload 以 ``ENC:DPAPI:`` 开头；
+    - ``reason != ""``：**没有加密**，payload 就是原始明文，reason 写明原因
+      （非 Windows / DPAPI 调用失败），由调用方如实告警，禁止再声称已加密。
+    """
+    try:
+        encrypted = _dpapi_protect(data)
     except Exception as exc:
-        _log.debug("DPAPI 加密不可用/失败: %s", exc)
-    return data
+        return data, f"DPAPI 加密不可用: {redact_text(exc)}"
+    return _DPAPI_PREFIX + bytes(encrypted), ""
 
 
 def _decrypt_dpapi(data: bytes) -> bytes:
     """解密经 Windows DPAPI 加密的凭据。"""
     if data.startswith(_DPAPI_PREFIX):
         try:
-            import win32crypt  # type: ignore[import-untyped]
-            encrypted = data[len(_DPAPI_PREFIX):]
-            decrypted = win32crypt.CryptUnprotectData(encrypted, None, None, None, 0)
-            if decrypted and decrypted[1]:
-                return bytes(decrypted[1])
+            return _dpapi_unprotect(data[len(_DPAPI_PREFIX):])
         except Exception as exc:
-            _log.warning("DPAPI 凭据解密失败: %s", exc)
+            _log.warning("DPAPI 凭据解密失败: %s", redact_text(exc))
             return b"{}"
     return data
 
@@ -89,12 +165,9 @@ def _decrypt_chrome_value(encrypted_value: bytes) -> str:
     # 检测 Chrome 加密前缀 (v10/v11/v20 等 vNN 格式)
     if len(encrypted_value) > 3 and encrypted_value[:1] == b"v" and encrypted_value[1:3].isdigit():
         try:
-            import win32crypt  # type: ignore[import-untyped]
             # 旧版 Chrome 可能整段走 DPAPI；新版 v20 通常会失败，交由上层回退到文件 Cookie
-            decrypted = win32crypt.CryptUnprotectData(encrypted_value, None, None, None, 0)
-            if decrypted and decrypted[1]:
-                text = decrypted[1].decode("utf-8")
-                return text if _is_http_header_safe(text) else ""
+            text = _dpapi_unprotect(encrypted_value).decode("utf-8")
+            return text if _is_http_header_safe(text) else ""
         except Exception as exc:
             _log.debug("DPAPI 解密失败（可忽略，请改用导出的 Cookie 文件）: %s", redact_text(exc))
         return ""
@@ -491,8 +564,12 @@ def save_douyin_cookies_from_text(raw: str) -> dict[str, object]:
             "抖音 Cookie 已保存，但未发现常见登录字段 %s，可能仍会被反爬拦截",
             "/".join(important),
         )
-    save_cookies(cookies, platform="douyin")
-    return get_douyin_cookie_status()
+    saved = save_cookies(cookies, platform="douyin")
+    status = get_douyin_cookie_status()
+    # 明文回退必须让上层（WS 响应）看得见，不能只留在日志里
+    status["encrypted"] = saved["encrypted"]
+    status["encryption_reason"] = saved["reason"]
+    return status
 
 
 def save_bilibili_cookies_from_text(raw: str) -> dict[str, object]:
@@ -506,8 +583,12 @@ def save_bilibili_cookies_from_text(raw: str) -> dict[str, object]:
             "B站 Cookie 已保存，但未发现常见登录字段 %s，高画质流可能仍受限",
             "/".join(important),
         )
-    save_cookies(cookies, platform="bilibili")
-    return get_bilibili_cookie_status()
+    saved = save_cookies(cookies, platform="bilibili")
+    status = get_bilibili_cookie_status()
+    # 明文回退必须让上层（WS 响应）看得见，不能只留在日志里
+    status["encrypted"] = saved["encrypted"]
+    status["encryption_reason"] = saved["reason"]
+    return status
 
 
 def get_huya_cookie_status() -> dict[str, object]:
@@ -535,8 +616,12 @@ def save_huya_cookies_from_text(raw: str) -> dict[str, object]:
             "虎牙 Cookie 已保存，但未发现常见登录字段 %s，页面鉴权可能仍受限",
             "/".join(important),
         )
-    save_cookies(cookies, platform="huya")
-    return get_huya_cookie_status()
+    saved = save_cookies(cookies, platform="huya")
+    status = get_huya_cookie_status()
+    # 明文回退必须让上层（WS 响应）看得见，不能只留在日志里
+    status["encrypted"] = saved["encrypted"]
+    status["encryption_reason"] = saved["reason"]
+    return status
 
 
 def cookies_to_header(cookies: dict[str, str]) -> str:
@@ -545,8 +630,19 @@ def cookies_to_header(cookies: dict[str, str]) -> str:
     return "; ".join(f"{k}={v}" for k, v in cleaned.items())
 
 
-def save_cookies(cookies: dict[str, str], platform: str = "bilibili", *, encrypt: bool | None = None) -> None:
-    """保存cookies到配置文件（原子写入 + 权限保护 + 可选DPAPI加密）。"""
+def save_cookies(
+    cookies: dict[str, str],
+    platform: str = "bilibili",
+    *,
+    encrypt: bool | None = None,
+) -> dict[str, object]:
+    """保存cookies到配置文件（原子写入 + 权限保护 + 可选DPAPI加密）。
+
+    返回实际落盘结果 ``{"encrypted": bool, "reason": str, "path": str}``。
+    ``encrypted`` 只在**确实**用 DPAPI 加密时为 True：加密不可用（缺 pywin32 /
+    DPAPI 调用失败）时按明文写入并 WARNING 说明原因 —— 意图不再当结果打印。
+    读侧保持兼容：明文文件与 ``ENC:DPAPI:`` 前缀文件都能读。
+    """
     config_dir = os.path.expanduser("~/.lsc/cookies")
     os.makedirs(config_dir, exist_ok=True)
 
@@ -557,12 +653,16 @@ def save_cookies(cookies: dict[str, str], platform: str = "bilibili", *, encrypt
         if encrypt is not None
         else os.environ.get("LSC_ENCRYPT_COOKIES", "1").strip().lower() not in ("0", "false", "no")
     )
+    encrypted = False
+    reason = ""
     if should_encrypt:
         raw_payload = json.dumps(cookies, indent=2, ensure_ascii=False).encode("utf-8")
-        encrypted_payload = _encrypt_dpapi(raw_payload)
+        payload, reason = _encrypt_dpapi(raw_payload)
+        encrypted = not reason
         with open(tmp_file, "wb") as f:
-            f.write(encrypted_payload)
+            f.write(payload)
     else:
+        reason = "已显式关闭加密（encrypt=False 或 LSC_ENCRYPT_COOKIES=0）"
         with open(tmp_file, "w", encoding="utf-8") as f:
             json.dump(cookies, f, indent=2, ensure_ascii=False)
     try:
@@ -575,7 +675,18 @@ def save_cookies(cookies: dict[str, str], platform: str = "bilibili", *, encrypt
     except OSError:
         pass
 
-    _log.info("Cookies已安全保存到: %s (encrypted=%s)", cookie_file, should_encrypt)
+    if encrypted:
+        _log.info("Cookies 已用 DPAPI 加密保存到: %s", cookie_file)
+    elif should_encrypt:
+        _log.warning(
+            "DPAPI 加密不可用，Cookies 将以明文保存到: %s（原因: %s）。"
+            "DPAPI 依赖系统 crypt32.dll，Windows 上通常可用；若持续失败请检查系统组件。",
+            cookie_file,
+            reason,
+        )
+    else:
+        _log.info("Cookies 以明文保存到: %s（%s）", cookie_file, reason)
+    return {"encrypted": encrypted, "reason": reason, "path": cookie_file}
 
 
 def clear_cookies(platform: str | None = None) -> bool:

@@ -94,6 +94,56 @@ describe('ClipList 渲染', () => {
   })
 })
 
+// ─── UI-06：时长精确到 0.01s ────────────────────────────────────────
+//
+// 起点/终点是「时间点」，仍用 formatTime（00:01:34 这种按秒取整的形态）；
+// 时长是「差值」，必须用 formatDuration —— 旧实现复用 formatTime，
+// 9.77s 的切片在列表里显示成 00:00:09，丢掉了用户打点时的精度。
+
+describe('ClipList 时长精度（UI-06）', () => {
+  it('9.77s 的切片时长显示为 9.77 s，而不是 00:00:09', () => {
+    render(<ClipList {...defaultProps} clips={[makeClip({ start: 100, end: 109.77 })]} />)
+    const dur = document.querySelector('.clip-row-v2__time .dur')
+    expect(dur?.textContent).toBe('9.77 s')
+    // 时间点仍是按秒取整的 HH:MM:SS 形态
+    const time = document.querySelector('.clip-row-v2__time')
+    expect(time?.textContent).toContain('00:01:40→00:01:49')
+    expect(time?.textContent).not.toContain('00:00:09')
+  })
+
+  it('0.01s 级差值不被吞掉：100.00→100.05 显示 0.05 s', () => {
+    render(<ClipList {...defaultProps} clips={[makeClip({ start: 100, end: 100.05 })]} />)
+    expect(document.querySelector('.clip-row-v2__time .dur')?.textContent).toBe('0.05 s')
+  })
+
+  it('超过 1 分钟的时长保留两位小数：83.45s → 1:23.45', () => {
+    render(<ClipList {...defaultProps} clips={[makeClip({ start: 10, end: 93.45 })]} />)
+    expect(document.querySelector('.clip-row-v2__time .dur')?.textContent).toBe('1:23.45')
+  })
+
+  it('超过 1 小时的时长保留两位小数：3661.25s → 1:01:01.25', () => {
+    render(<ClipList {...defaultProps} clips={[makeClip({ start: 0, end: 3661.25 })]} />)
+    expect(document.querySelector('.clip-row-v2__time .dur')?.textContent).toBe('1:01:01.25')
+  })
+
+  it('零长度切片显示 0.00 s', () => {
+    render(<ClipList {...defaultProps} clips={[makeClip({ start: 100, end: 100 })]} />)
+    expect(document.querySelector('.clip-row-v2__time .dur')?.textContent).toBe('0.00 s')
+  })
+
+  it('导出中不渲染时长（进度条占位），但时间点/时长口径不受影响', () => {
+    render(
+      <ClipList
+        {...defaultProps}
+        clips={[makeClip({ start: 100, end: 109.77, export_status: 'exporting', job_id: 'j1' })]}
+        exportProgress={{ j1: { percent: 40, elapsed: 1, total: 3 } }}
+      />,
+    )
+    expect(document.querySelector('.clip-row-v2__time .dur')).toBeNull()
+    expect(document.querySelector('.clip-row-v2__prog')).toBeTruthy()
+  })
+})
+
 // ─── 交互：删除 ──────────────────────────────────────────────────────
 
 describe('ClipList 删除交互', () => {

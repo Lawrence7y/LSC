@@ -28,6 +28,8 @@ if _backend_dir not in sys.path:
 
 import handlers.export_handlers as eh  # noqa: E402
 
+from lsc.utils import encoder_caps  # noqa: E402
+
 
 class _FakeServer:
     def __init__(self) -> None:
@@ -116,7 +118,10 @@ def env(tmp_path, monkeypatch):
         load_settings=lambda: dict(settings),
         expand_user_path=lambda p: p,
     )
-    monkeypatch.setattr(eh, '_check_nvenc', lambda: False)
+    # 模拟「本机没有 NVENC」：patch 探测入口而不是缓存的结论，并清缓存 ——
+    # 否则有 N 卡的机器会命中真实探测结果，用例就与机器相关了。
+    monkeypatch.setattr(encoder_caps, "_probe_hardware_encoder", lambda enc: False)
+    encoder_caps.reset_cache()
     yield {'server': server, 'room': room, 'settings': settings, 'state': state, 'tmp': tmp_path}
 
     for worker in list(eh._EXPORT_WORKERS):
@@ -133,6 +138,7 @@ def env(tmp_path, monkeypatch):
     eh._reset_export_batch(0, '')
     eh._ctx = None
     eh._queue_export_fn = None
+    encoder_caps.reset_cache()
 
 
 def _payload(**overrides):
@@ -302,12 +308,23 @@ def test_job_status_endpoint_shape(env):
 
 
 def test_nvenc_preset_falls_back_to_cpu_encoder_when_nvenc_missing(env):
-    """NVENC 不可用时预设必须回退 CPU 编码器，否则用户点导出直接失败。"""
+    """NVENC 不可用时显式硬件预设必须回退 CPU 编码器，否则用户点导出直接失败。
+
+    内置预设已统一为 codec='auto'（EXP-01，由 resolve_encoder 按本机能力落地）；
+    这里改用**自定义预设显式声明 h264_nvenc**，保留原有覆盖点：
+    只有显式硬件声明才会真正走到 h264_nvenc→libx264 的回落，并带 reason。
+    """
     ctx = env
+    ctx['settings']['appSettings'] = {
+        'custom_export_presets': [
+            {'id': 'nvenc_preset', 'codec': 'h264_nvenc', 'crf': 21,
+             'resolution': '1080:1920', 'vertical_crop': True},
+        ],
+    }
 
     async def scenario():
         out, _state = await _drive(ctx, expect_status='completed', job_id='j-pro',
-                                    preset_id='douyin_vertical')
+                                    preset_id='nvenc_preset')
         return out
 
     asyncio.run(scenario())
@@ -315,4 +332,7 @@ def test_nvenc_preset_falls_back_to_cpu_encoder_when_nvenc_missing(env):
     assert started, 'start_export 未被调用'
     profile = started[0]['profile']
     assert profile.codec == 'libx264'
+    # 回落原因必须随 profile 透出：UI/日志要能说明"为什么不是 NVENC"，
+    # 否则就是 BUG-04 的老毛病——静默换了编码器，用户无从得知。
+    assert 'h264_nvenc' in profile.codec_reason
     assert profile.vertical_crop is True  # 预设里的竖屏裁剪要带过来

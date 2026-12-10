@@ -1169,13 +1169,11 @@ def detect_valorant_rounds_ocr(
     source_profile: str | None = None,
     ocr_sample_interval: float = 1.0,
     refine_boundaries: bool = True,
-    fast_mode: bool = False,
 ) -> list[dict[str, Any]]:
     """ocr_sample_interval 秒抽一帧 → fps；默认 1.0 = 1fps，保持既有全量分析行为。
 
     refine_boundaries：是否立即做边界密扫。持续分析增量传 False，先入列粗边界，
     再由 Worker 调用 refine_valorant_round_boundaries 异步精修。
-    fast_mode：实时追赶时保留顶部逐帧 OCR，中央横幅降低为隔帧采样；收尾不得启用。
     """
     from lsc.utils.helpers import resolve_real_video_path
     video_path = resolve_real_video_path(video_path)

@@ -372,10 +372,6 @@ def register_analysis_handlers(
     auto_export_highlights,
     build_continuous_status_payload,
     map_highlight_to_room,
-    recording_media_start,
-    min_highlight_duration_for_queue,
-    valorant_round_key,
-    should_broadcast_clip_list_update,
     # 共享状态（由 room_handler 传入，避免循环导入）
     analysis_jobs: dict | None = None,
     analysis_jobs_lock=None,
@@ -399,10 +395,6 @@ def register_analysis_handlers(
         auto_export_highlights: 高光自动入列/导出协程。
         build_continuous_status_payload: 构建持续分析状态载荷。
         map_highlight_to_room: 高光映射到目标房间。
-        recording_media_start: 获取录制媒体起点。
-        min_highlight_duration_for_queue: 入列最小时长。
-        valorant_round_key: 生成回合 key。
-        should_broadcast_clip_list_update: 判断是否广播切片列表更新。
     """
 
     # 使用外部传入的共享状态（room_handler 持有），回退到模块级默认值

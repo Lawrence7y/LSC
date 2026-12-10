@@ -183,7 +183,7 @@ save_settings, add_room,                                          # 幂等/去�
 | `save_settings` | 全量设置对象（含 `appSettings`） | `{success}`；强校验 `output_dir`（白名单）与 `jianying_draft_dir`，其余透传 | `room_handler.py:4172` |
 | `get_disk_usage` | — | 磁盘使用信息 | `room_handler.py:4141` |
 | `get_system_stats` | — | `{type, data}` 系统资源快照；另有周期广播版 | `room_handler.py:4147` |
-| `check_dependencies` | — | `{python, ffmpeg, ffprobe}` 依赖状态 | `room_handler.py:4593` |
+| `check_dependencies` | — | `{success, dependencies: {python, ffmpeg, ffprobe, nvenc, encoders?}}`。`encoders` 按请求的编码器 ID 提供 `{actual, available, reason?}`，供录制设置、录制规格和导出预设显示有效编码器。 | `room_handler.py` |
 | `render_clip_preview` | `room_id` 等 | 渲染切片预览帧 | `room_handler.py:4654` |
 | `get_douyin_cookie_status` / `save_douyin_cookies` | `cookies\|text`（≤1MB） | `{success, configured?, count?}` | `room_handler.py:4202,4212` |
 | `get_bilibili_cookie_status` / `save_bilibili_cookies` | 同上 | 同上 | `room_handler.py:4236,4246` |
@@ -205,6 +205,7 @@ save_settings, add_room,                                          # 幂等/去�
 | **按 key 合并** | `recording_stopped`, `room_updated`, `clip_completed`, `clip_failed`, `export_progress`, `clip_export_started`, `mse_error`, `mse_reconnecting`, `mse_reconnected`, `mse_init`, `clip_queued`, `highlight_stream`, `timeline_invalidated*`, `timeline_ready`, `continuous_highlights`, `clip_confirm_status` | 按 type+room_id/job_id/clip_id/round_key 分桶合并 | `server.py:514-535` |
 
 - 队列初始 maxsize **1000**，扩容上限 **5000**；每条消息附带 `_seq` 序列号供前端检测丢消息（`broadcast_hub.py:35,107-109,174-195`）。
+- `timeline_updated` **不进任何合并表**（低频，不合并）：`clip_ready` 一场会话最多翻转几次（首次就绪、录制重连），没有合并收益；不做合并也就不会产生"设计内塌号"，前端 `_seq` 缺号检测无需为它加特例。
 
 ### 4.2 广播消息明细
 
@@ -215,7 +216,7 @@ save_settings, add_room,                                          # 幂等/去�
 | `room_updated` | `room_id` + patch 字段 | 房间增量更新 | `room_handler.py:3150` |
 | `room_connect_finished` | `room_id, success, error` | 房间异步连接完成 | `broadcast_hub.py:69-75` |
 | `recording_started` | `room_id, success, error` | 批量录制每房启动完成 | `broadcast_hub.py:77-86` |
-| `recording_stopped` | `room_id, reason, message` | 录制停止（含磁盘满/断流） | `broadcast_hub.py:88-94` |
+| `recording_stopped` | `room_id, reason, message` | 录制停止。`reason` 取值：`manager_stop`（用户/批量停止，**前端只在这个 reason 上收回 `is_recording`**）、`disk_full`、断流等；新增 reason 前需评估前端是否要强提示 | `broadcast_hub.py:88-94` |
 | `recording_queue` | `room_id?, position?, waiting?` | 录制排队状态变化 | `recording_handlers.py:148` |
 | `preview_phase` | `room_id, phase: idle\|refreshing_url\|probing\|streaming\|error` | MSE 预览阶段变迁 | `room_handler.py:5037 等` |
 | `mse_error` | `room_id, error, reason?('offline'\|'network'\|'disk_full'\|'unknown')` | MSE 流错误 | `room_handler.py:2844` |
@@ -235,6 +236,7 @@ save_settings, add_room,                                          # 幂等/去�
 | `highlight_stream` | `room_id, highlights, start?` | 高光流式推送 | `room_handler.py:8124` |
 | `continuous_analysis_complete` | `room_id, total_rounds, confirmed_rounds, exported_rounds, failed_rounds` | 持续分析收尾完成 | `room_handler.py:7040` |
 | `timeline_ready` | `timeline` | 一键对齐成功建立公共时间轴 | `alignment_handlers.py:319` |
+| `timeline_updated` | `timeline` | `clip_ready` 由 false 翻 true（录制首次就绪），payload 与 `timeline_ready` 同构；仅在真正翻转时广播一次 | `timeline_handlers.py:64-70` |
 | `timeline_invalidated` | `timeline_id, reason` | TimelineContext 失效（订阅监听） | `timeline_handlers.py:57` |
 | `timeline_invalidated_broadcast` | `message, reason` | 断房/移房导致全组失效的面向用户广播 | `room_handler.py:3604,3981` |
 | `timeline_room_removed` | `room_id, message` | 断房/移房后公共轴仍可用 | `room_handler.py:3610,3986` |

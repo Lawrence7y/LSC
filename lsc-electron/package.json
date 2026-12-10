@@ -1,6 +1,6 @@
 {
   "name": "lsc-electron",
-  "version": "1.0.17",
+  "version": "1.0.18",
   "description": "LSC 直播切片系统 - Electron 版本",
   "author": "Lawrence7y",
   "repository": {
@@ -10,14 +10,17 @@
   "main": "dist-electron/main/main.js",
   "scripts": {
     "dev": "vite --config vite.config.ts",
-    "build": "tsc && vite build && electron-builder",
+    "build": "node scripts/verify-bundle.mjs && tsc && vite build && electron-builder",
     "preview": "vite preview",
     "electron": "vite --config vite.config.ts",
-    "electron:build": "tsc --noEmit && vite build && electron-builder",
-    "release": "vite build && electron-builder --publish always",
+    "electron:build": "node scripts/verify-bundle.mjs && tsc --noEmit && vite build && electron-builder",
+    "release": "node scripts/verify-bundle.mjs && vite build && electron-builder --publish always",
     "prep-bundle": "powershell -ExecutionPolicy Bypass -File scripts/prep-bundle.ps1",
+    "prep-bundle:thin": "powershell -ExecutionPolicy Bypass -File scripts/prep-bundle.ps1 -Thin",
     "prep-bundle:store": "powershell -ExecutionPolicy Bypass -File scripts/prep-bundle.ps1 -WithDeps",
-    "build:full": "powershell -ExecutionPolicy Bypass -File scripts/prep-bundle.ps1 && tsc --noEmit && vite build && electron-builder",
+    "verify-bundle": "node scripts/verify-bundle.mjs",
+    "verify-bundle:thin": "node scripts/verify-bundle.mjs --thin",
+    "build:full": "npm run prep-bundle && npm run electron:build",
     "build:msix": "powershell -ExecutionPolicy Bypass -File scripts/build-msix.ps1",
     "test": "vitest run",
     "test:watch": "vitest",
@@ -93,14 +96,7 @@
         "from": "../scripts",
         "to": "scripts",
         "filter": [
-          "**/*",
-          "!__pycache__/**",
-          "!**/__pycache__/**",
-          "!*.pyc",
-          "!recover_and_backfill_broadcast.py",
-          "!verify_live_session.py",
-          "!run_and_export.py",
-          "!run_full_export.py"
+          "douyin_record.py"
         ]
       },
       {

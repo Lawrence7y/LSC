@@ -1,5 +1,17 @@
 name: Core Path Guard
 
+# 2026-09-18：删除了 `lint-core-python` job。两条理由：
+#  1) **重复**：ci.yml 的 lint job 已扩为 `ruff check .`（全仓、每次 push/PR 都跑），
+#     这里再按三个路径各跑一遍只是把同一份路径清单手工同步第二次。
+#  2) **这个 job 之前是常红的**：最后一步 `ruff format --check lsc/core/
+#     lsc/analyzer/ python-backend/handlers/` 实测 **34/41 个文件会被重排**
+#     （本仓库从未 ruff-format 过），也就是只要动核心路径 CI 就必然红一次；
+#     同时 `pip install "ruff>=0.5"` 未钉版本，上游发新版即可再添一次红。
+#     一个永久失败的门禁和没有门禁等价，而且更糟——它教会大家忽略红灯。
+#     全量格式化的前置条件与决策记录在 .pre-commit-config.yaml 顶部注释里。
+# 保留的是本工作流独有的部分：核心路径变更提醒 + `tsconfig.electron.json`
+# 的独立类型检查（ci.yml 的 electron-typecheck 只跑默认 tsconfig，覆盖不到）。
+
 on:
   pull_request:
     paths:
@@ -42,34 +54,6 @@ jobs:
           echo "::notice::Core path change detected — enhanced review required."
           echo "  Python core changed: ${{ steps.filter.outputs.core_python }}"
           echo "  Electron core changed: ${{ steps.filter.outputs.core_electron }}"
-
-  lint-core-python:
-    name: Ruff Lint Core Python
-    needs: core-change-detect
-    if: needs.core-change-detect.outputs.core_python_changed == 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      - name: Install ruff
-        run: pip install "ruff>=0.5"
-
-      - name: Ruff check — lsc/core
-        run: ruff check lsc/core/
-
-      - name: Ruff check — lsc/analyzer
-        run: ruff check lsc/analyzer/
-
-      - name: Ruff check — python-backend/handlers
-        run: ruff check python-backend/handlers/
-
-      - name: Ruff format check — core paths
-        run: ruff format --check lsc/core/ lsc/analyzer/ python-backend/handlers/
 
   lint-core-electron:
     name: TypeScript Check Core Electron

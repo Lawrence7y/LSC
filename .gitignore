@@ -179,6 +179,10 @@ models/
 .mimosa/
 lsc-electron/.mimosa/
 
+# S-19（2026-12-10）：设计产物（Figma 导出 / 设计稿 HTML / 风格预览）已迁到
+# docs/design-archive/，只作为本地参考，不进版本库，也不进安装包。
+docs/design-archive/
+
 # Promotional material (large media / local artifacts)
 宣传物料/
 

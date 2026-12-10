@@ -1,6 +1,8 @@
 # 代码开发规范（LSC）
 
 > **权威参考**：本文档约束本项目 Python / TypeScript 开发行为。工具配置见 `pyproject.toml`、`pytest.ini`、`.pre-commit-config.yaml`、`lsc-electron/tsconfig*.json`、`.github/workflows/`。架构与业务约束另见根目录 `CLAUDE.md`。
+>
+> ⚠️ **S-20 迁移注意（2026-10-19）**：`CLAUDE.md` 已从 128KB 精简至 ~28KB（13 章→12 章+附录），章节号与行号均已变更。本文中的 `CLAUDE.md:行号` 引用可能不再准确，请以新 CLAUDE.md 章节定位：旧 §1-§6 → 新 §1-§6、旧 §7 → 新 §5+§7、旧 §8 → 新 §7+§11.2、旧 §9 → 新 §9.5、旧 §10 → 新 §9、旧 §11 → 新 §10、旧 §12 → 新 §6.3、旧 §13 → 新 §9。事故详情已迁至 `docs/incidents/`。
 
 ---
 

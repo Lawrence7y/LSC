@@ -130,6 +130,8 @@ class TimelineService:
         self._clip_snapshots: dict[str, ClipSnapshot] = {}  # clip_id -> snapshot
         self._lock = threading.RLock()
         self._invalidate_listeners: list[Callable[[str, str], None]] = []
+        # clip_ready 等快照内容变化时通知（与失效回调分开：上下文仍然有效）
+        self._context_listeners: list[Callable[[TimelineContext], None]] = []
 
     def add_invalidate_listener(self, callback: Callable[[str, str], None]) -> None:
         """注册 timeline 失效回调（timeline_id, reason）。
@@ -142,6 +144,28 @@ class TimelineService:
             if callback in self._invalidate_listeners:
                 return
             self._invalidate_listeners.append(callback)
+
+    def add_context_listener(self, callback: Callable[[TimelineContext], None]) -> None:
+        """注册 TimelineContext 内容变化回调（上下文仍有效，只是快照被更新）。
+
+        与 ``add_invalidate_listener`` 同构：同一 callback 重复注册只保留一份。
+        典型触发点是录制从「未就绪」进入「就绪」时 ``clip_ready`` 由 False 翻 True ——
+        旧实现只更新字段、不通知任何人，前端只能一直用对齐那一刻缓存的 clip_ready。
+        """
+        with self._lock:
+            if callback in self._context_listeners:
+                return
+            self._context_listeners.append(callback)
+
+    def _notify_context_changed(self, ctx: TimelineContext) -> None:
+        """通知 context listeners。锁外调用，避免回调重入或阻塞写入路径。"""
+        with self._lock:
+            listeners = list(self._context_listeners)
+        for cb in listeners:
+            try:
+                cb(ctx)
+            except Exception as exc:
+                _log.debug("timeline context listener 失败: %s", exc)
 
     def create_timeline(
         self,
@@ -334,6 +358,7 @@ class TimelineService:
         已创建的 ClipSnapshot 仍冻结旧 recording_id，不受影响。
         """
         invalidate_timeline_id = ""
+        changed_ctx: TimelineContext | None = None
         with self._lock:
             ctx = self.get_active_timeline_for_room(room_id)
             if ctx is not None and room_id in ctx.room_snapshots:
@@ -358,9 +383,14 @@ class TimelineService:
                         snap.recording_to_common_delta = (
                             media_start + rel - snap.origin_mono
                         )
+                    was_clip_ready = ctx.clip_ready
                     ctx.clip_ready = all(
                         bool(item.recording_id) for item in ctx.room_snapshots.values()
                     )
+                    if ctx.clip_ready != was_clip_ready:
+                        # 只在真正翻转时通知：首帧校正等路径会反复调用本方法，
+                        # clip_ready 不变就不广播，避免 timeline_updated 刷屏。
+                        changed_ctx = ctx
                     _log.info(
                         "recording epoch 更新: room=%s, old=%s, new=%s, "
                         "media_start=%.6f, clip_ready=%s",
@@ -375,6 +405,8 @@ class TimelineService:
                 invalidate_timeline_id,
                 f"recording_epoch_change:{room_id}:{new_recording_id}",
             )
+        elif changed_ctx is not None:
+            self._notify_context_changed(changed_ctx)
 
 
 # 全局单例

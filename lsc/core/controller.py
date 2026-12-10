@@ -5,18 +5,25 @@ Provides pure core recording and export state without any lsc.gui / PySide6 / Qt
 from __future__ import annotations
 
 import logging
-import os
-import threading
 import time
 from datetime import datetime
-from typing import Any
-from uuid import uuid4
 
+from lsc.config import ExportProfile
+from lsc.exporter.service import ClipExportService, DoneCallback, ProgressCallback
 from lsc.recorder.capture import StreamCapture
+from lsc.utils.encoder_caps import normalize_codec, resolve_encoder
 from lsc.utils.gpu_ffmpeg import nvenc_available
-from lsc.utils.process_launcher import kill_process_tree
 
 _log = logging.getLogger(__name__)
+
+
+def _is_copy_encoder(encoder: str | None) -> bool:
+    """`encoder` 是不是直拷（`copy` / UI 展示名 `Copy`）。
+
+    走 `encoder_caps.normalize_codec` 而不是自己 `== "copy"`：全仓的编码器
+    别名归一化只有那一份表（BUG-04/05 收口点），这里另写一份就会再次分裂。
+    """
+    return normalize_codec(encoder) == "copy"
 
 
 class HeadlessRecordingController:
@@ -35,15 +42,14 @@ class HeadlessRecordingController:
         self.record_manifest_path: str = ""
         self.is_recording: bool = False
         self.recording_start_mono: float = 0.0
-        self.is_exporting: bool = False
         self._last_export_error: str = ""
         self.exporter_init_error: str = ""
         self._capture: StreamCapture | None = None
-        self._exporter: Any = None
-        self._export_lock = threading.Lock()
-        self._export_threads: dict[str, threading.Thread] = {}
-        self._export_processes: dict[str, Any] = {}
-        self._cancelled_exports: dict[str, bool] = {}
+        self._export_service = ClipExportService()
+
+    @property
+    def is_exporting(self) -> bool:
+        return self._export_service.is_exporting
 
     def init_capture(self) -> None:
         """初始化录制捕获组件。"""
@@ -56,18 +62,9 @@ class HeadlessRecordingController:
                 _log.debug("StreamCapture init deferred/failed: %s", exc)
 
     def init_exporter(self) -> None:
-        """初始化导出组件。"""
-        try:
-            from lsc.config import load_config
-            from lsc.exporter.clip import ClipExporter
-            if self._exporter is None:
-                cfg = load_config()
-                self._exporter = ClipExporter(cfg)
-                self.exporter_init_error = ""
-        except Exception as exc:
-            _log.warning("Failed to initialize exporter: %s", exc)
-            self.exporter_init_error = str(exc) or "导出器初始化失败"
-            self._exporter = None
+        """预初始化底层导出器。"""
+        self._export_service.warm_up()
+        self.exporter_init_error = self._export_service.init_error
 
     def is_nvenc_available(self) -> bool:
         """检测系统 NVENC 硬件加速是否可用。"""
@@ -113,13 +110,22 @@ class HeadlessRecordingController:
         from lsc.core.recording_layout import recording_in_progress_path
 
         output_path = recording_in_progress_path(output_dir, datetime.now())
+        # 编码器解析收口到 encoder_caps（PR-2.3 / BUG-06）：
+        # 这条回退路径此前把 UI 传来的字符串**原样**拼进 `-c:v`，于是
+        # ① 选中但本机不可用的 h264_qsv/h264_amf 会直接让 FFmpeg 报错退出；
+        # ② 展示名（"H.264 CPU"/"Copy"）会被当成编码器 id 传给 FFmpeg；
+        # ③ 显示与实际用的编码器可以是两个东西。现在统一拿 (actual, reason)。
+        actual_encoder, encoding_reason = resolve_encoder(encoder)
         extra_args = self._build_encoder_args(
-            encoder, crf, param_mode, bitrate, bitrate_unit,
+            actual_encoder, crf, param_mode, bitrate, bitrate_unit,
             resolution, framerate, audio_bitrate,
         )
         _log.info(
-            "[录制] 回退路径启动: encoder=%s mode=%s crf=%s %s%s resolution=%s fps=%s → %s",
-            encoder, param_mode, crf, bitrate, bitrate_unit, resolution, framerate, output_path,
+            "[录制] 回退路径启动: requested=%s actual=%s%s mode=%s crf=%s %s%s "
+            "resolution=%s fps=%s → %s",
+            encoder, actual_encoder,
+            f"（{encoding_reason}）" if encoding_reason else "",
+            param_mode, crf, bitrate, bitrate_unit, resolution, framerate, output_path,
         )
         try:
             ok = bool(self._capture.start(
@@ -134,7 +140,10 @@ class HeadlessRecordingController:
             self.video_path = output_path
             self.dvr_output_path = str(getattr(self._capture, "dvr_output_path", "") or "")
             self.recording_start_mono = time.monotonic()
-            return True, output_path, encoder, ""
+            # 返回 **actual**（不是 requested）：调用方（orchestrator）把它记进
+            # room.encoding_active / UI 的「实际将使用」，这条链路必须与实际
+            # 写进 `-c:v` 的值同源，否则又回到"显示与实际脱钩"。
+            return True, output_path, actual_encoder, ""
         err = (self._capture.last_error or self._capture.stderr_tail or "capture start failed").strip()
         return False, "", "", err
 
@@ -168,15 +177,27 @@ class HeadlessRecordingController:
 
         ``param_mode`` 口径与 ``python-backend/handlers/recording_handlers.py`` 的
         effective spec 一致：``CRF 质量`` / ``自定义码率`` / ``码率限制`` / ``不限制``。
+
+        **`copy`（原画直拷）单独一条分支**：直拷与 `-crf` / `-pix_fmt` / `-r` /
+        `-vf` / `-c:a aac -b:a` 全部互斥，混着拼 FFmpeg 会直接报错退出
+        （S-14 后 `copy` 成为新安装默认，这条路径从"几乎不走"变成"主路径"）。
+        直拷只保留 `-c:v copy -c:a copy`，音频格式由源流决定 —— 与
+        ``ExportProfile.ffmpeg_video_args``/``ffmpeg_audio_args`` 的 copy 分支同口径。
         """
-        args: list[str] = ["-c:v", encoder or "h264_nvenc"]
+        if _is_copy_encoder(encoder):
+            return ["-c:v", "copy", "-c:a", "copy"]
         mode = (param_mode or "").strip()
-        if mode in ("自定义码率", "码率限制"):
-            args += ["-b:v", HeadlessRecordingController._normalize_video_bitrate(bitrate, bitrate_unit)]
-        elif mode != "不限制":
-            args += ["-crf", str(int(crf))]      # 默认（含 "CRF 质量"）走 CRF
-        if encoder and encoder.endswith("_nvenc"):
-            args += ["-preset", "p4"]
+        rate_mode = {
+            "自定义码率": "bitrate", "码率限制": "bitrate", "不限制": "unrestricted",
+        }.get(mode, "crf")
+        profile = ExportProfile(
+            codec=encoder or "auto",
+            crf=int(crf),
+            preset="medium" if encoder.endswith(("_nvenc", "_qsv", "_amf")) else "",
+            rate_mode=rate_mode,
+            video_bitrate=HeadlessRecordingController._normalize_video_bitrate(bitrate, bitrate_unit),
+        )
+        args = profile.ffmpeg_video_args()
         if resolution and resolution != "原画":
             width, _, height = resolution.partition(":")
             if width.isdigit() and height.isdigit():
@@ -223,130 +244,48 @@ class HeadlessRecordingController:
             return 0.0
         return max(0.0, time.monotonic() - self.recording_start_mono)
 
+    def tick(self) -> str | None:
+        """Report a capture process exit once so the orchestrator can recover it."""
+        capture = self._capture
+        if not self.is_recording or capture is None:
+            return None
+        exit_code = capture.check_and_handle_crash()
+        if exit_code is None:
+            return None
+        self.is_recording = False
+        return capture.crash_message(exit_code)
+
     def start_export(
         self,
         start_sec: float,
         end_sec: float,
         output_dir: str,
         name: str,
-        on_done: Any = None,
-        profile: Any = None,
-        on_progress: Any = None,
+        on_done: DoneCallback | None = None,
+        profile: ExportProfile | None = None,
+        on_progress: ProgressCallback | None = None,
     ) -> str:
-        """启动异步导出切片任务。"""
-        self.init_exporter()
-        if self._exporter is None:
-            self._last_export_error = self.exporter_init_error or "导出器未初始化"
-            return ""
+        """启动异步导出切片任务。
 
-        export_input = self.video_path
-        if not export_input or not os.path.isfile(export_input):
-            self._last_export_error = f"录制文件不存在: {self.video_path}"
-            return ""
-
-        export_id = uuid4().hex
-        self._last_export_error = ""
-        self.is_exporting = True
-
-        def _worker_run() -> None:
-            import dataclasses
-
-            from lsc.exporter.clip import ExportResult
-
-            def _on_process(p: Any) -> None:
-                with self._export_lock:
-                    self._export_processes[export_id] = p
-
-            kwargs: dict[str, Any] = {
-                "title": name,
-                "progress_callback": on_progress,
-                "on_process": _on_process,
-            }
-            if profile is not None:
-                kwargs["profile"] = profile
-
-            try:
-                result = self._exporter.export_clip(
-                    export_input, start_sec, end_sec, output_dir, **kwargs
-                )
-            except Exception as exc:
-                _log.exception("Headless export_clip raised: %s", exc)
-                # 必须用关键字：位置参数顺序是
-                # (success, output_path, clip_index, title)，此前按 4 个位置传
-                # 把 "" 塞进了 int 字段 clip_index（mypy arg-type 抓到），
-                # 而 title 也丢了。本路径的回调暂时不读这两个字段，所以
-                # 故障没暴露 —— 但类型契约已经破了。
-                result = ExportResult(
-                    success=False,
-                    output_path="",
-                    clip_index=0,
-                    title=name or "clip_0",
-                    error=f"导出异常：{exc}",
-                    file_size_mb=0.0,
-                    thumbnail_path="",
-                )
-
-            with self._export_lock:
-                was_cancelled = self._cancelled_exports.pop(export_id, False)
-                self._export_threads.pop(export_id, None)
-                self._export_processes.pop(export_id, None)
-                if not self._export_threads:
-                    self.is_exporting = False
-
-            if was_cancelled and not result.success:
-                result = dataclasses.replace(
-                    result, success=False, output_path="",
-                    error="导出已取消", file_size_mb=0.0, thumbnail_path="",
-                )
-
-            callback_args = (
-                result.success,
-                result.output_path,
-                result.error,
-                result.file_size_mb,
-                result.thumbnail_path or "",
-            )
-            if on_done is not None:
-                try:
-                    on_done(*callback_args)
-                except Exception:
-                    _log.exception("on_done callback failed in headless export")
-
-        thread = threading.Thread(
-            target=_worker_run,
-            name=f"export-{export_id[:8]}",
-            daemon=True,
+        导出任务生命周期（线程、子进程、取消标记、终态回调）由
+        :class:`lsc.exporter.service.ClipExportService` 拥有；本方法只把控制器
+        持有的录制文件与状态字段接过去，签名与回调契约保持不变（PR-2.2 / S-06）。
+        """
+        service = self._export_service
+        export_id = service.start(
+            self.video_path,
+            start_sec,
+            end_sec,
+            output_dir,
+            name,
+            on_done=on_done,
+            profile=profile,
+            on_progress=on_progress,
         )
-        with self._export_lock:
-            self._export_threads[export_id] = thread
-        thread.start()
+        self.exporter_init_error = service.init_error
+        self._last_export_error = "" if export_id else (service.last_error or "导出启动失败")
         return export_id
 
     def cancel_export(self, export_id: str | None = None) -> bool:
-        """取消指定或当前的导出任务。"""
-        with self._export_lock:
-            if export_id is not None:
-                if export_id in self._export_threads:
-                    self._cancelled_exports[export_id] = True
-                    proc = self._export_processes.get(export_id)
-                    if proc is not None:
-                        try:
-                            kill_process_tree(proc)
-                        except Exception as exc:
-                            # 强杀失败只意味着进程可能残留；调用方按"已取消"返回，
-                            # 留 debug 便于事后核对孤儿进程。
-                            _log.debug("cancel_export kill failed id=%s: %s", export_id, exc)
-                    return True
-                return False
-            cancelled_any = False
-            for eid, proc in list(self._export_processes.items()):
-                self._cancelled_exports[eid] = True
-                if proc is not None:
-                    try:
-                        kill_process_tree(proc)
-                        cancelled_any = True
-                    except Exception as exc:
-                        # 单个导出进程强杀失败不阻断其余取消；残留进程由
-                        # killBackendAndWait 的进程树兜底，这里只留痕。
-                        _log.debug("cancel_export kill failed id=%s: %s", eid, exc)
-            return cancelled_any
+        """取消指定或全部在途导出任务。"""
+        return self._export_service.cancel(export_id)

@@ -44,7 +44,6 @@ from handlers.timeline_handlers import (
     register_timeline_handlers,
 )
 from lsc.config import (
-    ExportProfile,
     is_platform_pipeline_component_enabled,
     is_platform_v2_hard_blocked,
     load_config,
@@ -4164,14 +4163,6 @@ def _is_allowed_output_dir(path: str) -> bool:
     if drive and real.rstrip("\\/") == drive.rstrip("\\/"):
         return False
     return not (real.startswith("\\\\") and real.count("\\") <= 3)
-def _parse_fps(framerate: str) -> float:
-    """Parse framerate string to float. Returns 0.0 for 原画/auto."""
-    if not framerate or framerate == '原画':
-        return 0.0
-    try:
-        return float(framerate)
-    except (ValueError, TypeError):
-        return 0.0
 def _epoch_ms_to_mono(epoch_ms: float) -> float:
     """将前端 Date.now() 毫秒时间转换为后端 time.monotonic()。"""
     return time.monotonic() - (time.time() - float(epoch_ms) / 1000.0)
@@ -4183,74 +4174,104 @@ def _compute_recording_to_preview_delta(
     """计算 preview_local = recording_local + delta 中的 delta。"""
     recording_elapsed = float(sample_mono) - float(recording_start_mono)
     return float(preview_time) - recording_elapsed
-def _get_export_preset(preset_id: str) -> dict[str, Any] | None:
-    """Get export preset configuration by ID.
-    优先查找用户自定义预设（存于 settings.json 的 appSettings.custom_export_presets），
-    未命中再回退到内置预设。
-    """
-    # 自定义预设优先
-    try:
-        custom_presets = load_settings().get('appSettings', {}).get('custom_export_presets', [])
-        if isinstance(custom_presets, list):
-            for cp in custom_presets:
-                if isinstance(cp, dict) and cp.get('id') == preset_id:
-                    return {
-                        'codec': cp.get('codec', 'h264_nvenc'),
-                        'crf': cp.get('crf', 23),
-                        'resolution': cp.get('resolution', ''),
-                        'framerate': cp.get('framerate', '原画'),
-                        'audio_bitrate': cp.get('audio_bitrate', '128k'),
-                        'vertical_crop': bool(cp.get('vertical_crop', False)),
-                    }
-    except Exception as exc:
-        _log.warning("读取自定义导出预设失败，回退内置预设: %s", exc)
-    presets = {
-        'douyin_vertical': {
-            'codec': 'h264_nvenc',
-            'crf': 23,
-            'resolution': '1080:1920',
-            'framerate': '30',
-            'audio_bitrate': '128k',
-            'vertical_crop': True,
-        },
-        'bilibili_horizontal': {
-            'codec': 'h264_nvenc',
-            'crf': 23,
-            'resolution': '1920:1080',
-            'framerate': '30',
-            'audio_bitrate': '128k',
-            'vertical_crop': False,
-        },
-        'original': {
-            'codec': 'copy',
-            'crf': 0,
-            'resolution': '',
-            'framerate': '原画',
-            'audio_bitrate': '128k',
-            'vertical_crop': False,
-        },
-        'high_quality': {
-            'codec': 'h264_nvenc',
-            'crf': 18,
-            'resolution': '',
-            'framerate': '60',
-            'audio_bitrate': '256k',
-            'vertical_crop': False,
-        },
-        'small_file': {
-            'codec': 'hevc_nvenc',
-            'crf': 28,
-            'resolution': '1280:720',
-            'framerate': '24',
-            'audio_bitrate': '96k',
-            'vertical_crop': False,
-        },
-    }
-    return presets.get(preset_id)
 _settings_cache: dict[str, Any] | None = None
-_settings_cache_mtime: float = 0.0
+# None 是**有意的哨兵**，不是缺省值：.bak 恢复路径把它置为 None（见 load_settings），
+# 使「mtime 相等 ⇒ 返回缓存」捷径必然落空，从而强制下一次真正重读磁盘。
+_settings_cache_mtime: float | None = 0.0
 _settings_cache_ttl: float = 5.0
 _settings_cache_time: float = 0.0
+#: `check_dependencies.dependencies.encoders` 的键集合（= 前端下拉里能选的 codec ID）。
+#: 前端按这张表置灰 / 显示「实际将使用」，所以**键名是对外协议**，改键名等于改协议。
+#: `auto_hevc` 不是用户选项，是导出侧「小文件快速」预设的 HEVC 族自动档；
+#: `copy_reencode` 也不是用户选项：它是「选了 copy 却被强制重编码」时真正会用的编码器。
+_RECORDER_ENCODER_CAP_KEYS: tuple[str, ...] = (
+    'auto',
+    'copy',
+    'libx264',
+    'libx265',
+    'h264_nvenc',
+    'hevc_nvenc',
+    'h264_qsv',
+    'h264_amf',
+    'auto_hevc',
+)
+def _probe_recorder_encoder_caps(ffmpeg_ok: bool) -> dict[str, dict[str, Any]]:
+    """本机编码器能力表：`{codec_id: {actual, available, reason?}}`。
+
+    探测本身在 `lsc.utils.encoder_caps`（唯一事实源，进程级缓存）：本函数只做
+    「把能力翻译成前端可消费的形状」，不重新实现判定。
+
+    * `available` 指**这个 codec ID 本身**在本机可用（已装 ffmpeg 时 `copy` 恒 True：
+      直拷不经编码器；`auto` / `auto_hevc` 恒 True：它们本来就代表"让我替你选"）；
+    * `actual` 是**实际会写进 FFmpeg 的那个编码器**。显式 ID 不可用时这是回落目标，
+      前端照着它显示「实际将使用：libx264」，不再出现"设置写 NVENC、实跑 libx264"；
+    * `reason` 只在发生了回落/不可用时出现，且**只有稳定短码**（目前仅
+      `unavailable`）。给前端做 i18n 用；详细中文原因在 encoder_caps 的日志里。
+
+    没有 ffmpeg 时**所有条目一律 `available: false` + `unavailable`**（含 `copy`）：
+    缺 ffmpeg 时任何录制路径都产不出文件，"会用直拷"是一句骗人的话。此时 `actual`
+    只作诊断参考，前端应结合 `dependencyStatus.ffmpeg` 显示"未就绪：缺 FFmpeg"。
+    不在这个分支做任何试编码（那会在没装 ffmpeg 的机器上白等 2s×N）。
+
+    附加键 `copy_reencode`（不在 `_RECORDER_ENCODER_CAP_KEYS` 里，不是用户选项）：
+    「选了 copy 却必须重编码」时真正会用的编码器，取自
+    `lsc.config.preferred_hw_video_codec()`（NVENC 不可用即 libx264）。
+    已装 ffmpeg 时 `available` 恒 True —— 它是派生值，不是可选项。
+    """
+    from lsc.config import preferred_hw_video_codec
+    from lsc.utils.encoder_caps import resolve_encoder
+
+    caps: dict[str, dict[str, Any]] = {}
+    if not ffmpeg_ok:
+        # 没有 ffmpeg ⇒ **所有录制路径都不就绪**，包括 copy。
+        # 早期版本把 auto/auto_hevc 报成 available=True、actual='copy'，前端据此
+        # 会显示"实际将使用：直拷"——而没有 ffmpeg 根本录不出任何文件，这是
+        # 一句会骗人的话。现在一律不可用 + `unavailable`，`actual` 保留本机
+        # **本会**选中的那个（诊断用），前端已有 `dependencyStatus.ffmpeg`
+        # 可以据此显示"未就绪：缺 FFmpeg"而不是"会用 X"。
+        for codec_id in _RECORDER_ENCODER_CAP_KEYS:
+            caps[codec_id] = {
+                'actual': 'copy' if codec_id == 'copy' else 'libx264',
+                'available': False,
+                'reason': 'unavailable',
+            }
+        caps['copy_reencode'] = {'actual': 'libx264', 'available': False, 'reason': 'unavailable'}
+        return caps
+    for codec_id in _RECORDER_ENCODER_CAP_KEYS:
+        if codec_id == 'copy':
+            caps[codec_id] = {'actual': 'copy', 'available': True}
+            continue
+        if codec_id == 'auto':
+            actual, reason = resolve_encoder('auto')
+            caps[codec_id] = {'actual': actual, 'available': True}
+            if reason:
+                # auto 的 reason 是"我按能力替你选了 X"，不是故障：不塞 reason 码，
+                # 免得前端把它当成需要提示的回落。
+                _log.debug("encoders.auto → %s（%s）", actual, reason)
+            continue
+        if codec_id == 'auto_hevc':
+            actual, reason = resolve_encoder('auto', 'hevc')
+            caps[codec_id] = {'actual': actual, 'available': True}
+            if reason:
+                _log.debug("encoders.auto_hevc → %s（%s）", actual, reason)
+            continue
+        actual, reason = resolve_encoder(codec_id)
+        entry: dict[str, Any] = {'actual': actual, 'available': actual == codec_id}
+        if actual != codec_id:
+            entry['reason'] = 'unavailable'
+            _log.info("编码器 %s 本机不可用，实际会回落 %s（%s）", codec_id, actual, reason)
+        caps[codec_id] = entry
+    # `copy_reencode`：选了 copy 但被强制重编码时的真实编码器。
+    # 触发点有两处，都**不改用户选择**（保持 preferred_hw_video_codec 的既有策略）：
+    #   ① 共享进样 copy + 滤镜（分辨率/帧率被改动 ⇒ 必须重编码）；
+    #   ② 导出「原画」预设且入点 > 0（-c:v copy 无法精确裁切）。
+    # 前端据此把「直拷」的提示改成"此路径会重编码为 libx264"，不再让用户以为真的在直拷。
+    # `available` 恒 True：这是一个"会自动回落"的派生值，不是可选项。
+    caps['copy_reencode'] = {
+        'actual': preferred_hw_video_codec(),
+        'available': True,
+    }
+    return caps
 # 时间线直播 DVR 选项：0 表示关闭历史回放，仅保留播放器所需的短安全缓存。
 _TIMELINE_REPLAY_OPTIONS_SEC = (0, 120, 300, 600)
 _DEFAULT_TIMELINE_REPLAY_SECONDS = 300
@@ -4265,6 +4286,48 @@ def _normalize_timeline_replay_seconds(value: object) -> int:
         return _DEFAULT_TIMELINE_REPLAY_SECONDS
     normalized = int(seconds)
     return normalized if normalized in _TIMELINE_REPLAY_OPTIONS_SEC else _DEFAULT_TIMELINE_REPLAY_SECONDS
+def _infer_legacy_encoder(settings: object) -> str:
+    """老 settings **缺 `encoder` 键**时，推断它「本来用的是哪个编码器」。
+
+    为什么需要这一步：默认值从 `h264_nvenc` 改成 `copy`（PR-2.3）之后，一份
+    **缺键**的老 settings.json 会拿到新默认值 ⇒ 老用户下次录制从"重编码"静默
+    变成"原画直拷"，文件体积与可切精度都变（计划书 §10 明令禁止）。
+
+    判据是这份配置**自己的内容**，而不是"我有默认值就当用户没设过"：
+    `crf` / `param_mode` / `bitrate` / `preset` 只对重编码有意义，出现其中任一键即
+    说明这份配置是重编码时代写下的（当时的新安装默认 = `h264_nvenc`），据此回填
+    旧默认；都没有 ⇒ 确实没有重编码痕迹，交给新默认 `copy`。
+
+    ⚠️ 入参是**已解析好的 dict**，本函数不碰文件系统：早期版本在这里重新
+    `json.load` 一遍磁盘文件，与 `load_settings` 的解析构成双读（TOCTOU 窗口 +
+    一次多余 IO），也让 .bak 恢复路径拿不到同样的处理。现在由调用方把
+    「刚解析出来/刚从 .bak 恢复出来」的那份 dict 直接传进来，口径与数据来源单一。
+
+    纯函数、只读：返回推断值，**不回写**入参（调用方决定是否落到内存视图）。
+    """
+    if not isinstance(settings, dict):
+        return 'copy'
+    if any(key in settings for key in ('crf', 'param_mode', 'bitrate', 'preset')):
+        return 'h264_nvenc'
+    return 'copy'
+def _apply_legacy_encoder_inference(settings: object) -> object:
+    """把老配置的 encoder 推断结果落到**内存视图**，不写盘。
+
+    只处理「缺 encoder 键」这一种情况：
+    * 用户明确设置过（键存在且非空）⇒ 原样保留，绝不被默认值或推断值覆盖；
+    * 键存在但为空串/None（手改文件留下的残值）⇒ 同样视作未设置，走推断。
+    """
+    if not isinstance(settings, dict):
+        return settings
+    if settings.get('encoder') not in (None, ''):
+        return settings
+    legacy = _infer_legacy_encoder(settings)
+    settings['encoder'] = legacy
+    _log.info(
+        "settings 缺 encoder 键，按配置内容推断为 %s（仅内存，不改写磁盘）",
+        legacy,
+    )
+    return settings
 def load_settings():
     """从 settings.json 加载应用设置，失败时返回默认值。
     带文件修改时间缓存：5 秒内重复调用且文件未修改时直接返回缓存，
@@ -4286,23 +4349,39 @@ def load_settings():
                 _settings_cache = json.load(f)
             _settings_cache_mtime = mtime
             _settings_cache_time = now
+            # 老配置缺 encoder 键：不要让它静默吃到新默认 copy（S-14 的老用户保护）。
+            # 直接用**刚解析出来的这份 dict** 判定，不再二次读盘。
+            _apply_legacy_encoder_inference(_settings_cache)
             return _settings_cache
         except Exception as exc:
             _log.warning("加载设置文件失败，尝试 .bak 恢复: %s", exc)
-            bak = SETTINGS_FILE.with_suffix(SETTINGS_FILE.suffix + '.bak')
+            # SETTINGS_FILE 是 str（os.path.join，见文件顶部定义），不是 Path：
+            # 旧实现调 pathlib 的 .with_suffix/.suffix 必然抛 AttributeError，
+            # 被下面的 except Exception 吞掉 ⇒ .bak 恢复路径从未生效过一次，
+            # settings.json 损坏时用户的设置被静默丢弃并回落默认值。
+            bak = SETTINGS_FILE + '.bak'
             try:
                 with open(bak, encoding='utf-8') as f:
                     _settings_cache = json.load(f)
                 _settings_cache_mtime = None
                 _settings_cache_time = now
+                # .bak 恢复出来的同样可能是缺 encoder 键的老配置：走同一条推断，
+                # 否则「主文件坏了」这条路径上老用户的配置会静默变成直拷。
+                _apply_legacy_encoder_inference(_settings_cache)
                 _log.info("已从 settings.json.bak 恢复设置")
                 return _settings_cache
             except Exception as bak_exc:
                 _log.warning("settings.json.bak 也不可用，使用默认值: %s", bak_exc)
+    # PR-2.3 / BUG-06 / S-14：新安装默认**原画直拷**。
+    # 依据：录制默认 NVENC 时，无 N 卡的机器静默改 libx264 medium 重编码、
+    # UI 仍显示 NVIDIA（BUG-06），而新手引导第 2 步写的正是「保存原始流」。
+    # 直拷同时满足「不改变画面参数」「占用最低」两个承诺。
+    # ⚠️ 只改**默认值**：settings.json 里已有 encoder 的老用户原样读，不在这里改写
+    # （计划书 §10 风险表：老设置不动，运行时不可用才回落并提示）。
     _settings_cache = {
         'output_dir': os.path.join(os.path.expanduser('~'), 'LSC', 'output'),
         'theme': 'dark',
-        'encoder': 'h264_nvenc',
+        'encoder': 'copy',
         'quality': '原画',
         'param_mode': 'CRF 质量',
         'crf': 23,
@@ -6229,7 +6308,7 @@ def register_room_handlers(server, bridge):
             from lsc.core.services.mse_streamer import _check_nvenc
             from lsc.utils.process_launcher import prepare_launch as _prepare_launch
             cfg = load_config()
-            results = {}
+            results: dict[str, Any] = {}
             # FFmpeg
             ffmpeg_path = cfg.ffmpeg_path or shutil.which("ffmpeg") or ""
             ffmpeg_ok = bool(ffmpeg_path) and os.path.isfile(ffmpeg_path)
@@ -6269,6 +6348,12 @@ def register_room_handlers(server, bridge):
             # NVENC（探测一次，结果同时用于日志与结果表）
             nvenc_ok = _check_nvenc() if ffmpeg_ok else False
             results['nvenc'] = {'available': nvenc_ok, 'path': '', 'version': 'h264_nvenc' if nvenc_ok else ''}
+            # 编码器能力表（PR-2.3 / UI-05）：前端据此置灰不可用选项并显示
+            # 「实际将使用：X」。键 = 用户可选的 codec ID，值 = {actual, available, reason?}。
+            # `reason` **只给稳定短码**（当前只有 'unavailable'），详细中文原因留在
+            # 日志里 —— 否则同一条原因要在 en.part.*.ts 各抄一份翻译，改一次文案就漂。
+            # 显式标注类型：`results` 是各探测器值的并集，mypy 需要它接受嵌套 dict。
+            results['encoders'] = _probe_recorder_encoder_caps(ffmpeg_ok)
             # Python
             py_version = f"Python {sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
             results['python'] = {'available': True, 'path': sys.executable, 'version': py_version}
@@ -6348,7 +6433,7 @@ def register_room_handlers(server, bridge):
             )
         def _preview():
             if enabled:
-                return manager.start_preview(room_id, mode=mode)  # type: ignore[call-arg]
+                return manager.start_preview(room_id)
             manager.stop_preview(room_id)
             return True
         success = await asyncio.get_running_loop().run_in_executor(_bridge_executor, lambda: bridge.manager.call(_preview))
@@ -7680,56 +7765,6 @@ def register_room_handlers(server, bridge):
                 _deferred_export_jobs.append(job)
                 _log.warning("延后导出入队失败: %s", result.get('error'))
         return flushed
-    def _build_export_profile(settings, preset_id=None):
-        """全系统唯一的 ExportProfile 构建入口。
-        从 settings + preset_id 构造导出配置。preset_id 优先于 settings 全局值，
-        供 queue_export（手动/自动导出统一入口）和 handle_export_clip 复用，
-        消除 profile 构造重复。
-        preset_id 为空或找不到时回退到全局 settings。
-        """
-        encoder = settings.get('encoder', 'h264_nvenc')
-        crf_val = int(settings.get('crf', 23))
-        resolution = settings.get('resolution', '')
-        framerate = settings.get('framerate', '原画')
-        audio_br = settings.get('audio_bitrate', '128k')
-        vertical_crop = False
-        if preset_id:
-            preset = _get_export_preset(preset_id)
-            if preset:
-                encoder = preset.get('codec', encoder)
-                crf_val = preset.get('crf', crf_val)
-                resolution = preset.get('resolution', resolution)
-                framerate = preset.get('framerate', framerate)
-                audio_br = preset.get('audio_bitrate', audio_br)
-                vertical_crop = preset.get('vertical_crop', vertical_crop)
-        codec_map = {
-            'H.264 NVENC': 'h264_nvenc', 'H.264 CPU': 'libx264',
-            'H.265 NVENC': 'hevc_nvenc', 'H.265 CPU': 'libx265',
-            'Copy': 'copy', 'h264_nvenc': 'h264_nvenc',
-            'libx264': 'libx264', 'hevc_nvenc': 'hevc_nvenc',
-            'libx265': 'libx265', 'copy': 'copy',
-        }
-        rate_mode_map = {'CRF 质量': 'crf', '码率限制': 'bitrate', '不限制': 'unrestricted'}
-        bitrate = str(settings.get('bitrate', 8000))
-        video_bitrate = f"{bitrate}k" if not bitrate.endswith(('k', 'M')) else bitrate
-        if resolution and ":" in resolution:
-            resolution = resolution.replace(":", "x")
-        enc_preset = settings.get('preset', 'medium')
-        codec = codec_map.get(encoder, 'libx264')
-        # 导出预设可能保存了 NVENC 编码器。在没有 NVIDIA 编码器的机器（例如
-        # VMware 虚拟机）上，必须在启动 FFmpeg 前回退到 CPU 编码。
-        if codec in {'h264_nvenc', 'hevc_nvenc'} and not _check_nvenc():
-            fallback_codec = 'libx265' if codec == 'hevc_nvenc' else 'libx264'
-            _log.warning("导出 NVENC 不可用，已自动回退到 %s", fallback_codec)
-            codec = fallback_codec
-        return ExportProfile(
-            codec=codec,
-            crf=crf_val, preset=enc_preset,
-            rate_mode=rate_mode_map.get(settings.get('param_mode', 'CRF 质量'), 'crf'),
-            video_bitrate=video_bitrate, audio_bitrate=audio_br,
-            resolution=resolution, fps=_parse_fps(framerate),
-            vertical_crop=vertical_crop,
-        )
     async def _continuous_valorant_worker(
         room_id, mode, game, threshold,
         _continuous_tasks, _analysis_semaphore, _analysis_thread_semaphore,
@@ -8738,7 +8773,6 @@ def register_room_handlers(server, bridge):
                     (item[0], item[1])
                     for item in _continuous_coverage_snapshot(state)
                 ),
-                scan_error=bool(state.get('last_scan_error')),
             )
             state['finalization_plan_ready'] = True
             state['finalization_full_rescan'] = requires_full
@@ -11031,10 +11065,6 @@ def register_room_handlers(server, bridge):
         auto_export_highlights=_auto_export_highlights,
         build_continuous_status_payload=_build_continuous_status_payload,
         map_highlight_to_room=_map_highlight_to_room,
-        recording_media_start=_recording_media_start,
-        min_highlight_duration_for_queue=_min_highlight_duration_for_queue,
-        valorant_round_key=_valorant_round_key,
-        should_broadcast_clip_list_update=_should_broadcast_clip_list_update,
         analysis_jobs=_analysis_jobs,
         analysis_jobs_lock=_analysis_jobs_lock,
         continuous_tasks=_continuous_tasks,

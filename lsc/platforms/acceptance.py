@@ -67,7 +67,11 @@ class AcceptanceOptions:
     expected_platform: str = ""
     room_id: str = "acceptance"
     ffprobe_path: str = "ffprobe"
-    resolve_timeout_sec: float = 20.0
+    # 2026-12-10 真实实测：抖音单次解析正常 ~1 s，但偶发尖峰到 22 s（CDN/反爬抖动）。
+    # 旧默认 20 s 正好卡在尖峰以下 ⇒ 一次抖动就判 UPSTREAM_TIMEOUT，用户看到
+    # 「自检失败」而房间其实完全正常。放到 35 s 覆盖实测尖峰并留余量；
+    # 外层 selfcheck_handlers._SELF_CHECK_TIMEOUT_SEC=90 s 仍是总兜底。
+    resolve_timeout_sec: float = 35.0
     probe_timeout_sec: float = 8.0
     max_connect_concurrency: int = 3
     requested_quality: str = ""

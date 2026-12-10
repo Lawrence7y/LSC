@@ -14,8 +14,8 @@ import threading
 import time
 import time as _time
 import traceback
-from collections.abc import Callable, Mapping
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from collections.abc import Callable, Iterable, Mapping
+from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from datetime import datetime
 from typing import Any, TypeVar, cast
 from uuid import uuid4
@@ -51,6 +51,7 @@ from lsc.platforms.stream_expiry import (
     is_stream_url_expiring,
     should_proactively_refresh_stream,
 )
+from lsc.utils.encoder_caps import resolve_encoder
 
 _log = logging.getLogger(__name__)
 
@@ -399,7 +400,10 @@ class _BatchRecordJob:
     def __init__(self, orchestrator: RoomOrchestrator, room_ids: list[str],
                  output_dir: str, encoder: str, crf: int,
                  param_mode: str = "CRF 质量", bitrate: str | None = None,
-                 bitrate_unit: str = "kbps"):
+                 bitrate_unit: str = "kbps",
+                 resolution: str | None = None,
+                 framerate: str | None = None,
+                 audio_bitrate: str | None = None):
         self._orchestrator = orchestrator
         self._room_ids = room_ids
         self._output_dir = output_dir
@@ -408,6 +412,12 @@ class _BatchRecordJob:
         self._param_mode = param_mode
         self._bitrate = bitrate
         self._bitrate_unit = bitrate_unit
+        # 分辨率/帧率/音频必须跟着批量一起透传：批量录制弹窗
+        # （RecordingSpecSelector）本来就给了这三项，旧实现只把前五项传下去，
+        # 结果是"单房录制按弹窗、批量录制按默认值"，同一份规格出两种产物。
+        self._resolution = resolution
+        self._framerate = framerate
+        self._audio_bitrate = audio_bitrate
         self.cancel = threading.Event()
 
     def run(self) -> None:
@@ -426,6 +436,9 @@ class _BatchRecordJob:
                             param_mode=self._param_mode,
                             bitrate=self._bitrate,
                             bitrate_unit=self._bitrate_unit,
+                            resolution=self._resolution,
+                            framerate=self._framerate,
+                            audio_bitrate=self._audio_bitrate,
                             _run_in_background=True,
                         )
                         futures[fut] = room_id
@@ -567,6 +580,16 @@ class RoomOrchestrator:
     # callbacks are allowed to queue more work, but still have a hard limit.
     _MAX_QUEUED_COMMANDS = 1024
 
+    # 批量停止的并发上界（REC-01）。取值理由：
+    # * 单房停止的墙钟主要是「FFmpeg 三级优雅停止」（capture.py:565 —— stdin 'q'
+    #   等 5s、terminate 等 3s、强杀等 5s；正常路径 1~3s），其次是定稿改名；
+    # * 录制**启动**方向用 asyncio.Semaphore(2) 限流（room_handler.py:1184），
+    #   是为了不把 12 路 HTTP 刷新 + FFmpeg 启动同时压到网络/CPU 上。停止方向
+    #   不建连、不探测，成本低得多，但会与仍在启动/重连的房间抢线程与磁盘 I/O；
+    # * 4 已把 6 房的墙钟从 ~6T 压到 ~2T（T 为单房耗时），再放大只会在同一瞬间
+    #   堆起更多 rename/ffprobe，而瓶颈从来不是编排线程本身。
+    _BATCH_STOP_MAX_CONCURRENCY = 4
+
     # 房间配置合并落盘的三个状态位。它们不在 __init__ 里初始化、读取全靠
     # `getattr(self, ..., None)` 兜底，所以必须在类上声明可空类型：否则
     # 首次赋值把 `_save_rooms_timer` 钉成 `Timer`，之后 `= None` 就是
@@ -617,6 +640,14 @@ class RoomOrchestrator:
         self._loop_end: float = 0.0
         self._loop_native: bool = False
         self._worker_pool = ThreadPoolExecutor(max_workers=6, thread_name_prefix="orch-worker")
+        # 批量停止专用池（REC-01）：与 orch-worker 分开，避免一次 12 房停止把
+        # 延迟定稿 / 后台定稿等长尾任务挤在同一批槽位里排队。槽位数就是
+        # _BATCH_STOP_MAX_CONCURRENCY，真正的并发上界由 _begin_parallel_stop
+        # 里的 BoundedSemaphore 控制（池只负责提供线程）。
+        self._batch_stop_pool = ThreadPoolExecutor(
+            max_workers=self._BATCH_STOP_MAX_CONCURRENCY,
+            thread_name_prefix="orch-batch-stop",
+        )
 
     @property
     def thread_ident(self) -> int | None:
@@ -1154,6 +1185,14 @@ class RoomOrchestrator:
         # handle; persisting it does not resurrect recording state.
         if room.recording_id:
             entry["recording_id"] = room.recording_id
+        # 「实际用了哪个编码器」必须能跨重启存活：rooms.json 每次 save_rooms
+        # 都是**整表重写**，不在这里写出去的字段重启即丢，UI 就会退回显示
+        # 用户选的（可能是不可用的 NVENC），重新变成 BUG-06 的"显示与实际脱钩"。
+        # 只存实际使用值的快照，不含任何进程/录制状态，重启不会复活录制。
+        if room.encoding_active:
+            entry["encoding_active"] = room.encoding_active
+        if room.encoding_requested:
+            entry["encoding_requested"] = room.encoding_requested
         return entry
 
     def save_rooms(self) -> int:
@@ -2501,19 +2540,24 @@ class RoomOrchestrator:
             room.last_error = "录制控制器未初始化"
             return False
         effective_encoder = encoder
-        normalized_encoder = str(encoder or "").lower()
-        if "nvenc" in normalized_encoder:
-            try:
-                nvenc_available = bool(controller.is_nvenc_available())
-            except Exception:
-                nvenc_available = False
-            if not nvenc_available:
-                effective_encoder = "H.265 CPU" if "265" in normalized_encoder or "hevc" in normalized_encoder else "H.264 CPU"
-                _log.warning(
-                    "NVENC is unavailable; falling back to %s for room %s",
-                    effective_encoder,
-                    room_id,
-                )
+        # 编码器解析收口到 encoder_caps（PR-2.3 / BUG-06 / BUG-05）：
+        # 旧实现只对 `*nvenc*` 特判，且把结果改写成 UI 展示名（"H.264 CPU"）；
+        # h264_qsv / h264_amf 完全没探测 ⇒ 设置里选了也静默回落 libx264，
+        # 而 UI 仍显示用户选的那个。现在：
+        #   * 解析只发生在**使用点**（此处），与 DTO 不探测的约束一致；
+        #   * `actual` 是真正写进 `-c:v` 的 id，`reason` 是给人看的中文短句；
+        #   * 回落不再改写成展示名 —— `_build_recording_profile` 有独立映射，
+        #     改写成展示名再映射回来是同一件事的两处真相。
+        requested_encoder = encoder
+        effective_encoder, encoding_reason = resolve_encoder(encoder)
+        if encoding_reason:
+            _log.warning(
+                "录制编码器回落 room=%s requested=%s actual=%s（%s）",
+                room_id, requested_encoder, effective_encoder, encoding_reason,
+            )
+        room.encoding_requested = requested_encoder or ""
+        room.encoding_active = effective_encoder or ""
+        room.encoding_reason = encoding_reason or ""
         _log.info("[录制诊断] controller OK, is_connected=%s, stream_url=%s", room.is_connected, bool(getattr(controller, 'stream_url', None)))
         # 预览刷新失败可能误清 is_connected，但流缓存仍可用
         if not room.is_connected and not _heal_connected_flag(room):
@@ -2686,6 +2730,11 @@ class RoomOrchestrator:
         _log.info("[录制诊断] start_recording_with_crf returned ok=%s, error_msg=%s", ok, error_msg)
         room.is_recording = ok
         room.record_output_path = output_path
+        # `_encoder_used` 是 controller 实际写进 `-c:v` 的那个编码器；它可能与
+        # 我们解析出的 effective_encoder 不同（controller 自己也会解析一次，
+        # 且可能被测试桩替换）。以返回值回填，保证「UI 显示 = 实跑」。
+        if ok and _encoder_used:
+            room.encoding_active = str(_encoder_used)
         # StreamCapture 在配置允许时会追加 .dvr.mp4 镜像输出（本地回看数据源）。
         room.dvr_output_path = (
             str(getattr(controller, "dvr_output_path", "") or "") if ok else ""
@@ -2737,7 +2786,13 @@ class RoomOrchestrator:
         framerate: str | None = None,
         audio_bitrate: str | None = None,
     ) -> ExportProfile:
-        rate_mode = "crf" if param_mode == "CRF 质量" else "bitrate"
+        ffmpeg_codec, _ = resolve_encoder(encoder)
+        if ffmpeg_codec == "copy":
+            return ExportProfile(codec="copy")
+
+        rate_mode = {
+            "自定义码率": "bitrate", "码率限制": "bitrate", "不限制": "unrestricted",
+        }.get(param_mode, "crf")
         raw_bitrate = (bitrate or "8000").strip()
         unit = (bitrate_unit or "kbps").strip()
         if not raw_bitrate.endswith(("k", "K", "M", "m")):
@@ -2747,7 +2802,7 @@ class RoomOrchestrator:
                 video_bitrate = f"{raw_bitrate}k"
         else:
             video_bitrate = raw_bitrate
-        res = resolution or ""
+        res = (resolution or "").replace(":", "x")
         if res in ("原画", "原始", "", "auto"):
             res = ""
         fps = 0.0
@@ -2756,17 +2811,6 @@ class RoomOrchestrator:
                 fps = float(framerate)
             except (TypeError, ValueError):
                 fps = 0.0
-        # ExportProfile 会直接把 codec 传给 FFmpeg；界面设置则使用展示名称。
-        # 两者不能混用，否则 NVENC 自动回退为 "H.264 CPU" 时 FFmpeg 会报
-        # "Unknown encoder"，录制文件停在首个很短的片段，持续分析也就没有
-        # 新内容可处理。
-        ffmpeg_codec = {
-            "H.264 CPU": "libx264",
-            "H.265 CPU": "libx265",
-            "H.264 NVENC": "h264_nvenc",
-            "H.265 NVENC": "hevc_nvenc",
-            "Copy": "copy",
-        }.get(encoder, encoder)
         return ExportProfile(
             codec=ffmpeg_codec,
             crf=crf,
@@ -3034,6 +3078,66 @@ class RoomOrchestrator:
         except Exception:
             return False
 
+    def _stop_shared_recording_sink_and_finalize(
+        self, room: RoomSession, shared_ingest: Any, reason: str
+    ) -> bool:
+        """共享进样：停录制 sink → 定稿 → 收紧房间状态 → 广播（每房一份实现）。
+
+        ``stop_recording`` / ``stop_recording_async`` / ``stop_recordings`` 全部
+        走这里，避免三处各写一遍导致口径漂移（批量停止曾漏掉状态翻转与广播）。
+
+        hot-failover 待合并时不在这里合并：见 ``_shared_stop_needs_deferred_merge``，
+        停 sink 与 concat 合并整体投 worker（§11.3）。
+        """
+        room_id = room.room_id
+        registry = get_shared_ingest_registry()
+        output_path = room.record_output_path or getattr(shared_ingest, "_recording_path", "")
+        if self._shared_stop_needs_deferred_merge(shared_ingest):
+            # §11.3：hot-failover 合并（concat 最长 1800s）绝不能占编排线程
+            # ——冻结全部 orchestrator.call 与 2026-09-01 全房断流同形。
+            # 停 sink + 合并 + 定稿整体投 worker；room 状态立即翻转，
+            # 最终路径由 worker 定稿后经 call() 回填（同 _delayed_finalize）。
+            _log.info(
+                "Room %s stop recording deferred: hot-failover merge pending",
+                room_id,
+            )
+            self._submit_worker(
+                self._stop_shared_recording_merge_deferred, room_id, output_path
+            )
+            room.is_recording = False
+            room.is_reconnecting = False
+            room.record_started_at = None
+            room.reconnect_attempts = 0
+            room.reconnect_next_attempt_at = 0.0
+            self._dirty_recording = True
+            self._submit_stop_announcement(room)
+            return True
+        if self._pipeline_component_enabled("ingest_supervisor_v2", room):
+            registry.get_supervisor(
+                room_id,
+                url=getattr(shared_ingest, "url", ""),
+                headers=getattr(shared_ingest, "headers", {}),
+                network_context=dict(getattr(room, "network_context", {}) or {}),
+            ).stop_recording(reason=reason)
+        else:
+            shared_ingest.stop_recording_sink(reason=reason)
+        if shared_ingest.is_stopped or shared_ingest.preview_subscribers <= 0:
+            registry.stop_room(room_id, reason=reason)
+        if output_path:
+            # 三层验证（§5.1.1）：无效录像不得静默定稿上报成功
+            self._validate_recording_output(room, output_path)
+            output_path = self._finalize_and_commit_recording(room, output_path)
+        room.is_recording = False
+        room.is_reconnecting = False
+        room.record_started_at = None
+        room.reconnect_attempts = 0
+        room.reconnect_next_attempt_at = 0.0
+        self._dirty_recording = True
+        if output_path:
+            room.record_output_path = output_path
+        self._submit_stop_announcement(room)
+        return True
+
     def _stop_shared_recording_merge_deferred(self, room_id: str, output_path: str) -> None:
         """worker 线程完成 hot-failover 合并期间的共享录制停止与定稿。
 
@@ -3114,6 +3218,23 @@ class RoomOrchestrator:
         """
         if self._thread is not None and threading.current_thread() is not self._thread:
             return self.call(lambda: type(self).stop_recording(self, room_id=room_id))
+        return type(self)._stop_recording_body(self, room_id)
+
+    def _stop_recording_body(self, room_id: str) -> bool:
+        """``stop_recording`` 的实际实现（**不带 actor 门禁**）。
+
+        单路入口 ``stop_recording`` 仍是「门禁 + 本方法」，语义与拆分前逐行一致。
+        ``stop_recordings`` 在 worker 池里并发调用本方法，于是阻塞段（停 sink、
+        等 FFmpeg 退出、定稿改名、ffprobe 探测）不再占编排线程。
+
+        ⚠️ 控制器合约（2026-11-28 REC-01 线上回归）：真实
+        ``HeadlessRecordingController`` 的录制归属分散在三个字段——
+        ``stop_recording() -> bool``、``video_path``（录制文件）、
+        ``total_sec``（时长，probe 回填）。本方法**不得**假定
+        ``stop_recording()`` 返回 ``(ok, size_mb, path)`` 三元组：那样批量停止
+        两路同时抛 ``cannot unpack non-iterable bool object``，房间永远停留在
+        「录制中」。共享进样分支走 ``_stop_shared_recording_sink_and_finalize``。
+        """
         room = self.get_room(room_id)
         if room is None:
             return False
@@ -3124,57 +3245,51 @@ class RoomOrchestrator:
             getattr(shared_ingest, "recording_active", False)
             or getattr(shared_ingest, "recording_failover_in_progress", False)
         ):
-            output_path = room.record_output_path or getattr(shared_ingest, "_recording_path", "")
-            if self._shared_stop_needs_deferred_merge(shared_ingest):
-                # §11.3：hot-failover 合并（concat 最长 1800s）绝不能占编排线程
-                # ——冻结全部 orchestrator.call 与 2026-09-01 全房断流同形。
-                # 停 sink + 合并 + 定稿整体投 worker；room 状态立即翻转，
-                # 最终路径由 worker 定稿后经 call() 回填（同 _delayed_finalize）。
-                _log.info(
-                    "Room %s stop recording deferred: hot-failover merge pending",
-                    room.room_id,
-                )
-                self._submit_worker(
-                    self._stop_shared_recording_merge_deferred, room_id, output_path
-                )
-                room.is_recording = False
-                room.is_reconnecting = False
-                room.record_started_at = None
-                room.reconnect_attempts = 0
-                room.reconnect_next_attempt_at = 0.0
-                self._dirty_recording = True
-                return True
-            if self._pipeline_component_enabled("ingest_supervisor_v2", room):
-                registry.get_supervisor(
-                    room_id,
-                    url=getattr(shared_ingest, "url", ""),
-                    headers=getattr(shared_ingest, "headers", {}),
-                    network_context=dict(getattr(room, "network_context", {}) or {}),
-                ).stop_recording(reason="manager stop recording")
-            else:
-                shared_ingest.stop_recording_sink(reason="manager stop recording")
-            if shared_ingest.is_stopped or shared_ingest.preview_subscribers <= 0:
-                registry.stop_room(room_id, reason="manager stop recording")
-            if output_path:
-                # 三层验证（§5.1.1）：无效录像不得静默定稿上报成功
-                self._validate_recording_output(room, output_path)
-                output_path = self._finalize_and_commit_recording(room, output_path)
-            room.is_recording = False
-            room.is_reconnecting = False
-            room.record_started_at = None
-            room.reconnect_attempts = 0
-            room.reconnect_next_attempt_at = 0.0
-            self._dirty_recording = True
-            if output_path:
-                room.record_output_path = output_path
-            return True
+            return self._stop_shared_recording_sink_and_finalize(
+                room, shared_ingest, "manager stop recording"
+            )
         if controller is None:
             return False
-        ok, _size_mb, output_path = controller.stop_recording()
+        # 真实控制器合约：``stop_recording()`` 只回答"是否接受停止"
+        # （``HeadlessRecordingController`` 返回 bool），录制文件在
+        # ``controller.video_path``（停止前先取，控制器可能随后清空）。
+        stopping_path = str(getattr(controller, "video_path", "") or "") or str(
+            room.record_output_path or ""
+        )
+        ok = type(self)._controller_stop_result(controller.stop_recording())
+        self._finish_recording_stop(room, stopping_path)
+        self._submit_stop_announcement(room)
+        return ok
+
+    @staticmethod
+    def _controller_stop_result(result: Any) -> bool:
+        """把控制器停止返回值归一成 bool，**不假定形状**。
+
+        真实 ``HeadlessRecordingController.stop_recording() -> bool``；但历史
+        形态与部分测试桩/第三方控制器返回 ``(ok, size_mb, path)`` 三元组。
+        REC-01 线上事故正是"按三元组解包 bool"：``cannot unpack non-iterable
+        bool object`` ⇒ 停录失败、``is_recording`` 不收回、不广播。这里只读
+        首项判定成败，两种形态都安全（``bool((True, 12.3, path))`` 恒 True，
+        所以三元组必须先取首项，不能直接 ``bool(result)``）。
+        """
+        if isinstance(result, (tuple, list)):
+            return bool(result[0]) if result else False
+        return bool(result)
+
+    def _finish_recording_stop(self, room: RoomSession, output_path: str) -> None:
+        """控制器停止后的共用收尾：三层验证 → 定稿 → 收紧状态 → 时长探测。
+
+        批量停止（``_run_parallel_stop`` → ``_stop_recording_body``）目前跑在
+        worker 池里，任何**跨池的等待**都会把它串行化：
+        * ``_finalize_and_commit_recording`` 只是本线程内的文件改名/复制；
+        * ``_probe_controller_duration`` 可能把探测投到别的执行器（``submit``
+          或另起线程）——实测用 ``submit`` 投探测会让 6 房 6×100ms 退化成
+          ~560ms（与串行 600ms 同量级），批量并发形同失效。所以探测必须
+          **非阻塞**：另起一条守护线程，收尾路径不等待它。
+        """
         if output_path:
             # 三层验证（§5.1.1）：无效录像不得静默定稿上报成功
             self._validate_recording_output(room, output_path)
-        if output_path:
             output_path = self._finalize_and_commit_recording(room, output_path)
         room.is_recording = False
         room.is_reconnecting = False
@@ -3185,14 +3300,72 @@ class RoomOrchestrator:
         self._dirty_recording = True
         if output_path:
             room.record_output_path = output_path
-        if output_path:
-            probe_fn = getattr(controller, "probe_video_duration", None)
-            if callable(probe_fn):
-                def _on_probed(duration: float) -> None:
-                    if duration > 0:
-                        controller.total_sec = int(duration)
+            self._probe_controller_duration(room.controller)
+
+    def _submit_stop_announcement(self, room: RoomSession) -> None:
+        """把 ``recording_stopped`` 广播投回编排线程（EventBus 只允许在那里 emit）。
+
+        停止的阻塞段现在跑在 worker 池（REC-01 批量并发）或调用方线程上，
+        而 ``EventBus.emit`` 有线程门禁：直接在 worker 里 emit 会抛
+        ``must run on orchestrator thread``，广播被吞掉、前端永远收不到
+        ``recording_stopped``。这里用 ``submit`` 投递（非阻塞、不带等待），
+        房间状态已经收紧，广播属尽力而为。
+        """
+        if self._thread is not None and threading.current_thread() is self._thread:
+            self._announce_recording_stopped(room)
+            return
+        try:
+            self.submit(type(self)._announce_recording_stopped, self, room)
+        except Exception as exc:  # noqa: BLE001 - 投递失败不得回滚已完成的停止
+            _log.debug(
+                "recording_stopped submit failed room=%s: %s", room.room_id, exc
+            )
+
+    def _announce_recording_stopped(self, room: RoomSession) -> None:
+        """管理端停录成功后广播 ``recording_stopped``（每房一次）。
+
+        前端 ``useWebSocket`` 收到本事件才收回 ``is_recording``；批量停止此前
+        既不广播、``is_recording`` 也没收回，房间卡片就一直显示「录制中」。
+        ``reason`` 用 ``manager_stop``：与断流/磁盘满等被动停止区分，前端对
+        该事件只处理 ``disk_full`` 的强提示，管理端停止不额外弹警告。
+
+        广播失败只记 debug —— 房间状态已经收紧，广播属尽力而为。
+        """
+        try:
+            self.bus.emit("recording_stopped", room.room_id, "manager_stop", "")
+        except Exception as exc:  # noqa: BLE001 - 广播失败不得回滚已完成的停止
+            _log.debug("recording_stopped emit failed room=%s: %s", room.room_id, exc)
+
+    @staticmethod
+    def _probe_controller_duration(controller: Any) -> None:
+        """停录后探测真实时长，回填 ``controller.total_sec``（既有语义）。
+
+        ⚠️ 必须**非阻塞**：批量停止跑在 ``_batch_stop_pool`` 的 worker 上，
+        若探测走 ``self.submit``（编排线程执行）或任何跨池等待，6 房停止会被
+        重新串行化（实测 6×100ms 从 ~200ms 退化到 ~560ms，与串行 600ms 同量级）。
+        这里另起一条守护线程，收尾路径立即返回；``total_sec`` 由回调异步回填。
+
+        没有探测能力的控制器（如测试桩）直接跳过：真实
+        ``HeadlessRecordingController`` 也不定义 ``probe_video_duration``，
+        时长的权威来源是 ``get_recording_duration()`` 与 ``total_sec``。
+        """
+        probe_fn = getattr(controller, "probe_video_duration", None)
+        if not callable(probe_fn):
+            return
+
+        def _on_probed(duration: float) -> None:
+            if duration > 0:
+                controller.total_sec = int(duration)
+
+        def _probe() -> None:
+            try:
                 probe_fn(on_probed=_on_probed)
-        return bool(ok)
+            except Exception as exc:  # noqa: BLE001 - 探测失败不影响已完成的停止
+                _log.debug("probe_video_duration failed: %s", exc)
+
+        threading.Thread(
+            target=_probe, name="rec-duration-probe", daemon=True
+        ).start()
 
     def stop_recording_async(self, room_id: str) -> bool:
         """Non-blocking stop: marks state immediately, FFmpeg cleaned up in background.
@@ -3202,17 +3375,23 @@ class RoomOrchestrator:
         """
         if self._thread is not None and threading.current_thread() is not self._thread:
             return self.call(lambda: type(self).stop_recording_async(self, room_id=room_id))
+        return type(self)._stop_recording_async_body(self, room_id)
+
+    def _stop_recording_async_body(self, room_id: str) -> bool:
+        """``stop_recording_async`` 的实际实现（**不带 actor 门禁**）。
+
+        与 ``_stop_recording_body`` 同一拆分口径：批量停止在 worker 池里并发调用，
+        单路入口语义不变。
+        """
         room = self.get_room(room_id)
         if room is None:
             return False
         controller = room.controller
-        registry = get_shared_ingest_registry()
-        shared_ingest = registry.get(room_id)
+        shared_ingest = get_shared_ingest_registry().get(room_id)
         if shared_ingest is not None and (
             getattr(shared_ingest, "recording_active", False)
             or getattr(shared_ingest, "recording_failover_in_progress", False)
         ):
-            output_path = room.record_output_path or getattr(shared_ingest, "_recording_path", "")
             if self._shared_stop_needs_deferred_merge(shared_ingest):
                 # 同 stop_recording：合并不占编排线程（§11.3）。async 变体的
                 # 语义本来就是非阻塞，deferred 只是把 sink 停止也一并后移。
@@ -3220,45 +3399,20 @@ class RoomOrchestrator:
                     "Room %s async stop recording deferred: hot-failover merge pending",
                     room.room_id,
                 )
-                self._submit_worker(
-                    self._stop_shared_recording_merge_deferred, room_id, output_path
-                )
-                room.is_recording = False
-                room.is_reconnecting = False
-                room.record_started_at = None
-                room.reconnect_attempts = 0
-                room.reconnect_next_attempt_at = 0.0
-                self._dirty_recording = True
-                return True
-            if self._pipeline_component_enabled("ingest_supervisor_v2", room):
-                registry.get_supervisor(
-                    room_id,
-                    url=getattr(shared_ingest, "url", ""),
-                    headers=getattr(shared_ingest, "headers", {}),
-                    network_context=dict(getattr(room, "network_context", {}) or {}),
-                ).stop_recording(reason="manager async stop recording")
-            else:
-                shared_ingest.stop_recording_sink(reason="manager async stop recording")
-            if shared_ingest.is_stopped or shared_ingest.preview_subscribers <= 0:
-                registry.stop_room(room_id, reason="manager async stop recording")
-            if output_path:
-                # 三层验证（§5.1.1）：无效录像不得静默定稿上报成功
-                self._validate_recording_output(room, output_path)
-                output_path = self._finalize_and_commit_recording(room, output_path)
-            room.is_recording = False
-            room.is_reconnecting = False
-            room.record_started_at = None
-            room.reconnect_attempts = 0
-            room.reconnect_next_attempt_at = 0.0
-            self._dirty_recording = True
-            if output_path:
-                room.record_output_path = output_path
-            return True
+            # 停 sink / 定稿 / 状态翻转 / 广播与同步变体共享同一份实现。
+            return self._stop_shared_recording_sink_and_finalize(
+                room, shared_ingest, "manager async stop recording"
+            )
         if controller is None:
             return False
         output_path = room.record_output_path or ""
         started_at = room.record_started_at
         bundle_dir = getattr(room, "output_bundle_dir", "") or ""
+        if not room.is_recording:
+            # 没在录（也从未有录制文件）的房间：停止是空操作，如实回 False。
+            # 否则"启动失败 → 批量停止"会把它报成停止成功，掩盖启动失败。
+            # 判断放在调控制器之前，避免"先停再判"的竞态。
+            return False
         controller.stop_recording_async()
         room.is_recording = False
         room.is_reconnecting = False
@@ -3291,20 +3445,28 @@ class RoomOrchestrator:
                     _log.warning("delayed recording finalize failed room=%s: %s", room_id, exc)
 
             self._submit_worker(_delayed_finalize)
-            probe_fn = getattr(controller, "probe_video_duration", None)
-            if callable(probe_fn):
-                def _on_probed(duration: float) -> None:
-                    if duration > 0:
-                        controller.total_sec = int(duration)
-                probe_fn(on_probed=_on_probed)
+            self._probe_controller_duration(controller)
+        self._submit_stop_announcement(room)
         return True
 
     def start_recording_all(self, output_dir: str, encoder: str, crf: int,
                             param_mode: str = "CRF 质量", bitrate: str | None = None,
-                            bitrate_unit: str = "kbps") -> dict[str, bool]:
-        """Start recording on every managed room (synchronous, blocking)."""
+                            bitrate_unit: str = "kbps",
+                            resolution: str | None = None,
+                            framerate: str | None = None,
+                            audio_bitrate: str | None = None) -> dict[str, bool]:
+        """Start recording on every managed room (synchronous, blocking).
+
+        `resolution` / `framerate` / `audio_bitrate` 与单房 `start_recording`
+        同口径透传（旧实现丢掉了这三项 ⇒ 批量产物与弹窗规格不一致）。
+        """
         if self._thread is not None and threading.current_thread() is not self._thread:
-            return self.call(lambda: type(self).start_recording_all(self, output_dir=output_dir, encoder=encoder, crf=crf, param_mode=param_mode, bitrate=bitrate, bitrate_unit=bitrate_unit))
+            return self.call(lambda: type(self).start_recording_all(
+                self, output_dir=output_dir, encoder=encoder, crf=crf,
+                param_mode=param_mode, bitrate=bitrate, bitrate_unit=bitrate_unit,
+                resolution=resolution, framerate=framerate,
+                audio_bitrate=audio_bitrate,
+            ))
         rooms = self.list_rooms()
         # Pre-flight: ensure disk space scales with concurrent stream count.
         if rooms:
@@ -3327,6 +3489,9 @@ class RoomOrchestrator:
                     param_mode=param_mode,
                     bitrate=bitrate,
                     bitrate_unit=bitrate_unit,
+                    resolution=resolution,
+                    framerate=framerate,
+                    audio_bitrate=audio_bitrate,
                     _run_in_background=True,
                 ): room.room_id
                 for room in rooms
@@ -3343,7 +3508,10 @@ class RoomOrchestrator:
 
     def start_recording_all_async(self, output_dir: str, encoder: str, crf: int,
                                   param_mode: str = "CRF 质量", bitrate: str | None = None,
-                                  bitrate_unit: str = "kbps") -> bool:
+                                  bitrate_unit: str = "kbps",
+                                  resolution: str | None = None,
+                                  framerate: str | None = None,
+                                  audio_bitrate: str | None = None) -> bool:
         """Start recording on all connected rooms without blocking the caller thread.
 
         Pre-flight disk space check runs synchronously on the caller thread;
@@ -3356,7 +3524,12 @@ class RoomOrchestrator:
         or if a batch is already running.
         """
         if self._thread is not None and threading.current_thread() is not self._thread:
-            return self.call(lambda: type(self).start_recording_all_async(self, output_dir=output_dir, encoder=encoder, crf=crf, param_mode=param_mode, bitrate=bitrate, bitrate_unit=bitrate_unit))
+            return self.call(lambda: type(self).start_recording_all_async(
+                self, output_dir=output_dir, encoder=encoder, crf=crf,
+                param_mode=param_mode, bitrate=bitrate, bitrate_unit=bitrate_unit,
+                resolution=resolution, framerate=framerate,
+                audio_bitrate=audio_bitrate,
+            ))
         if self._batch_record_job is not None:
             _log.warning("批量录制已在进行中，忽略重复请求")
             return False
@@ -3383,16 +3556,173 @@ class RoomOrchestrator:
             param_mode=param_mode,
             bitrate=bitrate,
             bitrate_unit=bitrate_unit,
+            resolution=resolution,
+            framerate=framerate,
+            audio_bitrate=audio_bitrate,
         )
         self._batch_record_job = job
         self._submit_worker(job.run)
         return True
 
+    def stop_recordings(
+        self,
+        room_ids: Iterable[str],
+        *,
+        max_concurrency: int = _BATCH_STOP_MAX_CONCURRENCY,
+    ) -> dict[str, bool]:
+        """Stop several rooms' recordings with bounded parallelism (REC-01).
+
+        为什么不能只靠「调用方并发 call()」：``RoomOrchestrator`` 是**单线程
+        actor**，每个 ``call()`` 都在同一条编排线程上串行执行；而
+        ``_stop_recording_body`` 里的阻塞段（``stop_recording_sink`` 的三级优雅
+        停止 + join 线程、定稿改名、ffprobe）是就地跑的。实测 6 房 × 100ms：
+        串行 594ms，6 个线程各自 call() 并发等待 610ms —— 完全没提速。
+        所以真正要做的是**把阻塞段挪出编排线程**：
+
+        1. 在编排线程上**一次**做完全部房间的状态翻转与派发（廉价、无阻塞）；
+        2. 每个房间的实际停止投 worker 池并发执行，并发度受
+           ``max_concurrency`` 约束；
+        3. 定稿改名这类需要房间权威状态的操作由 worker 内部经 ``self.call``
+           回编排线程（``_finalize_and_commit_recording`` 本来就在 actor 上跑）。
+
+        语义保证（与逐房调用 ``stop_recording`` 完全一致）：
+        * 幂等 —— 已停止的房间返回 False，不重复定稿；
+        * 录制文件三层验证 / 定稿 / 状态广播全部复用同一份代码；
+        * **部分失败不中断其余**：每房结果独立收集，单房抛异常只记 ERROR 并置
+          False，其余照常跑完；
+        * 返回 ``{room_id: bool}``，顺序与入参去重后的顺序一致。
+
+        Args:
+            room_ids: 要停止的房间 id；重复项自动去重。
+            max_concurrency: 并发上限（默认 ``_BATCH_STOP_MAX_CONCURRENCY``）。
+
+        Returns:
+            每房结果；未知房间（含 ``None``/``""`` 等非法 id）返回 False。
+        """
+        wanted = type(self)._normalize_room_ids(room_ids)
+        if not wanted:
+            return {}
+
+        # 在编排线程上被调用时**不得等待 worker**：worker 里的
+        # ``_stop_recording_body`` 会经 ``self.call`` 回 actor 读房间/定稿，
+        # actor 若在这里 join worker 就是互相等待的死锁。此时退回逐房内联
+        # 执行（= 改造前的行为，语义正确，只是不快）。生产路径不经过这里。
+        if self._thread is not None and threading.current_thread() is self._thread:
+            return {
+                room_id: type(self)._stop_recording_body(self, room_id)
+                for room_id in wanted
+            }
+
+        limit = max(1, int(max_concurrency))
+        # 阶段一（编排线程，廉价、无阻塞）：判定哪些房要停 + 投 worker 池。
+        started = self.call(
+            lambda: type(self)._begin_parallel_stop(self, wanted, limit),
+            timeout=10.0,
+        )
+        # 阶段二（**调用方线程**，不是编排线程）：并发等待各房停止完成。
+        # 等待期间编排线程空闲，worker 需要 actor 的回填（定稿改名）能立即被服务。
+        return type(self)._collect_parallel_stop(started)
+
+    @staticmethod
+    def _normalize_room_ids(room_ids: Iterable[str]) -> list[str]:
+        """去重并丢弃非法 id，保持入参顺序（批量停止的唯一入口口径）。"""
+        normalized: list[str] = []
+        seen: set[str] = set()
+        try:
+            raw_items = list(room_ids)
+        except TypeError:
+            return normalized
+        for item in raw_items:
+            room_id = str(item or "").strip()
+            if not room_id or room_id in seen:
+                continue
+            seen.add(room_id)
+            normalized.append(room_id)
+        return normalized
+
+    def _begin_parallel_stop(
+        self, wanted: list[str], limit: int
+    ) -> list[tuple[str, bool | Future[bool]]]:
+        """阶段一（**必须跑在编排线程上**）：判定 + 派发，不等待任何停止完成。
+
+        返回 ``[(room_id, 已定结果 | Future)]``：无需停止的房间直接给出 False，
+        其余给出 worker 的 future，交给调用方线程并发等待。
+        """
+        gate = threading.BoundedSemaphore(limit)
+        dispatched: list[tuple[str, bool | Future[bool]]] = []
+        for room_id in wanted:
+            try:
+                room = self.get_room(room_id)
+                if room is None:
+                    _log.warning("批量停止: 房间不存在 room_id=%s", room_id)
+                    dispatched.append((room_id, False))
+                    continue
+                if not room.is_recording and room.controller is None:
+                    # 与单路 stop_recording 一致：没在录也没有控制器 ⇒ False。
+                    # 不为它占 worker 名额。
+                    dispatched.append((room_id, False))
+                    continue
+                future = self._batch_stop_pool.submit(
+                    type(self)._run_parallel_stop, self, room_id, gate
+                )
+                dispatched.append((room_id, future))
+            except Exception as exc:  # noqa: BLE001 - 单房失败不得中断整批
+                _log.error("batch stop dispatch failed room=%s: %s", room_id, exc)
+                dispatched.append((room_id, False))
+        return dispatched
+
+    def _run_parallel_stop(
+        self, room_id: str, gate: threading.BoundedSemaphore
+    ) -> bool:
+        """阶段二 worker 体：在并发上界内执行单房停止的阻塞段。
+
+        停止语义完全复用 ``_stop_recording_body``（三层验证 / 定稿 / 状态翻转
+        与单路 stop_recording 是同一份代码），这里只额外套一层并发闸。
+        """
+        with gate:
+            return type(self)._stop_recording_body(self, room_id)
+
+    @staticmethod
+    def _collect_parallel_stop(
+        started: list[tuple[str, bool | Future[bool]]],
+    ) -> dict[str, bool]:
+        """阶段二（调用方线程）：并发等待各房结果，部分失败不中断其余。"""
+        results: dict[str, bool] = {}
+        pending: list[tuple[str, Future[bool]]] = []
+        for room_id, outcome in started:
+            if isinstance(outcome, Future):
+                pending.append((room_id, outcome))
+            else:
+                results[room_id] = bool(outcome)
+        for room_id, future in pending:
+            try:
+                results[room_id] = bool(future.result())
+            except Exception as exc:  # noqa: BLE001 - 单房失败不得中断整批
+                _log.error("batch stop failed room=%s: %s", room_id, exc)
+                results[room_id] = False
+        _log.info(
+            "批量停止完成: rooms=%d, ok=%d, failed=%d",
+            len(results),
+            sum(1 for ok in results.values() if ok),
+            sum(1 for ok in results.values() if not ok),
+        )
+        return results
+
     def stop_recording_all(self) -> dict[str, bool]:
-        """Stop recording on every managed room and return per-room results."""
-        if self._thread is not None and threading.current_thread() is not self._thread:
-            return self.call(lambda: type(self).stop_recording_all(self))
-        return {r.room_id: self.stop_recording(r.room_id) for r in self.list_rooms()}
+        """Stop recording on every managed room and return per-room results.
+
+        走 ``stop_recordings``（REC-01）：阻塞段在 worker 池里按上界并发执行，
+        返回结构仍是 ``{room_id: bool}``，逐房语义与 ``stop_recording`` 完全一致
+        （三层验证 / 定稿 / 状态翻转复用同一份 ``_stop_recording_body``）。
+
+        ⚠️ 这里**不能**先把整个调用 ``self.call`` 进编排线程再调
+        ``stop_recordings``：那样 ``stop_recordings`` 会在 actor 线程上被调用，
+        命中「不得等待 worker」的退化分支，批量并发完全失效（实测 6 房 ×
+        100ms 仍是 594ms）。并发等待必须发生在**调用方线程**上。
+        """
+        return type(self).stop_recordings(
+            self, [r.room_id for r in self.list_rooms()]
+        )
 
     def shutdown(self, timeout_sec: float = 10.0) -> dict[str, int]:
         """Release all runtime resources owned by the orchestrator.
@@ -4378,6 +4708,30 @@ class RoomOrchestrator:
             # ── Shared ingest health check (controller is None in Electron) ──
             registry = get_shared_ingest_registry()
             ingest = registry.get(room.room_id)
+            # ── Check the capture even when shared ingest only serves preview ──
+            if room.is_recording and (ingest is None or self._legacy_recording_owns(room)):
+                tick_fn = getattr(controller, "tick", None)
+                if callable(tick_fn):
+                    try:
+                        error_msg = tick_fn()
+                        if error_msg and not room.is_reconnecting:
+                            _mark_failed_candidate(room, error_msg)
+                            self._start_recording_reconnect_thread(room, error_msg)
+                    except Exception as exc:
+                        # 单个 controller 的计时异常不得杀死 RoomOrchestrator；
+                        # 否则所有房间的预览重连、磁盘守卫和持续分析状态都会冻结。
+                        _log.warning(
+                            "Room %s controller tick failed: %s",
+                            room.room_id,
+                            exc,
+                        )
+                elif room.room_id not in self._missing_controller_tick_warned:
+                    self._missing_controller_tick_warned.add(room.room_id)
+                    _log.warning(
+                        "Room %s controller has no tick(); heartbeat continues in degraded mode",
+                        room.room_id,
+                    )
+
             use_shared_health = ingest is not None and (
                 room.is_recording or room.preview_enabled
             )
@@ -4557,27 +4911,6 @@ class RoomOrchestrator:
                         exc,
                     )
                 continue
-
-            # ── High-frequency: lightweight operations ──
-            if room.is_recording:
-                tick_fn = getattr(controller, "tick", None)
-                if callable(tick_fn):
-                    try:
-                        tick_fn()
-                    except Exception as exc:
-                        # 单个 controller 的计时异常不得杀死 RoomOrchestrator；
-                        # 否则所有房间的预览重连、磁盘守卫和持续分析状态都会冻结。
-                        _log.warning(
-                            "Room %s controller tick failed: %s",
-                            room.room_id,
-                            exc,
-                        )
-                elif room.room_id not in self._missing_controller_tick_warned:
-                    self._missing_controller_tick_warned.add(room.room_id)
-                    _log.warning(
-                        "Room %s controller has no tick(); heartbeat continues in degraded mode",
-                        room.room_id,
-                    )
 
             if room.preview_enabled and not room.preview_paused:
                 widget = room.preview_widget

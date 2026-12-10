@@ -168,11 +168,11 @@ class LeaseManager:
     def get(self, lease_id: str) -> StreamLease | None:
         return self._active.get(lease_id)
 
-    def needs_refresh(self, lease: StreamLease, *, now: float, issued_at_epoch: float | None = None) -> bool:
+    def needs_refresh(self, lease: StreamLease, *, now: float) -> bool:
         """Whether the lease is inside its refresh window or already expired.
 
-        ``now`` is monotonic; if the caller tracked wall-clock issue, pass
-        ``issued_at_epoch`` so relative expires_at can be compared.
+        ``now`` is monotonic; the refresh window is compared against
+        ``lease.refresh_deadline_mono`` or the relative ``lease.refresh_at``.
         """
         if lease.state in {"expired", "revoked"}:
             return True

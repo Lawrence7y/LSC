@@ -8,6 +8,7 @@
 """
 from __future__ import annotations
 
+import collections
 import importlib.util
 import json
 import logging
@@ -20,6 +21,7 @@ import time
 import traceback
 import urllib.request
 import zipfile
+from collections.abc import Sequence
 from pathlib import Path
 from types import TracebackType
 
@@ -115,10 +117,42 @@ def _ffmpeg_download_urls() -> list[str]:
 _FFMPEG_URLS = [_FFMPEG_OFFICIAL_URL]
 _FFMPEG_URL = _FFMPEG_OFFICIAL_URL
 
-# Python 包索引：默认官方 PyPI；国内镜像需 LSC_PIP_INDEX_URL 显式指定
-_PIP_INDEX_URL = os.environ.get(
-    "LSC_PIP_INDEX_URL", "https://pypi.org/simple"
-).strip() or "https://pypi.org/simple"
+# Python 包索引（ENG-04）：默认**不向 pip 指定**索引，由 pip 自己按
+# 「命令行 > 环境变量 PIP_INDEX_URL > pip.conf > 官方 PyPI」的顺序解析 ——
+# 这样用户自己的 pip.conf / PIP_INDEX_URL 会被尊重（旧实现硬编码清华镜像，
+# 把用户的配置整个盖掉）。
+# 只有显式设置 LSC_PIP_INDEX_URL（设置页「国内镜像」开关的落地值）时才覆盖，
+# 且那时把覆盖值交给 pip 命令行（命令行优先级最高，覆盖 pip.conf）。
+_OFFICIAL_PYPI_URL = "https://pypi.org/simple"
+
+# 「可选国内镜像」预设：LSC_PIP_INDEX_URL 可直接写预设别名，避免各调用点各写一份 URL。
+_PIP_MIRROR_PRESETS = {
+    "tsinghua": "https://pypi.tuna.tsinghua.edu.cn/simple",
+    "aliyun": "https://mirrors.aliyun.com/pypi/simple",
+    "ustc": "https://pypi.mirrors.ustc.edu.cn/simple",
+}
+
+
+def _resolve_pip_index_override(raw: str) -> str:
+    """把 LSC_PIP_INDEX_URL 解析为 URL；支持预设别名（tsinghua/aliyun/ustc）。"""
+    value = (raw or "").strip()
+    if not value:
+        return ""
+    return _PIP_MIRROR_PRESETS.get(value.lower(), value)
+
+
+_PIP_INDEX_OVERRIDE = _resolve_pip_index_override(os.environ.get("LSC_PIP_INDEX_URL", ""))
+
+# 兼容旧引用：表示「当前生效的索引」，未显式配置时即官方 PyPI 默认值。
+_PIP_INDEX_URL = _PIP_INDEX_OVERRIDE or _OFFICIAL_PYPI_URL
+
+
+def _pip_index_args() -> list[str]:
+    """仅当用户显式配置镜像时才传 --index-url。
+
+    不传时 pip 会走 PIP_INDEX_URL / pip.conf / 官方源，用户的配置得以保留。
+    """
+    return ["--index-url", _PIP_INDEX_OVERRIDE] if _PIP_INDEX_OVERRIDE else []
 
 # ──────────────────────────────────────────────────────────────────────
 # 进度报告
@@ -185,7 +219,7 @@ def _emit_error(phase: str, message: str) -> None:
 # Python 依赖检测
 # ──────────────────────────────────────────────────────────────────────
 
-# 核心依赖（必须安装）
+# 核心依赖（**启动门禁**：缺失会拦住后端启动）
 # 注：PySide6 已移除；原 Qt 前端组件（lsc/gui/）已删除，核心依赖不需要 Qt。
 _CORE_DEPS = [
     ("numpy", "numpy"),
@@ -193,15 +227,136 @@ _CORE_DEPS = [
     ("psutil", "psutil"),
 ]
 
-# AI 依赖（可选，但默认安装）
+# OCR / AI 分析依赖（**可选**：不进启动门禁）
+# S-01（2026-10-19）：删除 faster_whisper / torch / open_clip —— 运行时代码零 import，
+# 却曾被 all(...) 当成启动门禁，缺这三个包时后端**根本不启动**（全功能不可用）。
+# 保留的三个是 OCR 真正用到的（lsc/analyzer/ocr_detector.py 等按需 import 且已做
+# ImportError 降级），缺失时后端以降级模式启动，UI 显示「未安装」。
 _AI_DEPS = [
-    ("faster_whisper", "faster-whisper"),
-    ("torch", "torch"),
-    ("open_clip", "open-clip-torch"),
     ("PIL", "Pillow"),
     ("rapidocr_onnxruntime", "rapidocr-onnxruntime"),
     ("cv2", "opencv-python-headless"),
 ]
+
+# 解释器版本窗口（D-05 / ENG-03），与 pyproject.toml 的 requires-python 同源。
+# 上界存在的理由：rapidocr-onnxruntime 目前没有 3.13 发行版，3.13 上安装必然失败。
+_SUPPORTED_PYTHON_MIN = (3, 10)
+_SUPPORTED_PYTHON_MAX_EXCLUSIVE = (3, 13)
+
+
+def _version_tuple(version_info: Sequence[int] | None) -> tuple[int, ...]:
+    """归一化版本输入：None 表示取当前解释器。
+
+    当前解释器走 major/minor/micro 三个属性而不是迭代 sys.version_info ——
+    mypy 把后者建模成专用类型，直接迭代会被判为不可迭代。
+    """
+    if version_info is not None:
+        return tuple(version_info)
+    current = sys.version_info
+    return (current.major, current.minor, current.micro)
+
+
+def _format_python_version(version_info: Sequence[int] | None = None) -> str:
+    """把 sys.version_info 渲染成 "3.12.10" 形式。"""
+    return ".".join(str(part) for part in _version_tuple(version_info)[:3])
+
+
+def python_version_supported(version_info: Sequence[int] | None = None) -> bool:
+    """当前解释器是否在支持窗口内（默认取 sys.version_info）。"""
+    return _SUPPORTED_PYTHON_MIN <= _version_tuple(version_info)[:2] < _SUPPORTED_PYTHON_MAX_EXCLUSIVE
+
+
+def python_version_error_message(version_info: Sequence[int] | None = None) -> str:
+    """版本不兼容时的**明确**提示（BUG-01：不能再笼统说「请检查网络」）。"""
+    low = f"{_SUPPORTED_PYTHON_MIN[0]}.{_SUPPORTED_PYTHON_MIN[1]}"
+    high = f"{_SUPPORTED_PYTHON_MAX_EXCLUSIVE[0]}.{_SUPPORTED_PYTHON_MAX_EXCLUSIVE[1] - 1}"
+    current = _format_python_version(version_info)
+    return f"当前 Python {current} 暂不支持，请使用 {low}–{high}"
+
+
+# pip 失败分类（BUG-01 / UI-19）：不同原因给不同提示。
+# 顺序有语义，不要随意重排：
+#   1) 显式版本不兼容关键词先判（pip 会打 Requires-Python / requires a different Python）；
+#   2) 网络关键词必须排在「Could not find a version that satisfies」**之前** —— 索引不可达时
+#      pip 同样会打这句话，若先判兼容性会把断网误报成「版本不兼容」；
+#   3) 无网络特征时才用通用兼容性关键词兜底。
+_FAILURE_HINTS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    (
+        "incompatible",
+        (
+            "requires-python",
+            "requires a different python",
+            "require a different python version",
+            "requires a different python version",
+        ),
+    ),
+    (
+        "network",
+        (
+            "read timed out",
+            "connecttimeout",
+            "connection reset",
+            "connection aborted",
+            "connection refused",
+            "failed to establish a new connection",
+            "temporary failure in name resolution",
+            "name or service not known",
+            "getaddrinfo failed",
+            "nodename nor servname",
+            "certificate verify failed",
+            "sslerror",
+            "proxyerror",
+            "winerror 10054",
+            "winerror 10060",
+            "network is unreachable",
+            "could not fetch url",
+            "timed out",
+        ),
+    ),
+    ("incompatible", ("no matching distribution", "could not find a version that satisfies")),
+    (
+        "disk_space",
+        (
+            "no space left on device",
+            "errno 28",
+            "winerror 112",
+            "not enough space on the disk",
+            "disk quota exceeded",
+        ),
+    ),
+    (
+        "permission",
+        (
+            "permission denied",
+            "errno 13",
+            "winerror 5",
+            "access is denied",
+            "read-only file system",
+        ),
+    ),
+)
+
+_FAILURE_MESSAGES = {
+    "network": "依赖下载失败：网络连接超时或被阻断，请检查网络或代理后重试",
+    "incompatible": "依赖与当前 Python 版本不兼容，请改用 Python 3.10–3.12",
+    "disk_space": "依赖安装失败：磁盘空间不足，请清理磁盘后重试",
+    "permission": "依赖安装失败：没有写入权限，请检查杀毒软件或安装目录权限后重试",
+    "unknown": "依赖安装失败，请重试或查看依赖安装日志",
+}
+
+
+def classify_pip_failure(output: str) -> str:
+    """把 pip 输出归类：network / incompatible / disk_space / permission / unknown。"""
+    text = (output or "").lower()
+    for kind, needles in _FAILURE_HINTS:
+        if any(needle in text for needle in needles):
+            return kind
+    return "unknown"
+
+
+def describe_pip_failure(kind: str) -> str:
+    """失败类型 → 面向用户的中文提示（UI-19）。"""
+    return _FAILURE_MESSAGES.get(kind, _FAILURE_MESSAGES["unknown"])
 
 
 def _is_package_importable(module_name: str) -> bool:
@@ -347,7 +502,9 @@ def _pip_install_requirements(requirements_path: Path, phase_name: str) -> bool:
         python_exe, "-c", pip_runner, "install",
         "--no-warn-script-location",
         "--use-feature=truststore",
-        "--index-url", _PIP_INDEX_URL,
+        # ENG-04：只有用户显式配置镜像时才覆盖索引；否则交给 pip 解析
+        # PIP_INDEX_URL / pip.conf / 官方源。
+        *_pip_index_args(),
         "--target", str(_SITE_PACKAGES),
         "-r", str(requirements_path),
     ]
@@ -376,11 +533,15 @@ def _pip_install_requirements(requirements_path: Path, phase_name: str) -> bool:
         return False
     installed_count = 0
     total_packages = _count_requirements(requirements_path)
+    # 只留尾部若干行用于失败分类：pip 的致命原因总在最后几行，全量留存会
+    # 让 10 分钟的安装日志常驻内存（这里只要分类，不要归档）。
+    tail: collections.deque[str] = collections.deque(maxlen=120)
 
     for line in proc.stdout:
         line = line.strip()
         if not line:
             continue
+        tail.append(line)
         # 完整保留 pip 输出。安装器环境下的最终错误通常只出现在末尾数行，
         # 不能仅记录下载进度，否则无法诊断退出码。
         _emit("log", phase=phase_name, level="info", message=line)
@@ -391,7 +552,12 @@ def _pip_install_requirements(requirements_path: Path, phase_name: str) -> bool:
 
     retcode = proc.wait()
     if retcode != 0:
-        _emit_error(phase_name, f"pip install 退出码 {retcode}")
+        # BUG-01 / UI-19：按原因分类后再给提示，不再一律「请检查网络」。
+        failure = classify_pip_failure("\n".join(tail))
+        _emit_error(
+            phase_name,
+            f"{describe_pip_failure(failure)}（failure={failure}, pip 退出码 {retcode}）",
+        )
         return False
 
     _emit_done(phase_name, True, f"{requirements_path.name} 安装完成")
@@ -478,7 +644,7 @@ def _install_windows_directml(phase_name: str) -> bool:
             _get_python_exe(), "-c", pip_runner, "install",
             "--no-warn-script-location",
             "--use-feature=truststore",
-            "--index-url", _PIP_INDEX_URL,
+            *_pip_index_args(),
             "--target", str(_SITE_PACKAGES),
             "--upgrade",
             "--force-reinstall",
@@ -534,6 +700,12 @@ def install_python_deps(include_ai: bool = True) -> bool:
     Store / 内置依赖版：打包内置目录已就绪时直接使用，不发起任何联网安装
     （符合 Microsoft Store 政策 10.2.5：产品不得在运行时下载安装其他软件）。
     """
+    # D-05 / ENG-03：解释器不在支持窗口内时**不发起**注定失败的下载，
+    # 并给出明确提示（旧实现会先跑几分钟 pip，最后报「请检查网络」）。
+    if not python_version_supported():
+        _emit_error("python_core", python_version_error_message())
+        return False
+
     # 打包内置核心依赖：直接使用，跳过联网安装
     if _is_package_importable("numpy") and _SITE_PACKAGES == _BUNDLED_PACKAGES_DIR:
         _emit_done("python_core", True, "使用打包内置依赖，无需联网安装")
@@ -559,14 +731,14 @@ def install_python_deps(include_ai: bool = True) -> bool:
     elif not _pip_install_requirements(_REQUIREMENTS_PATH, "python_core"):
         return False
 
-    # AI 依赖
+    # OCR / AI 分析依赖（可选；失败不改变"核心可用"这一结论）
     if include_ai and _REQUIREMENTS_AI_PATH.exists():
         ai_modules_ready = all(
             _is_package_importable(name)
             for name, _ in _AI_DEPS
         )
         if ai_modules_ready:
-            _emit_done("python_ai", True, "AI 基础依赖已存在，仅检查推理加速")
+            _emit_done("python_ai", True, "OCR/AI 基础依赖已存在，仅检查推理加速")
         elif not _pip_install_requirements(_REQUIREMENTS_AI_PATH, "python_ai"):
             return False
         if not _has_windows_onnx_accel() and not _install_windows_directml("python_ai"):
@@ -725,9 +897,15 @@ def download_ffmpeg() -> bool:
 
 
 def check_all() -> dict:
-    """检测所有依赖状态，返回结构化结果。"""
+    """检测所有依赖状态，返回结构化结果。
+
+    BUG-01：启动门禁 = 解释器版本 + 核心依赖 + FFmpeg。
+    OCR/AI 包（ai_ok / python 里的 PIL、rapidocr_onnxruntime、cv2）只作为
+    「哪些功能可用」的信息上报，缺失时后端以降级模式启动，不再拦住启动。
+    """
     py_status = check_python_deps()
     ffmpeg_ok = check_ffmpeg_ok()
+    python_version_ok = python_version_supported()
 
     core_ok = all(py_status.get(name, False) for name, _ in _CORE_DEPS)
     ai_ok = (
@@ -738,9 +916,17 @@ def check_all() -> dict:
     return {
         "python": py_status,
         "core_ok": core_ok,
+        # ai_ok 仅供参考（UI 显示「未安装」），**不参与** all_ok。
         "ai_ok": ai_ok,
+        "python_version_ok": python_version_ok,
+        "python_version": _format_python_version(),
         "ffmpeg_ok": ffmpeg_ok,
-        "all_ok": core_ok and ai_ok and ffmpeg_ok,
+        # all_ok 是**启动门禁**（版本 + 核心 + FFmpeg）：它回答"缺依赖时后端能不能起来"。
+        "all_ok": python_version_ok and core_ok and ffmpeg_ok,
+        # deps_complete 是"声明的依赖是否装齐"（含可选 OCR/AI）：它回答"还要不要进安装界面"。
+        # 两者必须分开 —— 只留 all_ok 会让"门禁通过 + OCR 缺失"的新机器直接跳过安装，
+        # 于是可选依赖永远不会被装上。
+        "deps_complete": core_ok and ai_ok and ffmpeg_ok,
     }
 
 

@@ -6,18 +6,18 @@
 
 ## 📦 导出的高保真 Figma 文件清单
 
-所有导出文件位于：[figma-export](file:///d:/Project/直播切片多人/figma-export)
+所有导出文件位于：[figma-export](design-archive/figma-export)
 
 ### 1. 矢量 SVG 画布文件（支持直接拖入 Figma）
-- **[01_Workbench_Full_Fidelity.svg](file:///d:/Project/直播切片多人/figma-export/01_Workbench_Full_Fidelity.svg)** (53.4 KB)
+- **[01_Workbench_Full_Fidelity.svg](design-archive/figma-export/01_Workbench_Full_Fidelity.svg)** (53.4 KB)
   - **内容**：主工作台全量 DOM 画布。包含顶部 12.4 Mbps / 60FPS 渲染 HUD、左侧 5 个真实直播间监控卡片、中央播放器与 AI OCR 价格/说话人识别 Bounding Box、右侧 18 个高光切片队列、底部 Waveform 音频波形与时间轴 Scrubber、系统状态栏。
-- **[02_Settings_Full_Fidelity.svg](file:///d:/Project/直播切片多人/figma-export/02_Settings_Full_Fidelity.svg)** (53.4 KB)
+- **[02_Settings_Full_Fidelity.svg](design-archive/figma-export/02_Settings_Full_Fidelity.svg)** (53.4 KB)
   - **内容**：系统设置全量 DOM 画布。包含通用设置（主题、自启、托盘）、预览画质、录制切片配置、NVENC 硬件加速 Toggle 切换开关、存储路径及日志诊断。
-- **[03_FourZone_Workbench_Full_Fidelity.svg](file:///d:/Project/直播切片多人/figma-export/03_FourZone_Workbench_Full_Fidelity.svg)** (38.3 KB)
+- **[03_FourZone_Workbench_Full_Fidelity.svg](design-archive/figma-export/03_FourZone_Workbench_Full_Fidelity.svg)** (38.3 KB)
   - **内容**：4 画面多路监控与多轨时间轴全量 DOM 画布。
 
 ### 2. Figma JSON 节点数据文件（适用于 Figma 插件导入）
-- **[01_Workbench_Full_Fidelity.figma.json](file:///d:/Project/直播切片多人/figma-export/01_Workbench_Full_Fidelity.figma.json)** (456.8 KB)
+- **[01_Workbench_Full_Fidelity.figma.json](design-archive/figma-export/01_Workbench_Full_Fidelity.figma.json)** (456.8 KB)
   - **内容**：包含完整 Figma `FRAME` 与 `TEXT` 节点树结构的 standard JSON 文件。
 
 ---

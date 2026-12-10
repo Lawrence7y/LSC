@@ -83,7 +83,6 @@ def finalization_requires_full_rescan(
     final_duration: float,
     last_analyzed: float,
     coverage_ranges: Iterable[tuple[float, float]],
-    scan_error: bool = False,
     force: bool = False,
     lag_threshold_sec: float = DEFAULT_FULL_RESCAN_LAG_SEC,
     coverage_epsilon_sec: float = DEFAULT_COVERAGE_EPSILON_SEC,
@@ -106,8 +105,9 @@ def finalization_requires_full_rescan(
     ]
     # 从未成功覆盖任何区间时只能从 0 起扫。
     # 只要已有任意 coverage，收尾就应基于 coverage 账本补真实缺口 + 尾部，
-    # 而不是因为某个中间缺口/一次 scan_error 就把已扫过的历史整段重扫。
-    # scan_error 只表示某个窗口失败，失败窗口本身会作为 uncovered gap 被补扫。
+    # 而不是因为某个中间缺口就把已扫过的历史整段重扫。
+    # 单个窗口失败不算"没有 coverage"：失败窗口本身会作为 uncovered gap 被补扫，
+    # 所以本函数**刻意不接收** scan_error 一类的一次性失败标志（旧参数已删除）。
     return not ranges
 
 

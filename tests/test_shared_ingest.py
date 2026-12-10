@@ -2,11 +2,12 @@ from __future__ import annotations
 
 import subprocess
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
-from lsc.config import ExportProfile
+from lsc.config import ExportProfile, load_config
 from lsc.core.services.ingest_registry import PreviewStreamRegistry, SharedIngestRegistry
 from lsc.core.services.shared_ingest import (
     PreviewSubscriber,
@@ -1036,8 +1037,26 @@ def test_recording_command_writes_fragmented_mp4_without_faststart():
     movflags = command[command.index("-movflags") + 1]
     assert "faststart" not in movflags
     assert "frag_keyframe" in movflags
-    assert "empty_moov" in movflags
     assert "default_base_moof" in movflags
+    # empty_moov 会在首个 moof 前写死空壳 moov，AAC/AC3 拿不到编码参数 ⇒
+    # mux 失败（2026-11-28 实测：sink 直接退出，生产默认路径录制起不来）。
+    assert "empty_moov" not in movflags
+
+
+def test_recording_command_avoids_codec_bound_audio_bsf():
+    """`-bsf:a aac_adtstoasc` 只支持 aac，MP3/AC3 会在打开输出时直接失败。
+
+    ADTS→MP4 由 ffmpeg 的 autobsf（默认 `-fflags autobsf`）在 mux 前完成，
+    不需要（也不能）在命令里写死这个 filter。
+    """
+    command = SharedRoomIngest("room-a", "http://example/live.flv").build_recording_command(
+        "out.mp4"
+    )
+    assert "aac_adtstoasc" not in command
+    # ADTS 场景仍要有 autobsf 的余量：不能被 -fflags 显式关掉
+    if "-fflags" in command:
+        flags = command[command.index("-fflags") + 1]
+        assert "-autobsf" not in flags
 
 
 def test_recording_command_probes_mpegts_pipe_before_input():
@@ -1181,3 +1200,179 @@ def test_hot_failover_merge_joins_segments_and_restores_original(tmp_path, monke
     assert ingest._recording_failover_source_paths == []
     assert captured and captured[0][captured[0].index("-f") + 1] == "concat"
     assert "concat" in captured[0]
+
+
+# ---- BUG-07：预览视频直通（源已 H.264 + 不缩放 ⇒ -c:v copy）-----------------
+
+_PMT_PID = 0x1000
+_VIDEO_PID = 0x1011
+_AUDIO_PID = 0x1012
+
+
+def _ts_section_packet(pid: int, section: bytes) -> bytes:
+    """构造一个带 PSI section 的 TS 包（PUSI + pointer_field=0，尾部填 0xFF）。"""
+    header = bytes([0x47, 0x40 | ((pid >> 8) & 0x1F), pid & 0xFF, 0x10])
+    body = header + b"\x00" + section
+    return body + b"\xff" * (TS_PACKET_SIZE - len(body))
+
+
+def _pat_section(pmt_pid: int, program: int = 1) -> bytes:
+    programs = program.to_bytes(2, "big") + (0xE000 | pmt_pid).to_bytes(2, "big")
+    body = b"\x00\x01" + b"\xc1\x00\x00" + programs
+    return b"\x00" + (0x3000 | (len(body) + 4)).to_bytes(2, "big") + body + b"\x00" * 4
+
+
+def _pmt_section(streams: list[tuple[int, int]], pcr_pid: int = _VIDEO_PID) -> bytes:
+    entries = b"".join(
+        bytes([stream_type]) + (0xE000 | pid).to_bytes(2, "big") + b"\xf0\x00"
+        for stream_type, pid in streams
+    )
+    body = (
+        b"\x00\x01"                      # program_number
+        + b"\xc1\x00\x00"                # version/current + section_number + last_section_number
+        + (0xE000 | pcr_pid).to_bytes(2, "big")
+        + b"\xf0\x00"                    # program_info_length = 0
+        + entries
+    )
+    return b"\x02" + (0x3000 | (len(body) + 4)).to_bytes(2, "big") + body + b"\x00" * 4
+
+
+def _ts_batch_with_pmt(video_stream_type: int) -> bytes:
+    """一个最小 TS 批次：PAT + PMT（视频 stream_type 由参数决定）+ AAC 音频流。"""
+    return _ts_section_packet(0x0000, _pat_section(_PMT_PID)) + _ts_section_packet(
+        _PMT_PID,
+        _pmt_section([(video_stream_type, _VIDEO_PID), (0x0F, _AUDIO_PID)]),
+    )
+
+
+def _preview_video_codec_arg(command: list[str]) -> str:
+    return command[command.index("-c:v") + 1]
+
+
+@pytest.mark.parametrize("use_nvenc", [False, True])
+def test_preview_command_copies_h264_video_without_scaling(use_nvenc):
+    """源 H.264 + 不缩放 ⇒ 视频直通；不得再出现任何软件/硬件编码器。"""
+    command = SharedRoomIngest("room-a", "http://example/live.flv").build_preview_command(
+        use_nvenc=use_nvenc,
+        source_video_codec="h264",
+    )
+
+    assert _preview_video_codec_arg(command) == "copy"
+    assert "libx264" not in command
+    assert "h264_nvenc" not in command
+    # copy 下不能带只对编码器生效的参数，更不能带滤镜
+    assert "-vf" not in command
+    assert "-pix_fmt" not in command
+    assert "-g" not in command
+    assert "-crf" not in command
+
+
+def test_preview_command_transcodes_h264_when_scaling_needed():
+    """需要缩放时 copy 必然失败（-vf 与 copy 不兼容）⇒ 仍走转码。"""
+    command = SharedRoomIngest("room-a", "http://example/live.flv").build_preview_command(
+        width=854,
+        height=480,
+        use_nvenc=False,
+        source_video_codec="h264",
+    )
+
+    assert _preview_video_codec_arg(command) == "libx264"
+    assert any("scale=854:480:force_original_aspect_ratio=decrease" in arg for arg in command)
+
+
+@pytest.mark.parametrize("source_codec", ["hevc", "av1", "mpeg2video", ""])
+def test_preview_command_transcodes_non_h264_or_unknown_source(source_codec):
+    """非 H.264（含未知）一律转码：绝不靠猜直通导致预览黑屏。"""
+    command = SharedRoomIngest("room-a", "http://example/live.flv").build_preview_command(
+        use_nvenc=False,
+        source_video_codec=source_codec,
+    )
+
+    assert _preview_video_codec_arg(command) == "libx264"
+    assert "-pix_fmt" in command and command[command.index("-pix_fmt") + 1] == "yuv420p"
+
+
+def test_preview_copy_and_transcode_share_mse_muxer_parameters():
+    """直通只换视频编码方式，muxer/音频参数必须与转码分支逐项一致（MSE init 段依赖）。"""
+    ingest = SharedRoomIngest("room-a", "http://example/live.flv")
+    copy_command = ingest.build_preview_command(use_nvenc=False, source_video_codec="h264")
+    transcode_command = ingest.build_preview_command(use_nvenc=False, source_video_codec="hevc")
+
+    copy_tail = copy_command[copy_command.index("-c:a"):]
+    transcode_tail = transcode_command[transcode_command.index("-c:a"):]
+    assert copy_tail == transcode_tail
+    assert "frag_keyframe+empty_moov+default_base_moof" in copy_tail
+    assert copy_tail[copy_tail.index("-frag_duration") + 1] == "1000000"
+    assert copy_tail[-1] == "pipe:1"
+
+    copy_head = copy_command[:copy_command.index("-map")]
+    transcode_head = transcode_command[:transcode_command.index("-map")]
+    assert copy_head == transcode_head
+
+
+@pytest.mark.parametrize(
+    ("video_stream_type", "expected_codec"),
+    [(0x1B, "h264"), (0x24, "hevc"), (0x02, "mpeg2video")],
+)
+def test_upstream_ts_pmt_supplies_source_video_codec(video_stream_type, expected_codec):
+    """源编码只能来自事实上游：TS PMT 的 stream_type 即源编码，无需额外 ffprobe。"""
+    ingest = SharedRoomIngest("room-a", "http://example/live.flv")
+
+    ingest._detect_upstream_video_codec(_ts_batch_with_pmt(video_stream_type))
+
+    assert ingest.source_video_codec == expected_codec
+
+
+def test_preview_copy_uses_detected_upstream_codec():
+    """探测到 h264 ⇒ 预览命令直通；探测到 hevc ⇒ 预览命令转码。"""
+    h264_ingest = SharedRoomIngest("room-h264", "http://example/live.flv")
+    h264_ingest._detect_upstream_video_codec(_ts_batch_with_pmt(0x1B))
+    h264_command = h264_ingest.build_preview_command(use_nvenc=False)
+
+    hevc_ingest = SharedRoomIngest("room-hevc", "http://example/live.flv")
+    hevc_ingest._detect_upstream_video_codec(_ts_batch_with_pmt(0x24))
+    hevc_command = hevc_ingest.build_preview_command(use_nvenc=False)
+
+    assert _preview_video_codec_arg(h264_command) == "copy"
+    assert _preview_video_codec_arg(hevc_command) == "libx264"
+
+
+def test_preview_codec_detection_stops_after_bounded_scan():
+    """探测有界：编码未知时只扫有限批次，之后不再白扫（成本可控）。"""
+    ingest = SharedRoomIngest("room-a", "http://example/live.flv")
+
+    for _ in range(40):
+        ingest._detect_upstream_video_codec(b"\x00" * TS_PACKET_SIZE)
+
+    assert ingest.source_video_codec == ""
+    assert ingest._codec_scan_batches_left == 0
+
+
+def test_preview_copy_can_be_disabled_by_config(monkeypatch):
+    """配置开关关闭 ⇒ 即便源是 H.264 也回到转码（可回退路径）。"""
+    monkeypatch.setattr(
+        "lsc.core.services.shared_ingest.load_config",
+        lambda: replace(load_config(), shared_ingest_preview_copy=False),
+    )
+
+    command = SharedRoomIngest("room-a", "http://example/live.flv").build_preview_command(
+        use_nvenc=False,
+        source_video_codec="h264",
+    )
+
+    assert _preview_video_codec_arg(command) == "libx264"
+
+
+def test_preview_copy_downgrades_to_transcode_after_sink_failure():
+    """直通 sink 异常退出 ⇒ 本 ingest 后续预览重启一律转码，不再静默重试 copy。"""
+    ingest = SharedRoomIngest("room-a", "http://example/live.flv")
+    preview = _FakeProcess(pid=1003)
+    ingest._preview_process = preview
+    ingest._preview_copy_active = True
+
+    ingest._handle_preview_process_exit(preview, "preview ffmpeg exited: code=1")
+
+    assert ingest._preview_copy_disabled is True
+    assert ingest.preview_video_copy_active is False
+    retry = ingest.build_preview_command(use_nvenc=False, source_video_codec="h264")
+    assert _preview_video_codec_arg(retry) == "libx264"

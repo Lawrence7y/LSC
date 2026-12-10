@@ -76,7 +76,7 @@ def probe_video_stream(
                 ffprobe_path,
                 "-v", "error",
                 "-select_streams", "v:0",
-                "-show_entries", "stream=width,height,r_frame_rate,avg_frame_rate,codec_name",
+                "-show_entries", "stream=width,height,r_frame_rate,avg_frame_rate,codec_name,pix_fmt",
                 "-of", "json",
                 video_path,
             ],
@@ -93,6 +93,8 @@ def probe_video_stream(
             return {}
         s = streams[0]
         out: dict[str, Any] = {"codec_name": (s.get("codec_name") or "").lower()}
+        if s.get("pix_fmt"):
+            out["pix_fmt"] = str(s["pix_fmt"]).lower()
         if s.get("width") and s.get("height"):
             out["width"] = int(s["width"])
             out["height"] = int(s["height"])
@@ -113,15 +115,38 @@ def cuvid_decoder_name(codec_name: str | None) -> str | None:
     return _CUVID_BY_CODEC.get(codec_name.lower())
 
 
+#: CUVID/NVDEC 能吃下的像素格式。**不在这张表里的绝不交给 `-c:v *_cuvid`**：
+#: 实测 yuv444p 源上 `h264_cuvid` 直接报
+#: `Codec h264_cuvid is not supported with this chroma format` 并以 -22 退出，
+#: 而导出链路把这种失败当成"FFmpeg 导出失败"整体返回（不会触发滤镜 CPU 回退，
+#: 因为那条回退只挂在 GPU 滤镜分支上）⇒ **所有 4:4:4 源的切片导出全灭**。
+#: 保留通用 `-hwaccel cuda` 即可：它遇到不支持的格式会自己回落软解（实测 exit=0）。
+_CUVID_PIX_FMTS = frozenset({
+    "yuv420p", "nv12", "yuv420p10le", "p010le", "p016le", "yuv420p12le",
+})
+
+
+def cuvid_supports_pix_fmt(pix_fmt: str | None) -> bool:
+    """该像素格式能不能交给 CUVID 解码器；未知格式按**不支持**处理（保守）。"""
+    if not pix_fmt:
+        return False
+    return pix_fmt.lower() in _CUVID_PIX_FMTS
+
+
 def input_hwaccel_args(
     *,
     codec_name: str | None = None,
     prefer_cuvid: bool = True,
     output_format_cuda: bool = True,
+    pix_fmt: str | None = None,
 ) -> list[str]:
     """输入侧硬解参数（插在 ``-i`` 之前）。
 
     优先 CUVID 解码器；无匹配时回退 ``-hwaccel cuda``。
+
+    ``pix_fmt`` 给了且不是 CUVID 支持的色度格式时**只用通用 ``-hwaccel cuda``**：
+    它遇到不支持的格式会自己回落软解，而 ``-c:v *_cuvid`` 会直接报
+    `not supported with this chroma format` 并整条命令失败。
     """
     if not nvenc_available():
         import platform
@@ -132,7 +157,7 @@ def input_hwaccel_args(
     args = ["-hwaccel", "cuda"]
     if output_format_cuda:
         args += ["-hwaccel_output_format", "cuda"]
-    if prefer_cuvid:
+    if prefer_cuvid and (pix_fmt is None or cuvid_supports_pix_fmt(pix_fmt)):
         cuvid = cuvid_decoder_name(codec_name)
         if cuvid:
             # -c:v 在 -i 之前指定输入解码器

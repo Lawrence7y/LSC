@@ -2,7 +2,7 @@
 
 > 多直播间**录制 + 切片**一体化工具 —— 同时录制多视角直播，跨房间同步预览，一键标记、对齐、批量导出精彩片段。
 
-![version](https://img.shields.io/badge/version-1.0.16-31B3AE)
+![version](https://img.shields.io/badge/version-1.0.18-31B3AE)
 ![platform](https://img.shields.io/badge/platform-Windows%2010%2F11-0078D6)
 [![Microsoft Store](https://get.microsoft.com/images/en-us/dark.svg)](https://apps.microsoft.com/detail/9NQWM5KPRWF1)
 ![license](https://img.shields.io/badge/license-GPL%20v2-blue)
@@ -12,6 +12,26 @@
 面向电竞 / 多视角直播场景：支持 **12 路并发录制**、**4 路并发预览**、墙钟精确切片、音频互相关多视角对齐，以及无畏契约（Valorant）等场景的 **AI 持续高光分析**，可一键生成剪映草稿继续精剪。
 
 📦 下载安装包：[GitHub Releases](https://github.com/Lawrence7y/LSC/releases) · 📖 隐私说明：[PRIVACY.md](./PRIVACY.md)
+
+<details>
+<summary>📑 目录</summary>
+
+- [界面预览](#-界面预览)
+- [项目状态](#-项目状态2026-12-10)
+- [特性总览](#-特性总览)
+- [系统要求](#-系统要求)
+- [快速开始](#-快速开始)
+- [使用指南](#-使用指南)
+- [核心功能详解](#-核心功能详解)
+- [技术架构](#-技术架构)
+- [配置与数据](#️-配置与数据)
+- [构建打包](#-构建打包)
+- [版本历史](#-版本历史)
+- [常见问题](#-常见问题)
+- [贡献](#-贡献)
+- [隐私与许可](#-隐私与许可)
+
+</details>
 
 ---
 
@@ -43,12 +63,45 @@
 
 ---
 
+## 📊 项目状态（2026-12-10）
+
+> 下列数字来自本仓库的真实执行记录，不是估算。复跑方法见文末「构建打包 / 测试」。
+
+| 验证项 | 结果 |
+| :--- | :--- |
+| Python 测试套件 | **2548 passed / 0 failed** |
+| 前端单测（vitest） | **644 passed / 52 个文件** |
+| 类型检查（渲染层 + Electron 主进程） | **0 error** |
+| 静态检查（ruff / mypy） | 全通过 / 104 文件无错 |
+| 后端功能端到端（本地 2 路测试流） | **71 项检查全通过**：录制 → 音频对齐（实测 3.400s，误差 <1ms）→ 时间轴 → 切片 → 导出 |
+| 真实抖音直播间 | 解析 → 连接 → 录制 **通过**（44.5s / 105.7MB / h264 1080p + AAC，抽帧解码正常） |
+| 自包含安装包 | 静默安装 172s、无联网依赖、剥离环境变量后后端正常起 WS |
+
+最近一轮修复（详见 [docs/reports/functional-verification-20261210.md](./docs/reports/functional-verification-20261210.md)）：
+
+- **安装一次装完**：GitHub 安装包改为默认自包含（内置 Python / 依赖 / FFmpeg），安装阶段不再联网下载；打包前有硬校验，缺件直接构建失败（不再静默产出装不上的包）。
+- **预览免转码（直通）**：上游源为 H.264 且不需要缩放时，预览 sink 用 `-c:v copy`，省掉每路一个编码进程；异常自动降级为转码。
+- **Cookie 加密真的生效**：改用系统 `crypt32` DPAPI（ctypes，零第三方依赖），替代原先在 embeddable Python 里注定失败的 `pywin32` 路径；日志不再把「打算加密」写成「已加密」。
+- **抖音分享短链可直接粘贴**：`v.douyin.com/xxx` 会自动解析分享落地页里的 `webRid` 还原成直播间，不再报「未开播」。
+- **平台自检不再误报**：凭据状态如实上报（此前网络超时会被显示成「未配 Cookie」），解析预算从 20s 提到 35s 以覆盖实测网络尖峰。
+
+## 💻 系统要求
+
+| 项 | 要求 |
+| :--- | :--- |
+| 操作系统 | Windows 10 / 11（x64） |
+| 安装包版 | **无需预装 Python / FFmpeg**，所有运行组件已内置 |
+| 源码开发 | Python 3.10–3.12、Node.js 18+、FFmpeg（PATH 中） |
+| 硬件 | 录制/预览为 CPU 或 GPU 编码均可；AI 分析推荐支持 DirectML 的 GPU（无则自动降级 CPU） |
+| 磁盘 | 按 12 路 `copy` 录制估算，每路约 0.5–2 GB/小时，请预留足够空间 |
+
 ## ✨ 特性总览
 
 | 特性 | 说明 |
 | :--- | :--- |
 | 🎥 **多路并发录制** | 最多 **12 路** 同时录制；`copy` 直拷或 libx264 / NVENC / QSV / AMF 编码；断流自动重连 |
 | 📺 **低延迟预览** | 最多 **4 路** MSE（fMP4）并发预览，压力升高自动降分辨率 / 帧率 |
+| ⚡ **预览直通** | 源为 H.264 且不缩放时预览 sink 直接 `-c:v copy`（免转码，省一个编码进程）；异常自动降级 |
 | 🎯 **精确切片** | 按 `i` / `o` 标记入出点，墙钟时间映射录制文件，亚毫秒级对齐能力 |
 | 🔀 **多视角一键对齐** | 预览流音频 FFT 互相关对齐，批量导出画面内容同步的多视角切片 |
 | 🤖 **AI 持续高光分析** | Valorant 回合自动切割（OCR 权威边界），副房时间映射，人工确认后导出 |
@@ -64,7 +117,7 @@
 ### 方式一：安装包（推荐）
 
 - **Microsoft Store 版（自包含）**：[![Microsoft Store](https://get.microsoft.com/images/en-us/dark.svg)](https://apps.microsoft.com/detail/9NQWM5KPRWF1) 从 Microsoft Store 安装 `Live Stream Clipper`。所有 Python 依赖与 FFmpeg 已内置在 MSIX 包中，首次启动无需联网下载或安装任何组件。
-- **GitHub Releases 安装包**：从 [Releases](https://github.com/Lawrence7y/LSC/releases) 下载 `LSC 直播切片系统 Setup x.y.z.exe`。该安装包会在安装过程中下载运行依赖（国内镜像加速）并自动检测 / 升级 VC++ 运行库。
+- **GitHub Releases 安装包**：从 [Releases](https://github.com/Lawrence7y/LSC/releases) 下载 `LSC 直播切片系统 Setup x.y.z.exe`。该安装包已内置 Python 运行时、全部依赖与 FFmpeg，**安装一次即可用，不需要在安装阶段联网下载依赖**（仅首次联网请求会由应用自身处理）。
 
 无论哪种方式，首次启动均可直接使用；若机器不支持 DirectML（如虚拟机），AI 分析自动降级 CPU，不影响录制。
 
@@ -148,7 +201,7 @@ cd lsc-electron && npx tsc --noEmit   # TypeScript 类型检查
 
 ### 1. 录制引擎
 
-- **编码**：`copy` 直拷（无损） / `libx264` / `libx265` / `h264_nvenc`（NVIDIA）/ `h264_qsv`（Intel）/ `h264_amf`（AMD）
+- **编码**：新安装默认 `copy`，直接保存音视频流。也可自动选择本机可用的编码器，或指定软件、NVIDIA、Intel、AMD 编码器。录制规格会显示实际选用的编码器。
 - **磁盘满保护**：剩余空间 < 2GB 自动安全停录，防止系统与录制文件损毁
 - **三层校验**：录制停止 / 重连时验证 路径存在 → 体积 > 0.1MB → 格式头（MP4 `ftyp` / FLV / MKV EBML）
 - **智能重连**：网络抖动类错误自动重连，权限 / 磁盘类错误不重连并给出中文提示
@@ -191,7 +244,7 @@ cd lsc-electron && npx tsc --noEmit   # TypeScript 类型检查
 
 | 平台 | 说明 |
 | :--- | :--- |
-| 抖音 | 签名拉流 |
+| 抖音 | 签名拉流；支持 `live.douyin.com/房间号` 直链与 `v.douyin.com/xxx` 分享短链（自动解析落地页 `webRid`） |
 | B站 | API 解析 + Cookie / BiliSession 鉴权 |
 | 虎牙 | 原始 JS 签名函数匹配生成流地址 |
 | 斗鱼 / 快手 / 小红书 / 微博 | 平台 API / 页面解析 |
@@ -285,6 +338,18 @@ cd lsc-electron
 
 产物位于 `lsc-electron/release/`：`LiveStreamClipper-<version>.appx`。该包为自包含 Store 包，运行时不下载/安装任何软件，满足 Microsoft Store 政策 10.2.5。
 
+### 打包前预检（强烈建议）
+
+```powershell
+cd lsc-electron
+npm run prep-bundle      # 准备自包含运行时（依赖指纹未变则秒级跳过）
+npm run verify-bundle    # 缺 python/uv/numpy/ffmpeg 直接失败，避免产出装不上的包
+```
+
+> 背景：electron-builder 对缺失的 `extraResources` 源目录只打警告继续，会静默产出
+> 「不含嵌入式运行时的安装包」——用户侧表现为安装阶段报错、装不上。预检把这类问题
+> 提前到构建期。守卫测试：`tests/test_installer_pipeline_guards.py`。
+
 ### GitHub 安装包（NSIS）
 
 ```powershell
@@ -294,7 +359,11 @@ cd lsc-electron
 
 流程：嵌入式 Python + FFmpeg → `npm install` → `tsc --noEmit` → `vite build` → `electron-builder`（NSIS）。
 
-产物位于 `lsc-electron/release/`：`LSC 直播切片系统 Setup x.y.z.exe`（运行依赖首次启动时国内镜像下载）。
+产物位于 `lsc-electron/release/`：`LSC 直播切片系统 Setup x.y.z.exe`。
+
+> **默认自包含**：安装包内置 Python 运行时、全部 Python 依赖与 FFmpeg，安装阶段**不联网**。
+> 需要小体积包时可显式构建薄包：`npm run prep-bundle:thin` + `build-installer.ps1 -Thin`
+> （此时依赖在首次启动/安装阶段联网获取，失败不再中断安装，应用内会提示重试或降级）。
 
 ---
 
@@ -371,7 +440,7 @@ cd lsc-electron
 ## ❓ 常见问题
 
 **Q：安装后首次启动需要联网吗？**
-Microsoft Store 版不需要——所有运行组件已内置在 MSIX 包中。GitHub NSIS 安装包需要联网下载运行依赖（走国内镜像加速）；录制 / 分析本身仅需能访问直播间。
+Microsoft Store 版不需要——所有运行组件已内置在 MSIX 包中。GitHub NSIS 安装包同样内置全部运行组件（一次装完）；录制 / 分析本身仅需能访问直播间。
 
 **Q：虚拟机 / 无 GPU 机器能用 AI 分析吗？**
 可以。DirectML 不可用时自动降级 CPU，仅分析速度变慢，录制功能不受影响。
@@ -383,9 +452,25 @@ Microsoft Store 版不需要——所有运行组件已内置在 MSIX 包中。G
 确认已执行「一键对齐」（多房场景）；单房场景墙钟映射自动补偿预览延迟，若仍偏移可检查录制是否发生过重连（重连会生成新的录制段）。
 
 **Q：数据存哪里？会上传吗？**
-所有数据本地存储，无遥测、无上报。Store 版网络仅用于：拉取直播流、手动检查更新；GitHub NSIS 版额外用于首次安装时下载运行依赖。
+所有数据本地存储，无遥测、无上报。Store 版网络仅用于：拉取直播流、手动检查更新；GitHub NSIS 版同样不下载运行依赖（已内置）；若使用薄包构建，则只在安装/首次启动时联网一次。
 
 ---
+
+## 🤝 贡献
+
+这是一个以「单人维护 + AI 辅助」为主的项目，欢迎 issue 与 PR。提交前请先跑通门禁：
+
+```bash
+pytest -q && ruff check . && mypy --show-error-codes
+cd lsc-electron && npx tsc --noEmit && npx tsc --noEmit --project tsconfig.electron.json && npx vitest run
+```
+
+约定：
+
+- **一个 PR 只做一件事**（修复与重构分开），并在描述里给出根因与验证方式；
+- 涉及录制/预览/导出/时间轴的改动，请附带 `tools/e2e/run_functional_check.py` 的结果；
+- 不要提交本机配置、录制产物、日志与设计素材（已由 `.gitignore` 覆盖）；
+- 详细工程约束见 [CLAUDE.md](./CLAUDE.md)（架构契约、禁止事项与守卫测试名）。
 
 ## 🔒 隐私与许可
 

@@ -6,6 +6,13 @@ export const enPartRoom: Record<string, string> = {
   '需要{label}凭据': 'Credentials required for {label}',
   '平台': 'platform',
   '已录 {time}': 'Recorded {time}',
+  // UI-07：中央时钟语义标签（ControlBar 中间那块大字时间码）
+  '已录': 'Recorded',
+  '播放位置': 'Position',
+  // UI-15：卡片/控制条图标按钮的可访问名称（屏幕阅读器与自动化检查都读它）
+  '缩小时间线': 'Zoom timeline out',
+  '放大时间线': 'Zoom timeline in',
+  '试听选区': 'Preview selection',
   '原画': 'Source',
   '高清 720p': 'HD 720p',
   '标清 480p': 'SD 480p',

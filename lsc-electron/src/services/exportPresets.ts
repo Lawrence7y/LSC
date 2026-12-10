@@ -1,13 +1,20 @@
 import { ExportPreset } from '@/types'
 
 /**
- * 导出预设定义
+ * 导出预设定义（前端展示层）
  *
- * 预设不包含房间/时间信息，仅包含编码参数。
- * 房间和时间信息在用户选择切片时自动绑定。
+ * ⚠️ 本表是**后端内置预设的镜像**：导出请求只发 `preset_id`
+ * （见 `utils/clipExportFlow.buildExportRequest`），真正的编码参数由后端
+ * `python-backend/handlers/export_handlers.py` 的 `_get_export_preset` 决定。
+ * 这里的 crf / resolution / framerate / codec / vertical_crop / audio_bitrate
+ * 必须与后端逐字段一致，否则用户在弹窗里看到的画幅与参数和实际导出不是一回事
+ * （2026-10-19 EXP-01：曾出现"前端说软编、后端默认 nvenc"的反向漂移）。
+ * 一致性由 `tests/test_export_presets_parity.py` 守卫。
  *
- * 默认 codec 使用 CPU 软编（libx264/libx265）：无 N 卡机器上硬编预设会直接失败。
- * 硬件编码走 resolveExportCodec() 由调用方按运行时能力切换。
+ * 编码器：这里只记录预设声明的**意图**（`auto` = 由后端按本机能力解析，
+ * `copy` = 直拷）。前端**不做**能力探测、**不**把 auto 改写成具体硬件编码器 ——
+ * 探测已收口到后端 `lsc.utils.encoder_caps.resolve_encoder`；"实际将使用哪个
+ * 编码器"的展示属于 UI-05/PR-2.3，不在本层造第二套探测。
  */
 export const EXPORT_PRESETS: ExportPreset[] = [
   {
@@ -16,7 +23,7 @@ export const EXPORT_PRESETS: ExportPreset[] = [
     description: '1080x1920 竖屏（原画居中+上下黑边）, 30fps, H.264, CRF 23',
     resolution: '1080:1920',
     framerate: '30',
-    codec: 'libx264',
+    codec: 'auto',
     crf: 23,
     vertical_crop: true,
     audio_bitrate: '128k',
@@ -24,10 +31,10 @@ export const EXPORT_PRESETS: ExportPreset[] = [
   {
     id: 'bilibili_horizontal',
     name: 'B站横屏',
-    description: '1920x1080 横屏, 30fps, H.264, CRF 23',
+    description: '最长 1920x1080（只缩不放，宽高比不同时补边）, 30fps, H.264, CRF 23',
     resolution: '1920:1080',
     framerate: '30',
-    codec: 'libx264',
+    codec: 'auto',
     crf: 23,
     vertical_crop: false,
     audio_bitrate: '128k',
@@ -46,10 +53,10 @@ export const EXPORT_PRESETS: ExportPreset[] = [
   {
     id: 'high_quality',
     name: '高品质存档',
-    description: '原画分辨率, 60fps, H.264 CRF 18, AAC 256k',
+    description: '原画分辨率/帧率, H.264 CRF 18, AAC 256k',
     resolution: '',
-    framerate: '60',
-    codec: 'libx264',
+    framerate: '原画',
+    codec: 'auto',
     crf: 18,
     vertical_crop: false,
     audio_bitrate: '256k',
@@ -57,29 +64,16 @@ export const EXPORT_PRESETS: ExportPreset[] = [
   {
     id: 'small_file',
     name: '小文件快速',
-    description: '720p, 24fps, H.265, CRF 28, 适合快速分享',
+    description: '720p, 24fps, H.265, CRF 28, 不可用时回落 H.264',
     resolution: '1280:720',
     framerate: '24',
-    codec: 'libx265',
+    codec: 'auto',
+    codec_preference: 'hevc',
     crf: 28,
     vertical_crop: false,
     audio_bitrate: '96k',
   },
 ]
-
-const _HW_CODEC_MAP: Record<string, string> = {
-  libx264: 'h264_nvenc',
-  libx265: 'hevc_nvenc',
-}
-
-/**
- * 按运行时硬件能力解析最终编码器。
- * 有 NVENC 且预设是软编 H.264/H.265 时升级为对应硬编；否则保持软编，避免无 N 卡失败。
- */
-export function resolveExportCodec(codec: string, hasNvenc: boolean): string {
-  if (!hasNvenc) return codec
-  return _HW_CODEC_MAP[codec] ?? codec
-}
 
 /**
  * 根据 ID 查找预设（返回浅拷贝，防止调用方意外突变污染全局预设表）

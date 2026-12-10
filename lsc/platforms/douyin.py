@@ -83,11 +83,19 @@ class DouyinAdapter(BasePlatformAdapter):
 
     _LIVE_HOSTS = {"live.douyin.com"}
     _USER_HOSTS = {"www.douyin.com", "douyin.com"}
+    # 分享短链（App「复制链接」给的就是这种）必须由本适配器接管，否则落到
+    # GenericPage —— 探测不带抖音 Referer/UA，CDN 直接 403（2026-12-10 真实链接实测）。
+    _SHORT_HOSTS = {"v.douyin.com", "www.iesdouyin.com", "iesdouyin.com"}
 
     def can_handle(self, url: str) -> bool:
         parsed = urlparse((url or "").strip())
         host = parsed.netloc.lower()
         path = parsed.path.rstrip("/")
+
+        # 分享短链: v.douyin.com/xxxx（真实直播间地址需跳转后才知道）
+        if host in self._SHORT_HOSTS and path:
+            return True
+
 
         # 直播间URL: live.douyin.com/123456
         if host in self._LIVE_HOSTS and bool(_LIVE_ROOM_RE.fullmatch(path)):
@@ -113,6 +121,104 @@ class DouyinAdapter(BasePlatformAdapter):
             network_context=getattr(context, "network_context", {}) or {},
         )
 
+    def _resolve_short_link(
+        self,
+        url: str,
+        *,
+        network_context: Mapping[str, object] | None = None,
+    ) -> str:
+        """把 `v.douyin.com` 分享短链解析成真实直播间地址。
+
+        抖音分享链有两级跳转：
+          1. `v.douyin.com/xxx` → 302 → `webcast.amemv.com/douyin/webcast/reflow/<share_id>`
+             这是**分享落地页**，不是直播间；只跟随重定向会得到「未开播」。
+          2. 落地页 HTML 里带 `webRid`（真实直播间号，2026-12-10 实测：
+             `\\"webRid\\":\\"59475730286\\"`）⇒ 拼回 `live.douyin.com/<webRid>`。
+
+        解析失败时**原样返回**：让后续 `_parse_live_room` 报真实失败原因，
+        而不是在这里编一个「短链解析失败」（对用户没有可操作信息）。
+        """
+        host = urlparse(url).netloc.lower()
+        if host not in self._SHORT_HOSTS:
+            return url
+        from lsc.platforms.url_policy import resolve_redirect_target
+
+        context: dict[str, Any] = dict(network_context or {})
+        proxy_url = str(
+            context.get("proxy_url")
+            or context.get("http_proxy")
+            or context.get("https_proxy")
+            or ""
+        ).strip()
+        resolved, error = resolve_redirect_target(
+            url,
+            headers=dict(DOUYIN_HEADERS),
+            timeout_sec=self._context_timeout(context, default=8),
+            proxy_url=proxy_url,
+        )
+        if not resolved:
+            _log.warning("Douyin: 短链解析失败（%s），按原地址继续", error or "no redirect")
+            return url
+        if resolved == url:
+            return url
+
+        resolved_host = urlparse(resolved).netloc.lower()
+        if resolved_host in self._SHORT_HOSTS or resolved_host in self._LIVE_HOSTS:
+            _log.info("Douyin: 短链已解析 -> %s", redact_url(resolved)[:100])
+            return resolved
+
+        # 分享落地页：抓 HTML 提 webRid
+        web_rid = self._extract_web_rid(resolved, context, proxy_url)
+        if web_rid:
+            live_url = f"https://live.douyin.com/{web_rid}"
+            _log.info("Douyin: 短链经落地页解析 -> %s", live_url)
+            return live_url
+        _log.warning(
+            "Douyin: 短链落在分享页但未提取到 webRid（host=%s），按原地址继续",
+            resolved_host,
+        )
+        return url
+
+    def _extract_web_rid(
+        self,
+        page_url: str,
+        context: dict[str, Any],
+        proxy_url: str,
+    ) -> str:
+        """从抖音分享落地页 HTML 中提取真实直播间号（webRid）。
+
+        页面里的 JSON 被多重转义（`\\"webRid\\":\\"59475730286\\"`），
+        所以正则同时接受 `webRid"`/`webRid\\"` 两种形态；再兜底找
+        `live.douyin.com/<数字>`。抓取失败返回空串（调用方降级）。
+        """
+        try:
+            html = fetch_url(
+                page_url,
+                headers={
+                    **DOUYIN_HEADERS,
+                    # 分享落地页按移动端渲染时才有完整的 room 数据
+                    "User-Agent": (
+                        "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) "
+                        "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 "
+                        "Mobile/15E148 Safari/604.1"
+                    ),
+                },
+                timeout=self._context_timeout(context, default=12),
+                proxy_url=proxy_url,
+            )
+        except Exception as exc:
+            _log.debug("Douyin: 分享落地页抓取失败: %s", redact_text(exc))
+            return ""
+        for pattern in (
+            r'webRid\\*"\s*:\s*\\*"(\d{4,})',
+            r'web_rid\\*"\s*:\s*\\*"(\d{4,})',
+            r'live\.douyin\.com/(\d{4,})',
+        ):
+            match = re.search(pattern, html)
+            if match:
+                return match.group(1)
+        return ""
+
     def _parse(
         self,
         url: str,
@@ -122,6 +228,7 @@ class DouyinAdapter(BasePlatformAdapter):
     ) -> StreamInfo:
         clean_url = (url or "").strip()
         _log.info("Douyin: parsing %s", redact_url(clean_url)[:80])
+        clean_url = self._resolve_short_link(clean_url, network_context=network_context)
         parsed = urlparse(clean_url)
         host = parsed.netloc.lower()
         path = parsed.path.rstrip("/")

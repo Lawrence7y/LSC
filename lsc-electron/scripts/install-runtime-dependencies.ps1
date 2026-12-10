@@ -6,10 +6,29 @@ param(
     [Parameter(Mandatory = $true)]
     [string]$Requirements,
     [Parameter(Mandatory = $true)]
-    [string]$RequirementsAi
+    [string]$RequirementsAi,
+    # 可选：pip 索引（预设别名 tsinghua/aliyun/ustc 或完整 URL）。默认留空 =
+    # 交给 pip 解析用户的 PIP_INDEX_URL / pip.conf / 官方 PyPI（ENG-04）。
+    [string]$PipIndexUrl = ''
 )
 
 $ErrorActionPreference = 'Stop'
+
+# PS 5.1 在旧版 Windows 上默认协议可能仍停在 TLS 1.0/1.1 ⇒ 所有 HTTPS 下载直接
+# 失败，表现就是「安装阶段报错」。这里与 prep-bundle.ps1 同口径钉到 TLS 1.2。
+try {
+    [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.SecurityProtocolType]::Tls12
+} catch {
+    # 老系统缺少该枚举值时忽略：让后续下载自己报错，至少日志里能看到原因。
+}
+
+# 先确认两个可执行前提，避免拿空路径一直跑到最后只留下一个无意义的退出码。
+foreach ($requiredExe in @($UvExe, $PythonExe)) {
+    if (-not (Test-Path -LiteralPath $requiredExe)) {
+        Write-Host "Required executable not found: $requiredExe"
+        exit 1
+    }
+}
 
 # ── 内置依赖检测 ──────────────────────────────────────────────────────
 # 若安装包内置了完整 Python 依赖（Store/内置构建，resources/python-packages），
@@ -22,12 +41,27 @@ if (Test-Path (Join-Path $bundledPackagesDir 'numpy')) {
     exit 0
 }
 
-# ── 国内镜像配置 ──────────────────────────────────────────────────────
-# pypi 走清华镜像（国内直连 pypi 官方极慢/易超时）
-$PipIndexUrl = 'https://pypi.tuna.tsinghua.edu.cn/simple'
-# FFmpeg 走 GitHub 加速代理回退链（按顺序尝试，全部失败才报错）
+# ── Pip 索引（ENG-04）─────────────────────────────────────────────────
+# 默认**不指定**索引：pip 自己按 PIP_INDEX_URL > pip.conf > 官方 PyPI 解析，
+# 用户已有配置得以保留。需要国内镜像时由安装器/用户显式给出：
+#   -PipIndexUrl 'tsinghua'            预设别名：tsinghua / aliyun / ustc
+#   -PipIndexUrl 'https://.../simple'  完整 URL
+# 环境变量 LSC_PIP_INDEX_URL 亦可（参数优先）。
+$PipMirrorPresets = @{
+    'tsinghua' = 'https://pypi.tuna.tsinghua.edu.cn/simple'
+    'aliyun'   = 'https://mirrors.aliyun.com/pypi/simple'
+    'ustc'     = 'https://pypi.mirrors.ustc.edu.cn/simple'
+}
+$RawIndexUrl = if ($PipIndexUrl) { $PipIndexUrl } elseif ($env:LSC_PIP_INDEX_URL) { $env:LSC_PIP_INDEX_URL } else { '' }
+$RawIndexUrl = $RawIndexUrl.Trim()
+$presetUrl = $PipMirrorPresets[$RawIndexUrl.ToLower()]
+$EffectivePipIndexUrl = if ($presetUrl) { $presetUrl } else { $RawIndexUrl }
+$PipIndexArgs = @()
+if ($EffectivePipIndexUrl) { $PipIndexArgs = @('--index-url', $EffectivePipIndexUrl) }
+# FFmpeg 只走官方 GitHub 源（与 python-backend/dependency_manager.py 的供应链口径一致：
+# 第三方加速代理默认不信任，需显式 LSC_FFMPEG_ALLOW_MIRRORS=1 才启用）。
+# 旧实现这里写了**两个完全相同的 URL**，所谓「回退链」实为单点：第一个失败就等于全失败。
 $FfmpegUrls = @(
-    'https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl-shared.zip',
     'https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl-shared.zip'
 )
 
@@ -52,7 +86,7 @@ $env:UV_LINK_MODE = 'copy'
 
 try {
     # ── VC++ 2015-2022 运行库检测与安装 ────────────────────────────────
-    # torch / numpy / onnxruntime 的 C 扩展 DLL 都依赖 msvcp140/vcruntime140。
+    # numpy / onnxruntime / opencv 的 C 扩展 DLL 都依赖 msvcp140/vcruntime140。
     # 干净/精简的 Windows（尤其是虚拟机）通常没有 → DLL load failed；
     # 版本过旧（< 14.40，2024 年中）时新版 onnxruntime（1.24+）的 DLL 也可能
     # 加载失败（缺新导出符号）。检测注册表，缺失或过旧则静默升级 vc_redist。
@@ -80,22 +114,32 @@ try {
         "VC++ 2015-2022 runtime $reason, installing/upgrading..." | Out-File -FilePath $logPath -Encoding utf8 -Append
         Write-Host "VC++ runtime $reason, installing..."
         $vcRedist = Join-Path $env:TEMP 'lsc-vc_redist.x64.exe'
+        # -Verb RunAs 会在安装向导之上再弹一次 UAC：未提权的安装里这等于卡住/失败，
+        # 而这只是「AI 分析降级」的问题，不该拖垮安装。因此仅在进程已提权时安装
+        # （子进程继承提权，不再弹窗），否则跳过并写日志。
+        $isElevated = $false
         try {
-            Invoke-WebRequest -UseBasicParsing `
-                -Uri 'https://aka.ms/vs/17/release/vc_redist.x64.exe' `
-                -OutFile $vcRedist -TimeoutSec 300
-            $vcProc = Start-Process -FilePath $vcRedist `
-                -ArgumentList '/install','/quiet','/norestart' `
-                -Verb RunAs -Wait -PassThru
-            $vcExit = $vcProc.ExitCode
-            # 3010 = 安装成功需重启；0 = 成功
-            if ($vcExit -eq 0 -or $vcExit -eq 3010) {
-                "VC++ runtime installed/upgraded (exit $vcExit)" | Out-File -FilePath $logPath -Encoding utf8 -Append
-            } else {
-                "VC++ runtime install failed (exit $vcExit), continuing anyway" | Out-File -FilePath $logPath -Encoding utf8 -Append
-            }
+            $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
+            $isElevated = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
         } catch {
-            "VC++ runtime install error: $_" | Out-File -FilePath $logPath -Encoding utf8 -Append
+            $isElevated = $false
+        }
+        if (-not $isElevated) {
+            "VC++ runtime $reason, but process is not elevated: skip vc_redist (avoids a UAC prompt inside the installer)" | Out-File -FilePath $logPath -Encoding utf8 -Append
+        } else {
+            try {
+                Invoke-WebRequest -UseBasicParsing -Uri 'https://aka.ms/vs/17/release/vc_redist.x64.exe' -OutFile $vcRedist -TimeoutSec 300
+                $vcProc = Start-Process -FilePath $vcRedist -ArgumentList '/install','/quiet','/norestart' -Wait -PassThru
+                $vcExit = $vcProc.ExitCode
+                # 3010 = 安装成功需重启；0 = 成功
+                if ($vcExit -eq 0 -or $vcExit -eq 3010) {
+                    "VC++ runtime installed/upgraded (exit $vcExit)" | Out-File -FilePath $logPath -Encoding utf8 -Append
+                } else {
+                    "VC++ runtime install failed (exit $vcExit), continuing anyway" | Out-File -FilePath $logPath -Encoding utf8 -Append
+                }
+            } catch {
+                "VC++ runtime install error: $_" | Out-File -FilePath $logPath -Encoding utf8 -Append
+            }
         }
     } else {
         "VC++ 2015-2022 runtime already up-to-date: $vcInstalledVersion" | Out-File -FilePath $logPath -Encoding utf8 -Append
@@ -109,8 +153,7 @@ try {
         --no-python-downloads `
         --python $PythonExe `
         --target $packageDir `
-        --torch-backend cpu `
-        --index-url $PipIndexUrl `
+        @PipIndexArgs `
         --requirements $Requirements `
         --requirements $RequirementsAi 2>&1 | ForEach-Object {
             $_ | Out-File -FilePath $logPath -Encoding utf8 -Append
@@ -144,7 +187,7 @@ try {
             --python $PythonExe `
             --target $packageDir `
             --upgrade `
-            --index-url $PipIndexUrl `
+            @PipIndexArgs `
             --reinstall-package onnxruntime-directml `
             $dmlSpec 2>&1 | ForEach-Object {
                 $_ | Out-File -FilePath $logPath -Encoding utf8 -Append
@@ -188,7 +231,7 @@ try {
             --no-python-downloads `
             --python $PythonExe `
             --target $packageDir `
-            --index-url $PipIndexUrl `
+            @PipIndexArgs `
             'onnxruntime>=1.18,<2' 2>&1 | ForEach-Object {
                 $_ | Out-File -FilePath $logPath -Encoding utf8 -Append
                 Write-Host $_

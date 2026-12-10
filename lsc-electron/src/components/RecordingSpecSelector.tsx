@@ -2,6 +2,8 @@ import { useState } from 'react'
 import { Alert, Col, Row, Select, Slider, Typography } from 'antd'
 import type { RecordSettings } from '@/types'
 import { useI18n } from '@/i18n'
+import { useAppStore } from '@/store/appStore'
+import { encoderId, encoderStatus, recordingEncoderOptions } from '@/utils/encoderStatus'
 
 export type RecordingSpec = Pick<
   RecordSettings,
@@ -43,7 +45,7 @@ function schemeSpec(scheme: Exclude<SchemeId, 'custom'>, defaults: RecordingSpec
   if (scheme === 'balanced') {
     return {
       ...defaults,
-      encoder: 'h264_nvenc',
+      encoder: 'auto',
       crf: 23,
       param_mode: 'CRF 质量',
       resolution: '1920:1080',
@@ -64,6 +66,7 @@ export function RecordingSpecSelector({
   const [scheme, setScheme] = useState<SchemeId>('high_default')
   const [spec, setSpec] = useState<RecordingSpec>(initial)
   const { t } = useI18n()
+  const capabilities = useAppStore((state) => state.dependencyStatus?.encoders)
 
   const update = <K extends keyof RecordingSpec>(key: K, value: RecordingSpec[K]) => {
     const next = { ...spec, [key]: value }
@@ -82,14 +85,15 @@ export function RecordingSpecSelector({
 
   const fieldStyle = { width: '100%' }
   const customRate = spec.param_mode === '自定义码率'
-  const isCopy = spec.encoder === 'copy'
+  const preferredEncoder = encoderId(spec.encoder)
+  const isCopy = preferredEncoder === 'copy'
 
   return (
     <div style={{ paddingTop: 8 }}>
       <Alert
         type="info"
         showIcon
-        message={t('默认使用“设置 → 录制与编码”中的高端默认规格；本次调整不会修改全局设置。')}
+        message={t('默认沿用设置中的录制规格。本次调整仅用于本次录制。')}
         style={{ marginBottom: 14 }}
       />
       <Row gutter={[12, 12]}>
@@ -100,7 +104,7 @@ export function RecordingSpecSelector({
             onChange={changeScheme}
             style={fieldStyle}
             options={[
-              { value: 'high_default', label: t('高端默认规格（设置中的默认值）') },
+              { value: 'high_default', label: t('使用设置中的默认规格') },
               { value: 'source_copy', label: t('原画直拷（体积较大、占用最低）') },
               { value: 'balanced', label: t('1080p 30fps 均衡规格') },
               { value: 'custom', label: t('自定义'), disabled: scheme !== 'custom' },
@@ -110,19 +114,15 @@ export function RecordingSpecSelector({
         <Col span={12}>
           <Typography.Text type="secondary">{t('编码器')}</Typography.Text>
           <Select
-            value={spec.encoder}
+            aria-label={t('编码器')}
+            value={preferredEncoder}
             onChange={(value) => update('encoder', value)}
             style={fieldStyle}
-            options={[
-              { value: 'h264_nvenc', label: 'H.264 NVIDIA' },
-              { value: 'hevc_nvenc', label: 'H.265 NVIDIA' },
-              { value: 'h264_qsv', label: 'H.264 Intel' },
-              { value: 'h264_amf', label: 'H.264 AMD' },
-              { value: 'libx264', label: t('H.264 CPU（兼容）') },
-              { value: 'libx265', label: 'H.265 CPU' },
-              { value: 'copy', label: t('原画直拷') },
-            ]}
+            options={recordingEncoderOptions(t, capabilities)}
           />
+          <Typography.Text type="secondary" role="status">
+            {encoderStatus(t, preferredEncoder, capabilities)}
+          </Typography.Text>
         </Col>
         <Col span={12}>
           <Typography.Text type="secondary">{t('编码参数')}</Typography.Text>
@@ -141,7 +141,9 @@ export function RecordingSpecSelector({
         <Col span={12}>
           <Typography.Text type="secondary">{t('分辨率')}</Typography.Text>
           <Select
+            aria-label={t('分辨率')}
             value={spec.resolution}
+            disabled={isCopy}
             onChange={(value) => update('resolution', value)}
             style={fieldStyle}
             options={[
@@ -155,7 +157,9 @@ export function RecordingSpecSelector({
         <Col span={12}>
           <Typography.Text type="secondary">{t('帧率')}</Typography.Text>
           <Select
+            aria-label={t('帧率')}
             value={spec.framerate}
+            disabled={isCopy}
             onChange={(value) => update('framerate', value)}
             style={fieldStyle}
             options={[
@@ -166,10 +170,12 @@ export function RecordingSpecSelector({
             ]}
           />
         </Col>
-        {!isCopy && !customRate && (
+        {!customRate && (
           <Col span={12}>
             <Typography.Text type="secondary">{t('CRF：{crf}', { crf: spec.crf })}</Typography.Text>
             <Slider
+              ariaLabelForHandle="CRF"
+              disabled={isCopy}
               min={18}
               max={28}
               value={spec.crf}
@@ -178,12 +184,14 @@ export function RecordingSpecSelector({
             />
           </Col>
         )}
-        {!isCopy && customRate && (
+        {customRate && (
           <>
             <Col span={6}>
               <Typography.Text type="secondary">{t('码率单位')}</Typography.Text>
               <Select
+                aria-label={t('码率单位')}
                 value={spec.bitrate_unit}
+                disabled={isCopy}
                 onChange={(value) => update('bitrate_unit', value)}
                 style={fieldStyle}
                 options={[
@@ -195,7 +203,9 @@ export function RecordingSpecSelector({
             <Col span={6}>
               <Typography.Text type="secondary">{t('码率')}</Typography.Text>
               <Select
+                aria-label={t('码率')}
                 value={String(spec.bitrate)}
+                disabled={isCopy}
                 onChange={(value) => update('bitrate', value)}
                 style={fieldStyle}
                 options={[2000, 4000, 6000, 8000, 10000, 12000, 15000, 20000].map((value) => ({
@@ -209,7 +219,9 @@ export function RecordingSpecSelector({
         <Col span={12}>
           <Typography.Text type="secondary">{t('音频')}</Typography.Text>
           <Select
+            aria-label={t('音频')}
             value={spec.audio_bitrate}
+            disabled={isCopy}
             onChange={(value) => update('audio_bitrate', value)}
             style={fieldStyle}
             options={[

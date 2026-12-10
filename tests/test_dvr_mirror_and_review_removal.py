@@ -33,16 +33,55 @@ LAYOUT = (ROOT / "lsc/core/recording_layout.py").read_text(encoding="utf-8")
 
 
 def test_capture_appends_second_dvr_output_after_primary() -> None:
-    """主输出参数之后必须追加镜像输出（empty_moov fMP4，与 §3.2 参数逐字一致）。"""
+    """主输出参数之后必须追加镜像输出（frag_keyframe 不带 empty_moov 的 fMP4）。"""
     body = CAPTURE.split("def start(self, url: str", 1)[1]
     primary = body.index('frag_keyframe+faststart", output_path]')
     dvr_block = body[primary:]
     assert '"-c", "copy",' in dvr_block
-    assert '"-movflags", "empty_moov+default_base_moof+frag_keyframe",' in dvr_block
+    assert '"-movflags", DVR_MIRROR_MOVFLAGS,' in dvr_block
     assert "dvr_path," in dvr_block
     # 镜像路径由主输出派生（去扩展名 + .dvr.mp4）
     assert "_DVR_MIRROR_SUFFIX" in CAPTURE
     assert 'dvr_path = f"{stem}{self._DVR_MIRROR_SUFFIX}"' in CAPTURE
+
+
+def test_dvr_mirror_never_uses_empty_moov() -> None:
+    """`empty_moov` 必须在镜像参数里消失（2026-11-28 AAC 封装故障的根因）。
+
+    empty_moov 要求 ffmpeg 在首个 moof 之前写死 moov，而 AAC 的 moov 条目要等
+    第一个音频包才有 ASC ⇒ `Malformed AAC bitstream detected`，镜像进程退出时
+    主输出一起停（真机：4s 只录到 0.31s）。不加它时 moov 在首个 fragment 切出后
+    一次写定，边录边读语义不变。
+    """
+    from lsc.recorder.capture import DVR_MIRROR_MOVFLAGS
+
+    assert "empty_moov" not in DVR_MIRROR_MOVFLAGS
+    # default_base_moof 不能丢：前端 Fmp4BoxSplitter 依赖 default-base-is-moof，
+    # 从任意 moof 边界起播都不需要文件绝对偏移。
+    assert "default_base_moof" in DVR_MIRROR_MOVFLAGS
+    assert "frag_keyframe" in DVR_MIRROR_MOVFLAGS
+    # 命令构造里不得再出现字面量 empty_moov
+    body = CAPTURE.split("def start(self, url: str", 1)[1]
+    cmd_block = body.split("# 录制镜像（第二个输出）", 1)[1].split("# URL 脱敏", 1)[0]
+    assert "empty_moov" not in "".join(
+        line for line in cmd_block.splitlines() if not line.strip().startswith("#")
+    )
+
+
+def test_dvr_mirror_has_no_codec_bound_bitstream_filter() -> None:
+    """镜像的 `-c copy` 上不得加 `-bsf:a aac_adtstoasc`（2026-11-28 实测）。
+
+    该 filter 只支持 aac：音频是 MP3/AC3 时 FFmpeg 在**打开输出那一刻**就失败
+    （`Codec 'mp3' is not supported by the bitstream filter 'aac_adtstoasc'`），
+    主输出一起 0 字节。ADTS→MP4 由 ffmpeg 的 autobsf（默认 `-fflags autobsf`）
+    在不加 empty_moov 时自动完成。
+    """
+    body = CAPTURE.split("def start(self, url: str", 1)[1]
+    cmd_block = body.split("# 录制镜像（第二个输出）", 1)[1].split("# URL 脱敏", 1)[0]
+    code = "\n".join(
+        line for line in cmd_block.splitlines() if not line.strip().startswith("#")
+    )
+    assert "aac_adtstoasc" not in code
 
 
 def test_capture_dvr_mirror_is_gated_by_setting_and_writability() -> None:
@@ -135,6 +174,8 @@ def _fake_popen_capture(monkeypatch, tmp_path, dvr_enabled=True):
 
 
 def test_start_command_contains_both_outputs(monkeypatch, tmp_path) -> None:
+    from lsc.recorder.capture import DVR_MIRROR_MOVFLAGS
+
     record_path = str(tmp_path / "2026-09-11_10-00-00_录制中.mp4")
     capture, holder = _fake_popen_capture(monkeypatch, tmp_path)
     assert capture.start("https://example.com/live.m3u8", record_path, codec="copy") is True
@@ -142,10 +183,12 @@ def test_start_command_contains_both_outputs(monkeypatch, tmp_path) -> None:
     dvr_path = str(tmp_path / "2026-09-11_10-00-00_录制中.dvr.mp4")
     assert cmd[-1] == dvr_path
     assert record_path in cmd
-    flags_index = cmd.index("empty_moov+default_base_moof+frag_keyframe")
+    flags_index = cmd.index(DVR_MIRROR_MOVFLAGS)
     assert cmd[flags_index + 1] == dvr_path
     # 主输出的 movflags 未被镜像参数污染
     assert "frag_keyframe+faststart" in cmd
+    # 镜像没有编解码器绑定的 bsf（MP3/AC3 会直接打不开输出）
+    assert "aac_adtstoasc" not in cmd
     assert capture.dvr_output_path == dvr_path
 
 
@@ -155,6 +198,9 @@ def test_start_command_has_single_output_when_mirror_disabled(monkeypatch, tmp_p
     assert capture.start("https://example.com/live.m3u8", record_path, codec="copy") is True
     cmd = holder["cmd"]
     assert cmd[-1] == record_path
+    from lsc.recorder.capture import DVR_MIRROR_MOVFLAGS
+
+    assert DVR_MIRROR_MOVFLAGS not in cmd
     assert "empty_moov+default_base_moof+frag_keyframe" not in cmd
     assert capture.dvr_output_path == ""
 

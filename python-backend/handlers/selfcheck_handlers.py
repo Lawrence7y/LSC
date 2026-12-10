@@ -1,7 +1,7 @@
 """平台自检 WS 路由（2026-09-18 债务收口 P2-2c）。
 
 `lsc/platforms/acceptance.py` 早就有一套完整的控制面验收器（resolve → probe →
-lease → 生命周期），但它**只能由开发者跑 `scripts/platform_acceptance.py` 触达**：
+lease → 生命周期），但它**只能由开发者跑 `tools/platform_acceptance/platform_acceptance.py` 触达**：
 用户/客服遇到"房间打不开"时无法区分"平台改版 / 我的网络 / Cookie 失效"，只能
 截图描述症状。这里把那套逻辑以只读、无副作用的形式接到产品里，让 Settings 能点一下。
 
