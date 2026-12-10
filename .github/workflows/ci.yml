@@ -74,16 +74,21 @@ jobs:
         # 2026-12-10：Ubuntu 上 vitest 起不来，报
         #   Cannot find module @rollup/rollup-linux-x64-gnu
         # 根因是 npm 的老问题（npm/cli#4828）：package-lock.json 在 Windows 上
-        # 生成时，只把**当前平台**的原生二进制写进 node_modules 段，
+        # 生成时，只把**当前平台**的原生二进制写进 lock 的 node_modules 段，
         # rollup/esbuild 其它平台的 optional 依赖没有条目 ⇒ Linux 上 `npm ci`
-        # 装不出它们。修法：保持 npm ci 的确定性，再补一次 `npm install`
-        # 让 npm 按当前平台补齐（有 lock 在，版本不会漂）。
+        # 装不出它们，而 `npm install` 也只是在 lock 上 reify（实测输出
+        # "up to date"，并不会补）。
+        # 所以对 Linux 显式点名这两个原生包，版本**从 lock 里取**（不写死，
+        # 升级 rollup/esbuild 时不会漂）。
         working-directory: lsc-electron
         shell: bash
         run: |
           npm ci
           if [ "$RUNNER_OS" = "Linux" ]; then
-            npm install --no-audit --no-fund
+            ROLLUP_V=$(node -p "require('./package-lock.json').packages['node_modules/rollup'].version")
+            ESBUILD_V=$(node -p "require('./package-lock.json').packages['node_modules/esbuild'].version")
+            npm install --no-save --no-audit --no-fund \
+              "@rollup/rollup-linux-x64-gnu@${ROLLUP_V}" "@esbuild/linux-x64@${ESBUILD_V}"
           fi
 
       - name: Run vitest
