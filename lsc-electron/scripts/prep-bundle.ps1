@@ -221,7 +221,19 @@ if ($WithDeps) {
     $hashBuilder = [System.Text.StringBuilder]::new()
     [void]$hashBuilder.AppendLine($DepsFingerprintTag)
     foreach ($reqFile in @($Requirements, $RequirementsAi)) {
-        [void]$hashBuilder.AppendLine((Get-FileHash -LiteralPath $reqFile -Algorithm SHA256).Hash)
+        # 用 .NET 直接算，不用 `Get-FileHash`：在 GitHub runner 上，从 pwsh 7 里
+        # 启动的 `powershell`(5.1) 会话会继承被改写过的 PSModulePath，
+        # Microsoft.PowerShell.Utility 里的命令**加载不出来** —— 实测报
+        # "The term 'Get-FileHash' is not recognized"。而 .NET API 不依赖模块路径。
+        Add-Type -AssemblyName System.Security
+        $fileSha = [System.Security.Cryptography.SHA256]::Create()
+        try {
+            $fileBytes = [System.IO.File]::ReadAllBytes($reqFile)
+            $fileHash = ($fileSha.ComputeHash($fileBytes) | ForEach-Object { $_.ToString("x2") }) -join ""
+        } finally {
+            $fileSha.Dispose()
+        }
+        [void]$hashBuilder.AppendLine($fileHash)
     }
     $sha = [System.Security.Cryptography.SHA256]::Create()
     $ExpectedFingerprint = (($sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($hashBuilder.ToString()))) | ForEach-Object { $_.ToString("x2") }) -join ""
