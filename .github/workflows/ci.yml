@@ -141,18 +141,33 @@ jobs:
           cache: pip
 
       - name: Install FFmpeg (Linux)
-        # 2026-12-10：ubuntu-latest 换成 Ubuntu 26.04 后，`apt-get install -y ffmpeg`
-        # 直接失败（E: Unable to locate package ffmpeg，exit 100）——而 hosted runner
-        # 本来**预装** ffmpeg/ffprobe。所以先看现成的，只有真没有时才去装：
-        # 这样既不受镜像调包影响，也少一次可失败的外部依赖。
+        # 2026-12-10 两次踩坑，最终做成三级兜底：
+        #   ① hosted runner 多数**已预装** ffmpeg/ffprobe —— 直接用，零外部依赖；
+        #   ② 但实测有 runner 既没预装、ubuntu-latest(26.04) 的 apt 里又**没有**
+        #      ffmpeg 包（E: Unable to locate package ffmpeg，exit 100）；
+        #   ③ 于是再兜一层：下载静态构建（BtbN，与 prep-bundle.ps1 打包 Windows
+        #      时用的是同一来源），解到 ~/ffmpeg-bin 并加进 PATH。
+        # 任何一层成功都够；三层全失败才让 job 红。
         if: runner.os == 'Linux'
         run: |
           if command -v ffmpeg >/dev/null && command -v ffprobe >/dev/null; then
             echo "using preinstalled ffmpeg: $(ffmpeg -version | head -1)"
             exit 0
           fi
-          sudo apt-get update
-          sudo apt-get install -y ffmpeg
+          if sudo apt-get install -y ffmpeg >/dev/null 2>&1; then
+            echo "installed ffmpeg via apt: $(ffmpeg -version | head -1)"
+            exit 0
+          fi
+          echo "apt has no ffmpeg package; falling back to a static build"
+          mkdir -p "$HOME/ffmpeg-bin"
+          curl -fL --retry 3 -o /tmp/ffmpeg.tar.xz \
+            "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-gpl.tar.xz"
+          tar -xJf /tmp/ffmpeg.tar.xz -C /tmp
+          cp /tmp/ffmpeg-master-latest-linux64-gpl/bin/ffmpeg \
+             /tmp/ffmpeg-master-latest-linux64-gpl/bin/ffprobe "$HOME/ffmpeg-bin/"
+          chmod +x "$HOME/ffmpeg-bin/ffmpeg" "$HOME/ffmpeg-bin/ffprobe"
+          echo "$HOME/ffmpeg-bin" >> "$GITHUB_PATH"
+          "$HOME/ffmpeg-bin/ffmpeg" -version | head -1
 
       - name: Install FFmpeg (Windows)
         if: runner.os == 'Windows'
@@ -219,16 +234,28 @@ jobs:
           cache: pip
 
       - name: Install FFmpeg (Linux)
-        # 同 test job：优先用 runner 预装的 ffmpeg（ubuntu-latest 换成 26.04 后
-        # apt 里的 ffmpeg 包已不可用）。
+        # 同 test job：预装 → apt → 静态构建，三级兜底（这台 job 只跑 pytest -q，
+        # 不需要 coverage，但同样依赖 ffmpeg/ffprobe 存在）。
         if: runner.os == 'Linux'
         run: |
           if command -v ffmpeg >/dev/null && command -v ffprobe >/dev/null; then
             echo "using preinstalled ffmpeg: $(ffmpeg -version | head -1)"
             exit 0
           fi
-          sudo apt-get update
-          sudo apt-get install -y ffmpeg
+          if sudo apt-get install -y ffmpeg >/dev/null 2>&1; then
+            echo "installed ffmpeg via apt: $(ffmpeg -version | head -1)"
+            exit 0
+          fi
+          echo "apt has no ffmpeg package; falling back to a static build"
+          mkdir -p "$HOME/ffmpeg-bin"
+          curl -fL --retry 3 -o /tmp/ffmpeg.tar.xz \
+            "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-gpl.tar.xz"
+          tar -xJf /tmp/ffmpeg.tar.xz -C /tmp
+          cp /tmp/ffmpeg-master-latest-linux64-gpl/bin/ffmpeg \
+             /tmp/ffmpeg-master-latest-linux64-gpl/bin/ffprobe "$HOME/ffmpeg-bin/"
+          chmod +x "$HOME/ffmpeg-bin/ffmpeg" "$HOME/ffmpeg-bin/ffprobe"
+          echo "$HOME/ffmpeg-bin" >> "$GITHUB_PATH"
+          "$HOME/ffmpeg-bin/ffmpeg" -version | head -1
 
       - name: Install FFmpeg (Windows)
         if: runner.os == 'Windows'
