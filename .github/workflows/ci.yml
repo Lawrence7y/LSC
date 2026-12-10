@@ -129,7 +129,10 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
-        python-version: ["3.10", "3.11", "3.12"]
+        # 2026-12-10：3.13 正式进主矩阵（BUG-01 关闭）。原先它是独立的
+        # continue-on-error 实验 job，理由写在那里；现在上游 rapidocr-onnxruntime
+        # 已支持 3.13（实测 1.4.4 在 3.13.15 上可装可 import），实验 job 已删除。
+        python-version: ["3.10", "3.11", "3.12", "3.13"]
 
     steps:
       - uses: actions/checkout@v4
@@ -194,60 +197,11 @@ jobs:
           path: coverage.xml
         if: always()
 
-  # ENG-05：Python 3.13 实验矩阵。**刻意做成独立 job 而不是往 test 的矩阵里加一档**，
-  # 原因：往 `test` 里加会污染它的结论 —— (a) 该 job 是 release 的 needs，
-  # 3.13 因 BUG-01（rapidocr-onnxruntime 无 cp313 轮子）必然装依赖失败，
-  # 会把发布卡死；(b) job 级 continue-on-error 只让 workflow 结论变绿，
-  # `needs.test.result` 仍是 failure，release 依然被跳过。独立 job + 软失败
-  # 既不阻塞主干，又保留"3.13 到底能不能跑"的可见信号。
-  # BUG-01 修复后：删除本 job，把 "3.13" 加回 test 的 python-version 矩阵。
-  test-python313-experimental:
-    name: Test (Python 3.13, experimental)
-    continue-on-error: true  # 见上方注释；BUG-01 修复后整个 job 删除
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Set up Python 3.13
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.13"
-          cache: pip
-
-      - name: Install FFmpeg (Linux)
-        # 同 test job：优先用 runner 预装的 ffmpeg（ubuntu-latest 换成 26.04 后
-        # apt 里的 ffmpeg 包已不可用）。
-        if: runner.os == 'Linux'
-        run: |
-          if command -v ffmpeg >/dev/null && command -v ffprobe >/dev/null; then
-            echo "using preinstalled ffmpeg: $(ffmpeg -version | head -1)"
-            exit 0
-          fi
-          sudo apt-get update
-          sudo apt-get install -y ffmpeg
-
-      - name: Install FFmpeg (Windows)
-        if: runner.os == 'Windows'
-        run: |
-          choco install ffmpeg -y
-          echo "C:\ProgramData\chocolatey\bin" >> $env:GITHUB_PATH
-
-      - name: Install Python dependencies
-        # BUG-01 未修时这里会失败（rapidocr-onnxruntime requires_python <3.13）。
-        # 保持硬失败：正是这条失败在提示"上游还没放开 3.13"。
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt
-          pip install pytest pytest-cov
-
-      - name: Run tests
-        env:
-          QT_QPA_PLATFORM: offscreen
-        run: pytest -q
+  # ENG-05 遗留：Python 3.13 曾经是一个独立的 continue-on-error 实验 job
+  # （因为 BUG-01：rapidocr-onnxruntime 当时没有 cp313 轮子，装依赖必失败，
+  # 直接放进主矩阵会把 release 卡死）。2026-12-10 上游已放开，实测
+  # rapidocr-onnxruntime 1.4.4 在 Python 3.13.15 上可装可 import，
+  # 于是 "3.13" 并回 test 的主矩阵，本 job 删除。
 
   # TODO(ENG-05 遗留)：Linux E2E 冒烟任务（只跑后端）。
   # 计划书要求新增一个 `e2e-linux` job：在 ubuntu-latest 上拉起 python-backend，
