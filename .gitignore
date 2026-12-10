@@ -233,3 +233,8 @@ NVIDIA Corporation/
 .playwright-cli/
 output/playwright/
 .qoder_tmp_survey.md
+
+
+# Windows shell 在缺 SystemDrive 变量时会把图标缓存写成字面目录（安装器/打包时偶发）
+%SystemDrive%/
+*%SystemDrive%*/
