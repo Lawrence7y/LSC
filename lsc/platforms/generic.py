@@ -20,7 +20,7 @@ from .base import (
     fetch_url,
 )
 from .redaction import redact_url
-from .url_policy import validate_public_url
+from .url_policy import validate_stream_candidate, validate_url_syntax
 
 _log = logging.getLogger(__name__)
 
@@ -48,7 +48,8 @@ class GenericPageAdapter(BasePlatformAdapter):
         """Match any http(s) URL that looks like a web page (not a direct stream)."""
         clean_url = (url or "").strip()
         parsed = urlparse(clean_url)
-        safe, _reason = validate_public_url(clean_url)
+        # 同 DirectAdapter：识别阶段不做 DNS（DNS 抖动不该让兜底适配器也失陪）。
+        safe, _reason = validate_url_syntax(clean_url)
         if not safe or not parsed.netloc:
             return False
         # Skip direct stream URLs (handled by DirectAdapter)
@@ -196,7 +197,8 @@ class GenericPageAdapter(BasePlatformAdapter):
         """Clean and validate a URL."""
         url = url.strip().rstrip("\\").rstrip('"').rstrip("'")
         url = url.replace("\\u002F", "/").replace("\\/", "/")
-        safe, _reason = validate_public_url(url)
+        # 页面里扒出来的媒体地址：DNS 失败不判死（内网/回环仍拒绝）。
+        safe, _reason = validate_stream_candidate(url)
         if safe and (url.startswith("http://") or url.startswith("https://")) and len(url) > 20 and "." in url:
             return url
         return ""

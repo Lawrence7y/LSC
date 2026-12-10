@@ -247,7 +247,25 @@ def test_export_decode_hwaccel_d3d11va_without_nvenc(monkeypatch) -> None:
         lambda: False,
     )
     monkeypatch.setattr(platform, "system", lambda: "Windows")
+    monkeypatch.setattr("lsc.utils.gpu_ffmpeg.d3d11va_available", lambda *a, **k: True)
     assert cfg.export_decode_hwaccel_args("h264_nvenc") == ["-hwaccel", "d3d11va"]
+
+
+def test_export_decode_hwaccel_drops_d3d11va_when_device_missing(monkeypatch) -> None:
+    """设备不存在时不得硬塞 `-hwaccel d3d11va`（那会让导出整条失败）。
+
+    2026-12-10 CI 事故：无 D3D11 设备的 Windows runner 上，导出 FFmpeg 报
+    `No device available for decoder: device type d3d11va needed for codec h264`
+    并以非 0 退出 —— 所有切片导出失败。
+    """
+    import platform
+
+    from lsc import config as cfg
+
+    monkeypatch.setattr("lsc.core.services.mse_streamer._check_nvenc", lambda: False)
+    monkeypatch.setattr(platform, "system", lambda: "Windows")
+    monkeypatch.setattr("lsc.utils.gpu_ffmpeg.d3d11va_available", lambda *a, **k: False)
+    assert cfg.export_decode_hwaccel_args("h264_nvenc") == []
 
 
 class TestLscConfig:

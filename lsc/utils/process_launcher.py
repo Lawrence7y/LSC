@@ -49,7 +49,13 @@ def clear_dll_directory() -> None:
         return
     try:
         import ctypes
-        ctypes.windll.kernel32.SetDllDirectoryW(None)
+
+        # `ctypes.windll` 只在 Windows 的 typeshed 里存在；CI 的 lint job 在
+        # Linux 上跑 mypy，直接点出 attr-defined。getattr 取值既保持 Windows
+        # 行为，又让跨平台类型检查通过（Linux 上 _IS_WINDOWS 已在上方 return）。
+        windll = getattr(ctypes, "windll", None)
+        if windll is not None:
+            windll.kernel32.SetDllDirectoryW(None)
     except Exception as exc:
         _log.debug("SetDllDirectoryW failed: %s", exc)
 
@@ -133,7 +139,8 @@ def hidden_run_kwargs(**extra: object) -> dict[str, Any]:
     flags = get_creation_flags()
     if flags:
         out.setdefault("creationflags", flags)
-        startupinfo = subprocess.STARTUPINFO()
+        # 同上：STARTUPINFO 是 Windows 专有，Linux typeshed 里没有。
+        startupinfo = subprocess.STARTUPINFO()  # type: ignore[attr-defined]
         startupinfo.dwFlags |= getattr(subprocess, "STARTF_USESHOWWINDOW", 0x00000001)
         startupinfo.wShowWindow = getattr(subprocess, "SW_HIDE", 0)
         out.setdefault("startupinfo", startupinfo)

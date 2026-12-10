@@ -27,6 +27,8 @@ _CUVID_BY_CODEC = {
 
 _nvenc_ok: bool | None = None
 _scale_cuda_ok: bool | None = None
+#: d3d11va 可用性按 ffmpeg 路径缓存（不同构建可能一个带 D3D11 一个不带）。
+_d3d11va_ok: dict[str, bool] = {}
 
 
 def nvenc_available() -> bool:
@@ -61,6 +63,60 @@ def scale_cuda_available(ffmpeg_path: str = "ffmpeg") -> bool:
         _log.debug("scale_cuda probe failed: %s", exc)
         _scale_cuda_ok = False
     return _scale_cuda_ok
+
+
+def d3d11va_available(ffmpeg_path: str = "ffmpeg") -> bool:
+    """本机能否真的创建 D3D11 解码设备（缓存进程级结果）。
+
+    事故（2026-12-10 CI，Windows runner）：没有 NVENC 时 `input_hwaccel_args`
+    无条件返回 `-hwaccel d3d11va`，而那台机器根本没有可用的 D3D11 设备，
+    FFmpeg 直接退：
+
+        No device available for decoder: device type d3d11va needed for codec h264
+        Hardware device setup failed for decoder: Unknown error occurred
+        Error opening output files: Unknown error occurred
+
+    后果是**切片导出 100% 失败**（返回给用户的是这串英文），而"没有 NVENC"
+    在真实用户里非常常见：核显机器、远程桌面会话、虚拟机、驱动异常。
+    d3d11va 的收益只是省一点 CPU，拿"导出能不能用"去换它不值。
+
+    探测内容就是建一个 D3D11 设备（`-init_hw_device d3d11va`）后跑一帧，
+    这与解码时那次失败同源；失败即视为不可用，退回纯 CPU 解码。
+    """
+    cached = _d3d11va_ok.get(ffmpeg_path)
+    if cached is not None:
+        return cached
+    try:
+        result = run_hidden(
+            [
+                ffmpeg_path,
+                "-hide_banner",
+                "-loglevel", "error",
+                "-init_hw_device", "d3d11va",
+                "-f", "lavfi",
+                "-i", "color=black:s=32x32:d=0.04",
+                "-frames:v", "1",
+                "-f", "null",
+                "-",
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="ignore",
+            timeout=10,
+        )
+        ok = result.returncode == 0
+        if not ok:
+            _log.info(
+                "d3d11va 设备不可用，导出/取帧退回 CPU 解码: %s",
+                (result.stderr or "").strip()[:200],
+            )
+        _d3d11va_ok[ffmpeg_path] = ok
+        return ok
+    except Exception as exc:
+        _log.debug("d3d11va probe failed: %s", exc)
+        _d3d11va_ok[ffmpeg_path] = False
+        return False
 
 
 def probe_video_stream(
@@ -139,6 +195,7 @@ def input_hwaccel_args(
     prefer_cuvid: bool = True,
     output_format_cuda: bool = True,
     pix_fmt: str | None = None,
+    ffmpeg_path: str = "ffmpeg",
 ) -> list[str]:
     """输入侧硬解参数（插在 ``-i`` 之前）。
 
@@ -150,8 +207,10 @@ def input_hwaccel_args(
     """
     if not nvenc_available():
         import platform
-        if platform.system() == "Windows":
+        if platform.system() == "Windows" and d3d11va_available(ffmpeg_path):
             return ["-hwaccel", "d3d11va"]
+        # 不可用时**不硬塞** -hwaccel：没有 D3D11 设备的 Windows（核显机、
+        # 远程桌面、虚拟机、驱动异常）会因此整条导出失败，代价远高于省下的 CPU。
         return []
 
     args = ["-hwaccel", "cuda"]

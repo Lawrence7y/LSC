@@ -18,6 +18,10 @@ dependencies = [
 dev = [
     "pytest>=7.4,<9",
     "pytest-cov>=5.0",
+    # 两个 @pytest.mark.asyncio 用例 + pytest.ini 的 asyncio_default_fixture_loop_scope
+    # 都依赖它；此前只有开发机装了，CI 上直接 "async def functions are not
+    # natively supported"（2026-12-10）。
+    "pytest-asyncio>=0.24,<1",
     "ruff>=0.5",
     "mypy>=1.10",
     "types-psutil>=5.9",
@@ -101,8 +105,24 @@ ignore_missing_imports = true
 
 # CI 的 lint job 不装 numpy/websockets（只为类型检查拉 40MB+ 的编译轮子不值），
 # 沿用 psutil 的既有做法：只忽略"找不到第三方 stub"，不影响我们自己代码的检查。
+#
+# 2026-12-10：把 requirements-ai.txt 的四个包也并进这张表。lint job 从不装它们，
+# 但代码里 import 了 ⇒ mypy 报 import-not-found 把 lint 卡死（9 条）。两条路里
+# 选了"不装依赖"这条：lint 的职责是查我们自己的类型，不该为了四行 import 去
+# 拉 onnxruntime/opencv 的编译轮子（安装量与 CI 时长都是 tens of MB 级）。
+# 代码里的 `# type: ignore[import-untyped]` 保留：本地装了这些包时它们才是
+# 正确的码型，两张口径互不冲突。
 [[tool.mypy.overrides]]
-module = ["numpy", "websockets", "websockets.*", "onnxruntime"]
+module = [
+    "numpy",
+    "websockets",
+    "websockets.*",
+    "onnxruntime",
+    "PIL",
+    "cv2",
+    "rapidocr_onnxruntime",
+    "pyJianYingDraft",
+]
 ignore_missing_imports = true
 
 # ── mypy 债务棘轮（2026-09-18 生成，2026-09-19 收敛；docs/reports/debt-audit-20260918.md §2.1/§11.22）─

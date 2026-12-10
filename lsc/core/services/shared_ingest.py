@@ -23,6 +23,7 @@ from lsc.platforms.failure import FailureKind, classify_failure
 from lsc.platforms.redaction import redact_text
 from lsc.recorder.manifest import ManifestStore, RecordingManifest
 from lsc.utils.coerce import safe_float
+from lsc.utils.ffmpeg_caps import thread_queue_size_input_supported
 from lsc.utils.process_launcher import (
     forget_child,
     kill_process_tree,
@@ -944,7 +945,7 @@ class SharedRoomIngest:
             "-y",
             "-loglevel", "warning",
             "-fflags", "+genpts",
-            "-thread_queue_size", "1024",
+            *self._thread_queue_input_args(),
         ]
         if _uses_signed_http_pipe(self.url, self.network_context):
             command += [
@@ -984,8 +985,17 @@ class SharedRoomIngest:
         ]
         return command
 
-    @staticmethod
-    def _mpegts_pipe_input_args() -> list[str]:
+    def _thread_queue_input_args(self) -> list[str]:
+        """管道输入的排队上限参数，按本机 FFmpeg 能力决定发不发。
+
+        FFmpeg 9 把 `-thread_queue_size` 挪到了 muxer 侧，输入侧带上就是
+        硬错误（详见 lsc/utils/ffmpeg_caps.py）。探测一次、进程内缓存。
+        """
+        if thread_queue_size_input_supported(self._ffmpeg_path()):
+            return ["-thread_queue_size", "1024"]
+        return []
+
+    def _mpegts_pipe_input_args(self) -> list[str]:
         # Live pipe muxers must start reading immediately. Default probesize
         # (5MB) plus +faststart will buffer the entire recording in memory
         # and never create an output file during the 15s startup probe.
@@ -993,7 +1003,7 @@ class SharedRoomIngest:
             "-fflags", "+genpts+discardcorrupt",
             "-probesize", "1000000",
             "-analyzeduration", "2000000",
-            "-thread_queue_size", "1024",
+            *self._thread_queue_input_args(),
             "-f", "mpegts",
             "-i", "pipe:0",
         ]
