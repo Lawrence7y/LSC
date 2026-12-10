@@ -141,8 +141,16 @@ jobs:
           cache: pip
 
       - name: Install FFmpeg (Linux)
+        # 2026-12-10：ubuntu-latest 换成 Ubuntu 26.04 后，`apt-get install -y ffmpeg`
+        # 直接失败（E: Unable to locate package ffmpeg，exit 100）——而 hosted runner
+        # 本来**预装** ffmpeg/ffprobe。所以先看现成的，只有真没有时才去装：
+        # 这样既不受镜像调包影响，也少一次可失败的外部依赖。
         if: runner.os == 'Linux'
         run: |
+          if command -v ffmpeg >/dev/null && command -v ffprobe >/dev/null; then
+            echo "using preinstalled ffmpeg: $(ffmpeg -version | head -1)"
+            exit 0
+          fi
           sudo apt-get update
           sudo apt-get install -y ffmpeg
 
@@ -211,8 +219,14 @@ jobs:
           cache: pip
 
       - name: Install FFmpeg (Linux)
+        # 同 test job：优先用 runner 预装的 ffmpeg（ubuntu-latest 换成 26.04 后
+        # apt 里的 ffmpeg 包已不可用）。
         if: runner.os == 'Linux'
         run: |
+          if command -v ffmpeg >/dev/null && command -v ffprobe >/dev/null; then
+            echo "using preinstalled ffmpeg: $(ffmpeg -version | head -1)"
+            exit 0
+          fi
           sudo apt-get update
           sudo apt-get install -y ffmpeg
 
