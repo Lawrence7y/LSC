@@ -146,7 +146,10 @@ if ($PthFile) {
 }
 
 # Verify Python runs
-& $PythonExe -c "import sys; print(f'Python {sys.version}')" 2>&1 | ForEach-Object { Write-Host "  $_" -ForegroundColor Gray }
+# PS 5.1：`& $exe ... 2>&1 | ...` 会抛 "Cannot activate document in the middle
+# of the pipeline"。先捕获再输出，语义不变（$LASTEXITCODE 仍可用）。
+$captured = & $PythonExe -c "import sys; print(f'Python {sys.version}')" 2>&1
+$captured | ForEach-Object { Write-Host "  $_" -ForegroundColor Gray }
 if ($LASTEXITCODE -ne 0) {
     Write-Err "Python verification failed"
     exit 1
@@ -247,7 +250,10 @@ if ($WithDeps) {
         # 校验：DirectML provider 可用性（打包机必须通过，否则自包含包启动门禁会拒绝启动）
         $PackagesDirLiteral = $PackagesDir.Replace("'", "''")
         $probe = "import sys; sys.path.insert(0, r'$PackagesDirLiteral'); import onnxruntime as ort; p=ort.get_available_providers(); print(p); raise SystemExit(0 if ('DmlExecutionProvider' in p or 'CUDAExecutionProvider' in p) else 42)"
-        & $PythonExe -c $probe 2>&1 | ForEach-Object { Write-Host "  $_" -ForegroundColor Gray }
+        # PS 5.1：`& $exe ... 2>&1 | ...` 会抛 "Cannot activate document in the middle
+        # of the pipeline"。先捕获再输出，语义不变（$LASTEXITCODE 仍可用）。
+        $captured = & $PythonExe -c $probe 2>&1
+        $captured | ForEach-Object { Write-Host "  $_" -ForegroundColor Gray }
         if ($LASTEXITCODE -ne 0) {
             Write-Err "DirectML probe failed on build machine; self-contained build would be rejected by the startup gate"
             exit 1
