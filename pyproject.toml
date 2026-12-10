@@ -1,6 +1,6 @@
 [project]
 name = "lsc"
-version = "1.5.1"
+version = "1.5.2"
 description = "Live Stream Clipper - 多直播间切片系统"
 # D-05（ENG-03）：加版本上限。rapidocr-onnxruntime（OCR 依赖）目前没有 3.13
 # 发行版，3.13 上首次启动必然失败且旧提示会误导成「请检查网络」。

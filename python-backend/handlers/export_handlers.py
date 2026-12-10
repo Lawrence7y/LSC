@@ -394,6 +394,12 @@ async def _process_export_job_impl(job):
         await server.broadcast('clip_failed', {
             'room_id': room_id, 'job_id': job_id, 'error': result['error'] or '导出启动失败',
         })
+        # 启动阶段就失败 ⇒ **没有 worker 在跑**，也就永远不会有人调 on_done。
+        # 再往下去等 done_event 只会把这个 WS 请求悬挂到 6 小时兜底超时：
+        # 前端 await 拿不到响应（表现为"点导出没反应"），而状态表早已是 failed。
+        # 2026-12-10 实测：Python 3.10/3.11 上该请求一直挂到 asyncio.run 收尾阶段，
+        # 让整个 CI 的 windows-3.10/3.11 矩阵卡死数十分钟（两条老矩阵从未跑完）。
+        return
 
     # 兜底超时：on_done 理论上必被调用（ExportWorker.run 已保证 finally 语义），
     # 但任何意外路径都不得让 worker 在 semaphore 槽位内永久挂起——

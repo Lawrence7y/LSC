@@ -15,6 +15,7 @@ worker 取号持 semaphore → `manager.start_export` → `on_done` 回调 →
 from __future__ import annotations
 
 import asyncio
+import inspect
 import os
 import sys
 from types import SimpleNamespace
@@ -239,6 +240,49 @@ def test_start_export_without_clip_id_reports_controller_error(env):
     _, state = asyncio.run(_drive(ctx, expect_status='failed', job_id='j-noclip',
                                   _behavior='no_clip_id'))
     assert state['error'] == '磁盘空间不足'
+
+
+def test_start_failure_returns_without_waiting_for_done_event(env):
+    """启动就失败时，handler 必须**立即返回**，不得去等 on_done。
+
+    2026-12-10 实测：这条路径原先虽然已经把任务状态置成 failed 并广播了
+    clip_failed，却仍然 `await asyncio.wait_for(done_event.wait(), 6*3600)`。
+    而"启动失败"就意味着没有 worker 在跑、永远不会有人触发 on_done ——
+    于是这个 WS 请求被悬挂到 6 小时兜底超时：前端 await 拿不到响应
+    （用户侧表现为"点导出没反应"），Python 3.10/3.11 上还会让
+    `asyncio.run` 的收尾（_cancel_all_tasks）卡在事件循环里，
+    把 CI 的 windows-3.10/3.11 矩阵拖到超时。
+
+    这里用 3 秒上限断言"它真的立刻回来了"：修复前这条会直接被
+    TimeoutError 打断。
+    """
+    # ① 结构守卫：启动失败分支必须在「兜底等待」之前 return。
+    #    （单独跑这条用例时，即使没有 return 也能过 —— 挂起依赖前一个用例留下的
+    #    状态，所以这里直接锁结构，不依赖时序。实测：去掉 return 后整文件在
+    #    Python 3.10 上必挂，加上后 15 passed/1.5s。）
+    source = inspect.getsource(eh._process_export_job_impl)
+    fail_branch = source.index("if result['error']:")
+    wait_line = source.index('await asyncio.wait_for(done_event.wait()')
+    assert 'return' in source[fail_branch:wait_line], (
+        '启动失败分支必须直接 return：那里没有 worker 在跑，永远不会有人调 on_done，'
+        '等下去只会把 WS 请求悬挂到 6 小时兜底超时'
+    )
+
+    # ② 行为守卫：这条请求确实结束了，且状态是 failed（错误来自 controller）。
+    ctx = env
+    ctx['room'].controller = SimpleNamespace(_last_export_error='磁盘空间不足')
+
+    async def scenario():
+        _, state = await asyncio.wait_for(
+            _drive(ctx, expect_status='failed', job_id='j-fast', _behavior='no_clip_id'),
+            timeout=3.0,
+        )
+        return state
+
+    state = asyncio.run(scenario())
+
+    assert state['error'] == '磁盘空间不足'
+    assert eh._get_export_job_states(['j-fast'])[0]['status'] == 'failed'
 
 
 def test_missing_controller_interface_is_humanized(env):
