@@ -70,7 +70,14 @@ class TestExporterIO:
         assert not result.success
         assert "short" in result.error.lower()
 
-    def test_export_ffmpeg_timeout(self, exporter, tmp_path):
+    def test_export_ffmpeg_timeout(self, exporter, tmp_path, monkeypatch):
+        # 这条用例全局 patch 了 subprocess.run，而导出路径会做本机硬件探测
+        # （nvenc/d3d11va 都是起子进程）⇒ 探测会被 mock 连带打断，报的是
+        # "Command 'ffmpeg' timed out" 之类与用例意图无关的错。
+        # 这里把硬解参数钉成空：本用例守的是 FFmpeg 超时的错误处理。
+        import lsc.exporter.clip as clip_mod
+
+        monkeypatch.setattr(clip_mod, "input_hwaccel_args", lambda **kwargs: [])
         dummy = tmp_path / "video.mp4"
         dummy.write_bytes(b"fake")
         with patch('subprocess.run') as mock_run:
@@ -79,7 +86,11 @@ class TestExporterIO:
             assert not result.success
             assert "timed out" in result.error.lower()
 
-    def test_export_ffmpeg_error(self, exporter, tmp_path):
+    def test_export_ffmpeg_error(self, exporter, tmp_path, monkeypatch):
+        # 同上：钉住硬解探测，避免被 patch('subprocess.run') 连带打断。
+        import lsc.exporter.clip as clip_mod
+
+        monkeypatch.setattr(clip_mod, "input_hwaccel_args", lambda **kwargs: [])
         dummy = tmp_path / "video.mp4"
         dummy.write_bytes(b"fake")
         with patch('subprocess.run') as mock_run:

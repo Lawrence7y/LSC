@@ -234,7 +234,12 @@ def test_write_all_under_real_pipe_backpressure_is_exact(monkeypatch, size: int)
     r_fd, w_fd = os.pipe()
     try:
         os.set_blocking(w_fd, False)
-    except OSError as exc:  # 例如 Windows 3.12 之前的匿名管道
+    except (OSError, AttributeError) as exc:
+        # OSError：Windows 3.12 之前的匿名管道不支持非阻塞；
+        # AttributeError：`os.set_blocking` 本身是 Unix 专有（Windows 到 3.12
+        # 的 os 模块才有），CI 的 3.10/3.11 矩阵上直接是 "module 'os' has no
+        # attribute 'set_blocking'"（2026-12-10 实测），与"背压写坏数据"无关，
+        # 必须按平台不支持跳过而不是判红。
         os.close(r_fd)
         os.close(w_fd)
         pytest.skip(f"平台不支持非阻塞匿名管道: {exc}")
