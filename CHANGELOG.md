@@ -1,4 +1,52 @@
 # LSC 直播切片系统 — 更新说明
+## v1.5.2（2026-12-10）
+
+> 这一版主要在把 **CI 修绿、恢复「tag 即发布」**：v1.5.1 是本地构建+本地验证的产物，
+> CI 当时是红的（22 个 Linux / 31 个 Windows 失败 + 两条矩阵永远跑不完）。
+> 顺带修掉了三个真实用户可见的缺陷。验证：pytest 2563 passed / vitest 644 passed /
+> ruff+mypy 全仓 0 错误，CI 六个 Python 矩阵 + 前端三条线全绿。
+
+### 修复（用户可见）
+
+- **没有 D3D11 设备的 Windows 上，切片导出 100% 失败**
+  没有 NVENC 时此前无条件加 `-hwaccel d3d11va`，而核显机 / 远程桌面 / 虚拟机 /
+  驱动异常都会让 FFmpeg 直接报
+  `No device available for decoder: device type d3d11va needed for codec h264`。
+  现在先真实探测 D3D11 设备（`-init_hw_device d3d11va` 跑一帧，按 FFmpeg 路径缓存），
+  不存在就退回纯 CPU 解码。省一点 CPU 不值得拿"能不能导出"去换。
+
+- **导出启动失败时，请求会悬挂最长 6 小时**
+  「启动就失败」（拿不到 clip_id / controller 抛错）时状态早已置为 failed 并广播了
+  `clip_failed`，却仍然去等一个**永远不会到来**的 on_done 回调。前端 await 拿不到响应，
+  用户侧表现就是「点了导出没反应」。现在失败分支直接返回。
+
+- **FFmpeg 9 上录制 / 预览全部起不来**
+  FFmpeg 9 把 `-thread_queue_size` 从 demuxer 侧挪到了 muxer 侧，沿用多年的
+  `-thread_queue_size 1024 -f mpegts -i pipe:0` 变成硬错误
+  （`cannot be applied to input url pipe:0`）。现在改为**真实试跑一次**判断这份二进制
+  能否接受（不解析版本号——版本串形态太多，猜错一次就是录制全灭），不支持就省略该选项。
+
+- **DNS 抖动会把有效直播链接判成「无法解析」**
+  平台识别（`can_handle`）此前会真的查 DNS：域名一时解析不出来就没人接手，
+  `parse_stream` 返回 `platform="unknown"`；候选过滤同理会把候选全丢光，
+  报成「未找到可用的直播流候选」（用户读到的是"主播没开播"）。
+  现在识别阶段**绝不查 DNS**，解析/候选阶段 DNS 失败不再判死；
+  内网 / 回环 / 云元数据地址仍然一律拒绝，连接前的 SSRF 校验口径不变。
+
+- **《会话校验器》在非 UTF-8 控制台上自杀**
+  `verify_live_session.py` 输出中文，Windows 控制台按 cp1252/cp936 编码时抛
+  `UnicodeEncodeError` 并以 1 退出 —— 只读校验工具因此报「不通过」，与被检查的会话无关。
+
+### 工程
+
+- CI：test job 补装 `requirements-ai.txt`（10 个用例真实依赖 `cv2`）与 `pytest-asyncio`；
+  lint job 的 mypy 在 Linux 上的跨平台问题收口；ubuntu 补装 rollup/esbuild 的 Linux 原生包
+  （`npm/cli#4828`）。
+- 新增守卫测试：DNS 韧性（9 项）、导出失败分支不等待 on_done、D3D11 能力门、
+  `-thread_queue_size` 能力探测。
+- 测试不再依赖宿主硬件：编码器回退用例钉住可用性探测。
+- 修掉 `git add -A` 会把临时目录/wheel 一并提交的坑（.gitignore 补齐）。
+
 ## v1.5.1（2026-12-10）
 
 ### 安装体验

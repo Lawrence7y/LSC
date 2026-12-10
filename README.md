@@ -2,7 +2,7 @@
 
 > 多直播间**录制 + 切片**一体化工具 —— 同时录制多视角直播，跨房间同步预览，一键标记、对齐、批量导出精彩片段。
 
-![version](https://img.shields.io/badge/version-1.5.1-31B3AE)
+![version](https://img.shields.io/badge/version-1.5.2-31B3AE)
 ![platform](https://img.shields.io/badge/platform-Windows%2010%2F11-0078D6)
 [![Microsoft Store](https://get.microsoft.com/images/en-us/dark.svg)](https://apps.microsoft.com/detail/9NQWM5KPRWF1)
 ![license](https://img.shields.io/badge/license-GPL%20v2-blue)
@@ -69,10 +69,10 @@
 
 | 验证项 | 结果 |
 | :--- | :--- |
-| Python 测试套件 | **2548 passed / 0 failed** |
-| 前端单测（vitest） | **644 passed / 52 个文件** |
+| Python 测试套件 | **2563 passed / 0 failed**（CI 上 ubuntu + windows × Python 3.10/3.11/3.12 六个矩阵全绿） |
+| 前端单测（vitest） | **644 passed / 52 个文件**（ubuntu + windows 双绿） |
 | 类型检查（渲染层 + Electron 主进程） | **0 error** |
-| 静态检查（ruff / mypy） | 全通过 / 104 文件无错 |
+| 静态检查（ruff / mypy） | 全通过 / 105 文件无错（mypy 在 Linux 与 Windows 两个平台口径下均 0 错误） |
 | 后端功能端到端（本地 2 路测试流） | **71 项检查全通过**：录制 → 音频对齐（实测 3.400s，误差 <1ms）→ 时间轴 → 切片 → 导出 |
 | 真实抖音直播间 | 解析 → 连接 → 录制 **通过**（44.5s / 105.7MB / h264 1080p + AAC，抽帧解码正常） |
 | 自包含安装包 | 静默安装 172s、无联网依赖、剥离环境变量后后端正常起 WS |
