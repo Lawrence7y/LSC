@@ -239,13 +239,9 @@ _AI_DEPS = [
 ]
 
 # 解释器版本窗口（D-05 / ENG-03），与 pyproject.toml 的 requires-python 同源。
-#
-# 2026-12-10 更新（BUG-01 关闭）：上界从 3.13 抬到 3.14。
-# 原上界的理由是「rapidocr-onnxruntime 没有 3.13 发行版」——实测 1.4.4 在
-# Python 3.13.15 上可装可 import（opencv-python-headless / onnxruntime 同样），
-# 该理由已失效。现在保留上界只是「3.14 还没跑过完整矩阵」，不是已知不可用。
+# 上界存在的理由：rapidocr-onnxruntime 目前没有 3.13 发行版，3.13 上安装必然失败。
 _SUPPORTED_PYTHON_MIN = (3, 10)
-_SUPPORTED_PYTHON_MAX_EXCLUSIVE = (3, 14)
+_SUPPORTED_PYTHON_MAX_EXCLUSIVE = (3, 13)
 
 
 def _version_tuple(version_info: Sequence[int] | None) -> tuple[int, ...]:

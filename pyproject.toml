@@ -2,12 +2,10 @@
 name = "lsc"
 version = "1.5.2"
 description = "Live Stream Clipper - 多直播间切片系统"
-# 版本窗口。上界仍然存在，但**不再因为 OCR 依赖**：
-# BUG-01 原定的理由是「rapidocr-onnxruntime 没有 3.13 发行版」——
-# 2026-12-10 实测 rapidocr-onnxruntime 1.4.4 + opencv-python-headless + onnxruntime
-# 在 Python 3.13.15 上**可装可 import**，该理由已失效，3.13 因此放开。
-# 现在的上界只是「没验证过」：3.14 尚未跑过完整测试矩阵，等 CI 加上 3.14 档再放开。
-requires-python = ">=3.10,<3.14"
+# D-05（ENG-03）：加版本上限。rapidocr-onnxruntime（OCR 依赖）目前没有 3.13
+# 发行版，3.13 上首次启动必然失败且旧提示会误导成「请检查网络」。
+# 中期升级 OCR 依赖后再放开。
+requires-python = ">=3.10,<3.13"
 # 开发仍推荐 `pip install -r requirements.txt`
 dependencies = [
     "numpy>=1.24,<3",
