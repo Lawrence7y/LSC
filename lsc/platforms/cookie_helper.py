@@ -64,6 +64,16 @@ class _DataBlob(ctypes.Structure):
     ]
 
 
+def _last_error() -> int:
+    """取 Win32 最后错误码；非 Windows 返回 0（`ctypes.GetLastError` 是 Windows 专有）。
+
+    mypy 在 Linux 上会对 `ctypes.GetLastError` 报 attr-defined（CI lint 就跑在 ubuntu），
+    这次一起修掉：统一走 getattr 兜底。
+    """
+    getter = getattr(ctypes, "GetLastError", None)
+    return int(getter()) if callable(getter) else 0
+
+
 def _dpapi_libraries() -> tuple[ctypes.CDLL, ctypes.CDLL]:
     """取 crypt32/kernel32 句柄；非 Windows 或库缺失时抛 OSError。"""
     if sys.platform != "win32":
@@ -90,7 +100,7 @@ def _dpapi_protect(data: bytes, description: str = "LSC_COOKIE") -> bytes:
         ctypes.byref(blob_out),
     )
     if not ok:
-        raise OSError(f"CryptProtectData failed (err={ctypes.GetLastError()})")
+        raise OSError(f"CryptProtectData failed (err={_last_error()})")
     try:
         return ctypes.string_at(blob_out.pbData, blob_out.cbData)
     finally:
@@ -114,7 +124,7 @@ def _dpapi_unprotect(blob: bytes) -> bytes:
         ctypes.byref(blob_out),
     )
     if not ok:
-        raise OSError(f"CryptUnprotectData failed (err={ctypes.GetLastError()})")
+        raise OSError(f"CryptUnprotectData failed (err={_last_error()})")
     try:
         return ctypes.string_at(blob_out.pbData, blob_out.cbData)
     finally:

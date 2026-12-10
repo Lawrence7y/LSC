@@ -1,6 +1,17 @@
 # Build directories
 build/
 */build/
+# 但 electron-builder 的配置目录必须入库：package.json 的 nsis.include 指向它，
+# 缺文件时干净克隆/CI 的 NSIS 打包会直接失败（历史 release 其实是本机构建产物）。
+# 证书私钥（cert.pfx/cert.cer）仍保持忽略。
+!lsc-electron/build/
+!lsc-electron/build/installer.nsh
+!lsc-electron/build/msix.config.json
+!lsc-electron/build/appx/
+!lsc-electron/build/appx/**
+# 证书私钥/公开证书属本机签名材料，不入库
+lsc-electron/build/cert.pfx
+lsc-electron/build/cert.cer
 */*/build/
 CMakeFiles/
 CMakeCache.txt
