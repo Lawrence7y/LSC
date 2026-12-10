@@ -113,8 +113,18 @@ def _resolve_and_check(
     return True, "", "ok"
 
 
-def validate_public_url(url: str) -> tuple[bool, str]:
-    """Reject local, loopback, link-local and cloud metadata targets."""
+def validate_url_syntax(url: str) -> tuple[bool, str]:
+    """只查协议/主机形态与**字面**地址的校验，**绝不做 DNS**。
+
+    给「平台识别」（can_handle）这类不该依赖网络状态的场景用。
+    2026-12-10 CI 实测：CI 里 cdn.example.com 不解析 ⇒ DirectAdapter.can_handle
+    直接 False ⇒ registry 扫完整张表都无人接手 ⇒ 平台变 unknown。也就是说
+    **一次 DNS 抖动就能让所有直链被判成"不认识的平台"**，用户侧表现为
+    「链接无效/无法解析」，与真实原因无关。
+
+    这里只回答「这串 URL 在语法上是不是一个公网 http(s) 目标」；
+    真正的 SSRF 防护仍在连接前一步的 validate_public_url 执行。
+    """
     parsed = urlparse((url or "").strip())
     if parsed.scheme not in {"http", "https"} or not parsed.hostname:
         return False, "仅支持 http/https 公网地址"
@@ -126,17 +136,64 @@ def validate_public_url(url: str) -> tuple[bool, str]:
     try:
         address = ipaddress.ip_address(hostname)
     except ValueError:
-        safe, reason, kind = _resolve_and_check(hostname)
-        if safe:
-            return True, ""
-        if kind == "private" and _dev_allow_private():
-            return True, ""
-        return False, reason
+        # 域名：语法合格即可，解析留给连接时。
+        return True, ""
     if _is_safe_address(address):
         return True, ""
     if _dev_allow_private():
         return True, ""
     return False, "禁止访问本地、内网、链路本地或云元数据地址"
+
+
+def validate_stream_candidate(url: str) -> tuple[bool, str]:
+    """候选流地址校验：**DNS 解析失败不判不安全**。
+
+    与 validate_public_url 只差一处：解析失败时放行（记 DEBUG）。
+    内网/回环/链路本地/元数据**仍然一律拒绝** —— 那与 DNS 是否可用无关，
+    SSRF 防护不打折；放行的只是"现在解析不出来"这一种情况，真实连通性
+    由 probe / FFmpeg 的实际连接去回答。
+
+    为什么需要它：候选过滤发生在解析阶段，DNS 抖动一次就会把所有候选
+    丢光，上层报成 NO_STREAM_CANDIDATE（用户读到的是"未找到可用的
+    直播流候选"，等价于"主播没开播"），把网络故障伪装成业务状态。
+    """
+    parsed = urlparse((url or "").strip())
+    safe, reason = validate_url_syntax(url)
+    if not safe:
+        return False, reason
+    hostname = (parsed.hostname or "").rstrip(".").lower()
+    try:
+        ipaddress.ip_address(hostname)
+    except ValueError:
+        ok, reason, kind = _resolve_and_check(hostname)
+        if ok:
+            return True, ""
+        if kind == "dns_error":
+            _logger.debug("候选域名暂不可解析，放行交给连接期判定: %s", hostname)
+            return True, ""
+        if kind == "private" and _dev_allow_private():
+            return True, ""
+        return False, reason
+    return True, ""
+
+
+def validate_public_url(url: str) -> tuple[bool, str]:
+    """Reject local, loopback, link-local and cloud metadata targets."""
+    parsed = urlparse((url or "").strip())
+    safe, reason = validate_url_syntax(url)
+    if not safe:
+        return False, reason
+    hostname = (parsed.hostname or "").rstrip(".").lower()
+    try:
+        ipaddress.ip_address(hostname)
+    except ValueError:
+        ok, reason, kind = _resolve_and_check(hostname)
+        if ok:
+            return True, ""
+        if kind == "private" and _dev_allow_private():
+            return True, ""
+        return False, reason
+    return True, ""
 
 
 class _NoRedirectHandler(HTTPRedirectHandler):
@@ -268,4 +325,10 @@ def resolve_redirect_target(
         current = urljoin(current, location)
     return "", "redirect chain exceeded safety limit"
 
-__all__ = ["validate_public_url", "validate_redirect_chain", "resolve_redirect_target"]
+__all__ = [
+    "resolve_redirect_target",
+    "validate_public_url",
+    "validate_redirect_chain",
+    "validate_stream_candidate",
+    "validate_url_syntax",
+]
