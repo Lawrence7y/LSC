@@ -41,18 +41,32 @@ export function getLocale(): Locale {
   return currentLocale
 }
 
+/**
+ * 把当前语言同步到 `<html lang>`（UI-15）。
+ *
+ * 单独抽出来是因为它必须能在「语言没变」时也生效：`main.tsx` 启动时调用的是
+ * `setLocale(getLocale())`（同一个值），而 setLocale 对同值会提前 return ——
+ * 旧实现把 lang 写在 early-return **之后**，于是 `index.html` 的静态 lang
+ * 永远不会被运行时的真实语言纠正：英文用户拿到中文 lang、中文用户拿到 en，
+ * 屏幕阅读器按错误语言选发音，浏览器翻译条也会误判页面语言。
+ */
+export function applyDocumentLang(locale: Locale = currentLocale): void {
+  try {
+    document.documentElement.lang = locale === 'zh-CN' ? 'zh-CN' : 'en'
+  } catch {
+    // 非浏览器环境忽略
+  }
+}
+
 export function setLocale(locale: Locale): void {
+  // lang 必须无条件同步（含「同值」调用），见 applyDocumentLang 注释
+  applyDocumentLang(locale)
   if (locale === currentLocale) return
   currentLocale = locale
   try {
     localStorage.setItem(STORAGE_KEY, locale)
   } catch {
     // 忽略持久化失败
-  }
-  try {
-    document.documentElement.lang = locale === 'zh-CN' ? 'zh-CN' : 'en'
-  } catch {
-    // 非浏览器环境忽略
   }
   listeners.forEach((l) => l())
 }

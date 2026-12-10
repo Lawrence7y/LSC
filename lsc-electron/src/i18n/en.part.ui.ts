@@ -50,7 +50,7 @@ export const enPartUi: Record<string, string> = {
   '把直播间链接粘贴到房间区上方的输入框，支持抖音、B站、虎牙等多平台；一行一个，最多一次添加 12 路。': 'Paste live room URLs into the input above the room grid. Supports Douyin, Bilibili, Huya and more — one per line, up to 12 at once.',
   '回车直接添加，Shift + 回车换行输入下一条。': 'Enter adds immediately; Shift + Enter starts a new line.',
   '开启预览与录制': 'Enable preview & recording',
-  '在房间卡片上开启预览实时观看，点击录制按钮保存原始流。录制是后续切片的前提。': 'Turn on preview on a room card to watch live, and hit record to save the raw stream. Recording is required before clipping.',
+  '在房间卡片上开启预览并开始录制，随后就可以切片。首次使用默认直拷，可在录制时选择其他编码器。': 'Start preview and recording from a room card before making clips. New installations default to stream copy. You can choose another encoder when starting a recording.',
   '快捷键 R 可一键开始/停止录制。': 'Press R to start/stop recording.',
   '多房间先对齐': 'Align multi-room first',
   '监看多路同一场比赛时，选中房间后点「一键对齐」：并行比对各路声音建立公共时间轴，各路切片才能同步对齐。未对齐时只能单路切片。': 'Watching the same match on several rooms? Select them and hit Align: it cross-correlates audio to build a common timeline so clips stay in sync across rooms. Without alignment you can only clip a single room.',
@@ -273,4 +273,27 @@ export const enPartUi: Record<string, string> = {
   '降级': 'Degraded',
   '异常': 'Abnormal',
   '正常': 'Normal',
+
+  // ── 启动页依赖失败分类与降级模式（BUG-01 / UI-19）──
+  '首次使用需要下载运行依赖（OCR / 分析组件），请耐心等待':
+    'Runtime components need to be downloaded on first use (OCR / analysis). Please wait.',
+  '跳过（部分功能不可用）后仍可使用：': 'After skipping (some features unavailable), you can still use:',
+  '核心依赖已就绪，OCR / AI 分析等可选依赖尚未安装': 'Core dependencies are ready; optional OCR / AI analysis packages are not installed yet',
+  '硬件编码器': 'Hardware encoders',
+  'NVIDIA / Intel / AMD 显卡的视频硬件编码支持': 'GPU video encoding support for NVIDIA / Intel / AMD',
+  'FFmpeg 未就绪': 'FFmpeg not ready',
+  '待检测': 'Not detected yet',
+  '不可用（将使用 {actual}）': 'Unavailable (will use {actual})',
+  '缺少的 OCR / AI 分析依赖可稍后在设置中重试安装。':
+    'Missing OCR / AI analysis components can be installed later from Settings.',
+  '当前 Python {version} 暂不支持，请使用 3.10–3.12':
+    'Python {version} is not supported yet; please use 3.10–3.12',
+  '当前 Python 版本暂不支持，请使用 3.10–3.12':
+    'This Python version is not supported yet; please use 3.10–3.12',
+  '录制': 'Recording',
+  '预览': 'Preview',
+  '对齐': 'Alignment',
+  'OCR / AI 分析': 'OCR / AI analysis',
+  '可用': 'Available',
+  '未安装': 'Not installed',
 }

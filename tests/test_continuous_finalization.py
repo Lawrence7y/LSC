@@ -47,13 +47,9 @@ def test_full_rescan_only_for_empty_coverage_or_explicit_force() -> None:
         last_analyzed=3174.9,
         coverage_ranges=[(0.0, 1200.0), (1300.0, 3174.9)],
     )
-    # A failed window does not discard already covered history either.
-    assert not finalization_requires_full_rescan(
-        final_duration=100.0,
-        last_analyzed=100.0,
-        coverage_ranges=[(0.0, 100.0)],
-        scan_error=True,
-    )
+    # A failed window does not discard already covered history either: the
+    # function deliberately takes no scan_error flag (removed as dead), so
+    # coverage alone decides.
     assert not finalization_requires_full_rescan(
         final_duration=100.0,
         last_analyzed=100.0,

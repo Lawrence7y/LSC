@@ -12,7 +12,7 @@
 
 ## 2. 现状架构
 
-系统支持两种预览/录制架构（CLAUDE.md §7.3），由 `shared_ingest_enabled` 控制：
+系统支持两种预览/录制架构（CLAUDE.md §7.3，S-20 迁移后为 §5.4），由 `shared_ingest_enabled` 控制：
 
 ### 2.1 独立双进程（默认，`shared_ingest_enabled=False`）
 

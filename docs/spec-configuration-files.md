@@ -1,6 +1,6 @@
 # 配置文件规范（LSC）
 
-> **权威参考**：本规范以代码实际实现为准（`python-backend/persistence.py`、`python-backend/handlers/room_handler.py`、`lsc/config.py`），与 `CLAUDE.md` 第 3 章的差异在 §6 列出。
+> **权威参考**：本规范以代码实际实现为准（`python-backend/persistence.py`、`python-backend/handlers/room_handler.py`、`lsc/config.py`），与 `CLAUDE.md` 第 3 章的差异在 §6 列出。（S-20 迁移：旧「第 3 章」现为 `CLAUDE.md` §3，内容不变。）
 > 修改任何持久化字段时，必须同步更新前端类型（`lsc-electron/src/types/index.ts` 的 `RecordSettings`/`AppSettings`）与本文件。
 
 ---
@@ -114,14 +114,19 @@ content_offset, align_group_id, category, preview_epoch_id, recording_id
 ## 5. lsc_config.json（LscConfig 覆盖，手工编辑）
 
 - 位置：项目根（可被 `LSC_CONFIG_PATH` 覆盖）。
-- **仅允许 11 个键**（`lsc/config.py:282-295`），类型不匹配跳过并告警：
+- **键白名单在 `lsc/config.py` `_load_config_overrides()`**，类型不匹配跳过并告警：
 
 ```
 ffmpeg_path, ffprobe_path, output_path, output_dir,
 shared_ingest_enabled, shared_ingest_preview_queue_bytes,
 shared_ingest_preview_drop_policy, shared_ingest_preview_crf,
-shared_ingest_preview_preset, max_rooms, max_concurrent_previews
+shared_ingest_preview_preset, shared_ingest_preview_copy,
+max_rooms, max_concurrent_previews
 ```
+
+| 键 | 类型 | 默认 | 合法值 | 说明 |
+| :--- | :--- | :--- | :--- | :--- |
+| `shared_ingest_preview_copy` | bool | `true` | `true`/`false` | 预览视频直通：**上游源编码经 TS PMT 确认是 H.264 且本次预览不缩放**时预览 sink 用 `-c:v copy` 免转码（BUG-07）；其余情况一律转码。置 `false` = 强制回到全转码（某平台怪流出不了首帧时的回退开关）。本 ingest 内 copy sink 异常退出/停滞会自动降级为转码，不需手工干预 |
 
 - 运行时 `LscConfig` 默认（`lsc/config.py:204-231`）：`shared_ingest_enabled=False`、`shared_ingest_preview_queue_bytes=2MB`、`drop_policy="drop_oldest"`、`preview_crf=23`、`preview_preset="veryfast"`、`max_rooms=12`、`max_concurrent_previews=4`、`output_path=~/LSC/recordings`。
 - ⚠️ **与 settings.json 的关系**：`shared_ingest_enabled` 是交集键——UI 保存时经 `_apply_shared_ingest_from_settings`（`room_handler.py:2339-2354`）覆盖运行时值，**以 settings.json 为准**。若两份文件值不一致，运行时以最近一次 UI 保存为准。

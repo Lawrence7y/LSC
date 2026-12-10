@@ -40,7 +40,7 @@ export function Onboarding() {
     {
       icon: <VideoCameraOutlined />,
       title: t('开启预览与录制'),
-      desc: t('在房间卡片上开启预览实时观看，点击录制按钮保存原始流。录制是后续切片的前提。'),
+      desc: t('在房间卡片上开启预览并开始录制，随后就可以切片。首次使用默认直拷，可在录制时选择其他编码器。'),
       hint: t('快捷键 R 可一键开始/停止录制。'),
     },
     {

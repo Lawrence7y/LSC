@@ -1,7 +1,7 @@
 import React from 'react'
 import ReactDOM from 'react-dom/client'
 import App from './App'
-import { getLocale, setLocale } from './i18n'
+import { applyDocumentLang, getLocale, setLocale } from './i18n'
 import { useAppStore } from './store/appStore'
 import { installIslandMessageBridge } from './services/notificationBridge'
 import './styles/global.css'
@@ -24,8 +24,11 @@ window.addEventListener('unhandledrejection', (e) => {
 // 调试标记：确认 React 已挂载
 console.log('[main.tsx] React mounting, root element:', document.getElementById('root'))
 
-// 初始化 html lang 属性与窗口标题（语言偏好可能早于 React 挂载）
+// 初始化 html lang 属性与窗口标题（语言偏好可能早于 React 挂载）。
+// applyDocumentLang 必须显式调用：setLocale(同一个值) 会提前 return，
+// 光靠它无法把 index.html 的静态 lang 纠正成运行时真实语言（UI-15）。
 try {
+  applyDocumentLang(getLocale())
   setLocale(getLocale())
 } catch {
   // 非浏览器环境忽略

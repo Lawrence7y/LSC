@@ -12,7 +12,7 @@ import {
   MoreOutlined,
 } from '@ant-design/icons'
 import { ClipSegment } from '@/types'
-import { formatTime } from '@/utils/time'
+import { formatDuration, formatTime } from '@/utils/time'
 import { formatClipHoverTitle } from '@/utils/clipNaming'
 import {
   canExportOrConfirmExport,
@@ -68,14 +68,6 @@ interface ClipListProps {
   onDeleteMany?: (clipIds: string[]) => void
   onClearExported?: () => void
 }
-
-function formatDuration(seconds: number): string {
-  const m = Math.floor(seconds / 60)
-  const s = Math.floor(seconds % 60)
-  if (m > 0) return `${m}:${s.toString().padStart(2, '0')}`
-  return `0:${s.toString().padStart(2, '0')}`
-}
-
 
 /**
  * 判定切片来源：区分持续分析产出还是手动切片
@@ -282,6 +274,7 @@ export function ClipList({ clips, onDelete, onExport, onExportMany, onOpenFile, 
                       size="small"
                       className="act-warn"
                       icon={<CheckOutlined />}
+                      aria-label={t('确认当前边界')}
                       onClick={() => onConfirmClip(clip)}
                     />
                   </span>
@@ -297,6 +290,7 @@ export function ClipList({ clips, onDelete, onExport, onExportMany, onOpenFile, 
                     className={clip.export_status === 'failed' ? '' : 'act-primary'}
                     type={clip.export_status === 'failed' ? 'text' : 'primary'}
                     icon={clip.export_status === 'failed' ? <ReloadOutlined /> : <ExportOutlined />}
+                    aria-label={clip.export_status === 'failed' ? t('重新导出') : t('导出')}
                     onClick={() => onExport(clip)}
                   />
                 </Tooltip>
@@ -307,6 +301,7 @@ export function ClipList({ clips, onDelete, onExport, onExportMany, onOpenFile, 
                     type="text"
                     size="small"
                     icon={<CloseOutlined />}
+                    aria-label={t('取消导出')}
                     danger
                     onClick={() => { if (clip.job_id) onCancelExport(clip.job_id) }}
                   />
@@ -319,6 +314,7 @@ export function ClipList({ clips, onDelete, onExport, onExportMany, onOpenFile, 
                       type="text"
                       size="small"
                       icon={<FolderOpenOutlined />}
+                      aria-label={t('打开文件')}
                       onClick={() => onOpenFile?.(clip.outputPath!)}
                     />
                   </Tooltip>
@@ -327,6 +323,7 @@ export function ClipList({ clips, onDelete, onExport, onExportMany, onOpenFile, 
                       type="text"
                       size="small"
                       icon={<FolderOutlined />}
+                      aria-label={t('打开目录')}
                       onClick={() => onOpenFolder?.(clip.outputPath!)}
                     />
                   </Tooltip>
@@ -337,6 +334,7 @@ export function ClipList({ clips, onDelete, onExport, onExportMany, onOpenFile, 
                   type="text"
                   size="small"
                   icon={<DeleteOutlined />}
+                  aria-label={t('删除')}
                   danger={!isExporting}
                   disabled={isExporting}
                   onClick={() => onDelete(clipId)}
@@ -404,7 +402,7 @@ export function ClipList({ clips, onDelete, onExport, onExportMany, onOpenFile, 
                 ],
               }}
             >
-              <Button type="text" size="small" icon={<MoreOutlined />} title={t('批量操作')} />
+              <Button type="text" size="small" icon={<MoreOutlined />} aria-label={t('批量操作')} title={t('批量操作')} />
             </Dropdown>
           </span>
         </span>

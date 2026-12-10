@@ -147,12 +147,16 @@ def register_recording_handlers(
             return value if value in allowed else default
 
         output_dir = expand_user_path(settings.get('output_dir', os.path.join(os.path.expanduser('~'), 'LSC', 'output')))
+        # PR-2.3 / BUG-06 / S-14：缺省值跟随 settings 默认（新安装 = `copy` 原画直拷）。
+        # 这里**只取 settings 的值**，不在 handler 里再写死一个编码器 id ——
+        # 写死过 `h264_nvenc` 的这份默认值，正是"无 N 卡时静默重编码、UI 仍显示 NVIDIA"
+        # 的来源之一（BUG-06）。
         encoder = _spec_choice(
             'encoder',
-            settings.get('encoder', 'h264_nvenc'),
+            settings.get('encoder', 'copy'),
             {
                 'h264_nvenc', 'hevc_nvenc', 'h264_qsv', 'h264_amf',
-                'libx264', 'libx265', 'copy',
+                'libx264', 'libx265', 'copy', 'auto',
                 'H.264 NVENC', 'H.265 NVENC', 'H.264 CPU', 'H.265 CPU', 'Copy',
             },
         )
@@ -347,6 +351,98 @@ def register_recording_handlers(
             'dvr_output_path': getattr(room, 'dvr_output_path', '') if room else '',
             'recording_id': getattr(room, 'recording_id', '') if room else '',
             'finalization_state': 'completed' if success else 'error',
+        }
+
+    # ── REC-01：批量停止 ────────────────────────────────────────────────────
+    # 前端批量停止此前是"发 N 条 stop_recording"。WS 单连接逐条 await
+    # （server.py 的 ``async for message: await dispatch(message)``），而每条
+    # handler 又 await 一次 ``manager.call``，stop 的阻塞段就在编排线程上跑
+    # ⇒ N 条消息必然排队。实测 6 房 × 100ms：6 条独立消息 594ms，
+    # 1 条批量消息 203ms。
+    # 本 handler 只发**一条**消息，把并发等待交给 stop_recordings 内部
+    # （阻塞段投 worker 池、上界 _BATCH_STOP_MAX_CONCURRENCY）。
+
+    @server.on('stop_recordings')
+    async def handle_stop_recordings(data):
+        """批量停止多个房间的录制（REC-01）。
+
+        与 ``stop_recording`` 的关系：**逐房语义完全复用**同一个
+        ``RoomOrchestrator._stop_recording_body``（三层验证 / 定稿 / 状态翻转），
+        本 handler 只负责批量编排、超时兜底与逐房结果汇总。
+
+        部分失败不中断其余：每房结果独立返回；未在录制 / 房间不存在的房间
+        按 ``success=False` 如实返回，不伪造成功。
+        """
+        raw_ids = data.get('room_ids')
+        if not isinstance(raw_ids, list):
+            return {'success': False, 'error': 'room_ids is required (list)'}
+        room_ids = [str(item).strip() for item in raw_ids if str(item or '').strip()]
+        # 去重保序：前端可能因 room 快照重复而带重复 id。
+        # dict.fromkeys 保序去重，比 "seen 集合 + 列表推导借 add() 副作用" 更直白，
+        # 也避免 mypy func-returns-value（set.add 只返回 None）。
+        room_ids = list(dict.fromkeys(room_ids))
+        if not room_ids:
+            return {'success': False, 'error': 'room_ids is empty', 'results': {}}
+        _log.info("批量停止录制: rooms=%d", len(room_ids))
+
+        def _stop_all() -> dict[str, bool]:
+            # 显式收窄：manager 的注入类型较宽，stop_recordings 的返回值在这里
+            # 必须是 {room_id: bool}（mypy no-any-return）。
+            return dict(manager.stop_recordings(room_ids))
+
+        try:
+            results = await asyncio.get_running_loop().run_in_executor(
+                bridge_executor, _stop_all,
+            )
+        except Exception as exc:
+            _log.error("批量停止录制异常: rooms=%d, error=%s", len(room_ids), exc)
+            # 超时/异常 ≠ 未执行（CLAUDE.md §2.1）。逐房回查真实状态再回答，
+            # 只有"确实还在录"才算失败 —— 与单路 stop_recording 同一口径。
+            stopped = await asyncio.gather(*(
+                wait_recording_stopped(
+                    lambda rid: read_room_recording_status(manager, rid),
+                    rid,
+                    executor=bridge_executor,
+                )
+                for rid in room_ids
+            ))
+            results = {rid: bool(ok) for rid, ok in zip(room_ids, stopped, strict=True)}
+            if not all(results.values()):
+                broadcast_rooms()
+                failed = [rid for rid, ok in results.items() if not ok]
+                return {
+                    'success': False,
+                    'error': humanize_error(str(exc)),
+                    'results': results,
+                    'failed_room_ids': failed,
+                }
+
+        # 与单路一致：更新录制历史（每房找最后一条未收尾记录补 end_time）
+        with recording_history_lock:
+            for room_id in room_ids:
+                if not results.get(room_id):
+                    continue
+                for record in reversed(recording_history):
+                    if record.get('room_id') == room_id and 'end_time' not in record:
+                        record['end_time'] = datetime.now().isoformat()
+                        start = datetime.fromisoformat(record['start_time'])
+                        end = datetime.fromisoformat(record['end_time'])
+                        duration = (end - start).total_seconds()
+                        record['duration'] = f"{int(duration // 3600):02d}:{int((duration % 3600) // 60):02d}:{int(duration % 60):02d}"
+                        break
+            save_recording_history(recording_history)
+
+        broadcast_rooms()
+        failed = [rid for rid in room_ids if not results.get(rid)]
+        _log.info(
+            "批量停止录制完成: rooms=%d, ok=%d, failed=%d",
+            len(room_ids), len(room_ids) - len(failed), len(failed),
+        )
+        return {
+            'success': not failed,
+            'results': results,
+            'failed_room_ids': failed,
+            'finalization_state': 'completed' if not failed else 'partial',
         }
 
     @server.on('repair_recording')

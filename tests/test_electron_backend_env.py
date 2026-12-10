@@ -16,6 +16,13 @@ def test_electron_passes_valorant_runtime_env_to_backend() -> None:
     assert "LSC_VALORANT_BROADCAST_MODEL_DIR" in safe_env
 
 
+def test_electron_forwards_private_test_urls_only_in_development() -> None:
+    source = (ROOT / "lsc-electron/electron/main.ts").read_text(encoding="utf-8")
+    safe_env = source.split("const safeEnv", 1)[1].split("backendProcess = spawn", 1)[0]
+    assert "!app.isPackaged && process.env.LSC_DEV_ALLOW_PRIVATE_URLS === '1'" in safe_env
+    assert "? { LSC_DEV_ALLOW_PRIVATE_URLS: '1' }" in safe_env
+
+
 def test_broadcast_mode_shadow_env_is_read_by_backend() -> None:
     """白名单透传的开关名必须与后端读取的环境变量名一致（防改名后失联）。"""
     backend = (ROOT / "lsc/analyzer/valorant_ocr_rounds.py").read_text(encoding="utf-8")

@@ -58,6 +58,7 @@ class FakeController:
 class EventCollector:
     def __init__(self) -> None:
         self.events: list[tuple[str, tuple]] = []
+        self.room_id = ""
         self._lock = threading.Lock()
 
     def record(self, name: str, *args) -> None:
@@ -127,6 +128,7 @@ def _run_orchestrator_scenario(monkeypatch, tmp_path) -> EventCollector:
     try:
         room = orch.add_room(ROOM_URL)
         assert room is not None
+        collector.room_id = room.room_id
 
         assert orch.connect_room(room.room_id, async_mode=True) is True
         connect_args = collector.wait_for(
@@ -160,7 +162,18 @@ def test_orchestrator_event_sequence(monkeypatch, tmp_path) -> None:
     assert "room_connect_finished" in names
     assert names.index("room_connect_finished") < names.index("global_tick")
 
-    assert collector.counts().get("recording_stopped", 0) == 0
+    # 管理端主动停录**必须**广播一次 recording_stopped（REC-01，2026-11-28）：
+    # 前端 useWebSocket 只在该事件里收回 is_recording；此前批量/单路停止都不
+    # 广播，房间卡片就一直停在「录制中」。这里同时锁"只广播一次"——重复广播会
+    # 让前端重复更新、重复提示。
+    stopped = [
+        args for name, args in collector.events if name == "recording_stopped"
+    ]
+    assert len(stopped) == 1, stopped
+    room_id, reason, message = stopped[0]
+    assert room_id == collector.room_id
+    assert reason == "manager_stop"
+    assert message == ""
 
     ticks = _tick_signature(collector)
     assert ticks["global_tick"] == TICK_COUNT

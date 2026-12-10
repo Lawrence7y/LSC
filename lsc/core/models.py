@@ -223,7 +223,7 @@ class ExportOptions:
     使用 dataclass 而非直接传 dict，便于类型检查和重构。
     """
 
-    codec: str = "h264_nvenc"  # 视频编码器（默认优先 NVENC）
+    codec: str = "auto"  # 视频编码器；"auto" 表示由本机能力探测决定（见 lsc.utils.encoder_caps）
     crf: int = 23  # 恒定质量因子（18-28 为常用范围，越小质量越高）
     preset: str = "medium"  # 编码预设（影响编码速度与压缩率）
     audio_bitrate: str = "128k"  # 音频码率

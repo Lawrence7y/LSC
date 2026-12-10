@@ -25,9 +25,32 @@ from lsc.platforms.capabilities import get_platform_capabilities
 from lsc.platforms.models import ProbeResult, ResolveResult, StreamCandidate
 from lsc.platforms.resolver import probe_candidates
 
+# 验收 CLI 已移出运行时目录：scripts/platform_acceptance.py → tools/platform_acceptance/。
+# 这里按文件路径加载，不能用 `from tools.platform_acceptance import ...`：
+# 本机 site-packages 里已有一个同名顶层包 `tools`（实测 `import tools` 解析到
+# ...\site-packages\tools\__init__.py），仓库根的 tools/ 不会胜出。
+_ACCEPTANCE_CLI_PATH = (
+    Path(__file__).resolve().parents[1]
+    / "tools"
+    / "platform_acceptance"
+    / "platform_acceptance.py"
+)
+
+
+def _load_acceptance_cli():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "lsc_platform_acceptance_cli", _ACCEPTANCE_CLI_PATH
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
 
 def test_acceptance_cli_rejects_partial_lifecycle_options():
-    from scripts.platform_acceptance import main
+    main = _load_acceptance_cli().main
 
     assert main(["--url", "https://cdn.example/live", "--duration", "30"]) == 2
     assert main(["--url", "https://cdn.example/live", "--record-dir", "out"]) == 2
@@ -35,7 +58,7 @@ def test_acceptance_cli_rejects_partial_lifecycle_options():
 
 
 def test_acceptance_cli_verification_suite_requires_record_dir():
-    from scripts.platform_acceptance import main
+    main = _load_acceptance_cli().main
 
     assert main([
         "--url", "https://cdn.example/live",
@@ -127,7 +150,7 @@ def test_acceptance_expected_platform_mismatch_fails_closed():
 
 
 def test_acceptance_cli_does_not_mix_connection_loops_with_recording():
-    from scripts.platform_acceptance import main
+    main = _load_acceptance_cli().main
 
     assert main([
         "--url", "https://cdn.example/live",

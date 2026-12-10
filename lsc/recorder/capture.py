@@ -36,6 +36,16 @@ _FRIENDLY_STDERR_RULES = (
 STARTUP_PROBE_TIMEOUT_SEC = 8.0
 STARTUP_PROBE_INTERVAL_SEC = 0.1
 
+# 镜像（本地回看数据源）的 fMP4 封装参数。**不加 empty_moov**：那会让 ffmpeg 在
+# 第一个 moof 之前就写死一个空壳 moov，而 AAC 要拿到第一个音频包才写得进去
+# （`Malformed AAC bitstream detected` / AC3 `Cannot write moov atom before
+# AC3 packets`），于是镜像进程直接退出、主输出跟着停（2026-11-28 实测）。
+# 不加 empty_moov 时 moov 在首个 fragment 切出后**一次写定**（frag_keyframe ⇒
+# 首帧即关键帧），之后只追加 moof+mdat ⇒ 仍然边录边可读；
+# `default_base_moof` 让 tfhd 用 default-base-is-moof，段 base 以自身 moof 为基准，
+# 从任意 moof 边界起播都不依赖文件绝对偏移（前端 Fmp4BoxSplitter 的定位依赖这条）。
+DVR_MIRROR_MOVFLAGS = "frag_keyframe+default_base_moof"
+
 
 def _friendly_ffmpeg_message(exit_code: int, stderr_tail: str) -> str:
     """Map FFmpeg exit code + stderr to a user-friendly Chinese message."""
@@ -462,15 +472,25 @@ class StreamCapture:
         cmd += ["-f", "mp4", "-movflags", "frag_keyframe+faststart", output_path]
 
         # 录制镜像（第二个输出）：录制中前端的本地回看数据源。
-        # 与主输出同为 MP4，但走 empty_moov + frag_keyframe，让 moov 一次写定、边录边可解析
-        # （主输出需要 moov 持续更新以便 OCR 抽帧，不能改）。镜像缺失/失败只影响回看，
-        # 由 dvr_mirror_enabled 与 _resolve_dvr_output_path 的可写预检保证不牵动主输出。
+        # 与主输出同为 fMP4，但不走 empty_moov（原因见 DVR_MIRROR_MOVFLAGS）：
+        # 主输出需要 moov 持续更新以便 OCR 抽帧，镜像要「首片写定时即完整」，
+        # 两者参数刻意保持独立。镜像缺失/失败只影响回看，由 dvr_mirror_enabled
+        # 与 _resolve_dvr_output_path 的可写预检保证不牵动主输出。
+        #
+        # ⚠️ **不要在镜像上加 `-bsf:a aac_adtstoasc`**（2026-11-28 实测）：
+        # bitstream filter 按编解码器绑定，`aac_adtstoasc` 只支持 aac —— 音频是
+        # MP3/AC3 时 FFmpeg 在**打开输出那一刻**就失败：
+        #   Codec 'mp3' is not supported by the bitstream filter 'aac_adtstoasc'
+        #   Error initializing bitstream filter / Error opening output file
+        # 而它唯一能修的问题（ADTS→MP4）在不加 empty_moov 时由 FFmpeg 的
+        # autobsf 在 mux 前自动解决（`-fflags autobsf` 是默认值），测试里
+        # 显式 `-bsf:a aac_adtstoasc` 也会让 autobsf 让位、不会叠加两次。
         dvr_path = self._resolve_dvr_output_path(output_path)
         if dvr_path:
             cmd += [
                 "-c", "copy",
                 "-f", "mp4",
-                "-movflags", "empty_moov+default_base_moof+frag_keyframe",
+                "-movflags", DVR_MIRROR_MOVFLAGS,
                 dvr_path,
             ]
 
@@ -585,6 +605,7 @@ class StreamCapture:
                 return CaptureResult(True, self._output_path)
             proc = self._process
             generation = self._generation
+            self._status = CaptureStatus.STOPPING
 
         _log.info("Stopping capture...")
         orphaned_pid: int | None = None
@@ -689,15 +710,16 @@ class StreamCapture:
         Safe to call from any thread — no private-member access needed by callers.
         """
         with self._lock:
+            if self._status != CaptureStatus.RECORDING:
+                return None
             proc = self._process
-        if not proc:
-            return None
-        exit_code = proc.poll()
-        if exit_code is not None:
-            # Process has exited
-            _log.warning("FFmpeg process exited unexpectedly (code=%d)", exit_code)
-            with self._lock:
+            if proc is None:
+                return None
+            exit_code = proc.poll()
+            if exit_code is not None:
                 self._process = None
+        if exit_code is not None:
+            _log.warning("FFmpeg process exited unexpectedly (code=%d)", exit_code)
             # 关闭管道，防止文件描述符泄漏（与 stop() 路径保持一致）
             self._close_proc_pipes(proc)
             forget_child(proc)  # 中央账注销（§7.4）：进程已退出，与 note_child 配对

@@ -272,22 +272,31 @@ describe('websocket service', () => {
     })
 
     it('重连后序列号从 0 重新发号不误报（认证成功即复位）', async () => {
-      const { client, socket } = await connectedClient()
-      driveSeq(client, 100)
-      expect(getRoomsCalls()).toBe(0)
+      vi.useFakeTimers()
+      try {
+        const { client, socket } = await connectedClient()
+        try {
+          driveSeq(client, 100)
+          expect(getRoomsCalls()).toBe(0)
 
-      // 后端重启：新连接、新发号
-      socket.close()
-      await new Promise((resolve) => setTimeout(resolve, 0))
-      const socket2 = MockWebSocket.latest!
-      socket2.open()
-      await Promise.resolve()
-      await Promise.resolve()
-      // 复位后 1、3 是"自 1 起跳 1"的真缺口 ⇒ 应报警；若无复位（last 仍是
-      // 100），1 和 3 都会被当成乱序幸存者而永不报警
-      driveSeq(client, 1)
-      driveSeq(client, 3)
-      expect(getRoomsCalls()).toBe(1)
+          socket.close()
+          await vi.advanceTimersByTimeAsync(150)
+          const replacement = MockWebSocket.latest!
+          expect(replacement).not.toBe(socket)
+          const reconnected = client.connect()
+          replacement.open()
+          await reconnected
+
+          // 后端从 1 重新发号，跳到 3 时应请求全量同步。
+          driveSeq(client, 1)
+          driveSeq(client, 3)
+          expect(getRoomsCalls()).toBe(1)
+        } finally {
+          client.disconnect()
+        }
+      } finally {
+        vi.useRealTimers()
+      }
     })
   })
 

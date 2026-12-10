@@ -19,6 +19,13 @@ numpy>=1.24,<3
 # System resource monitoring (CPU, memory, disk)
 psutil>=5.9,<7
 
+# Windows DPAPI 凭据加密（SEC-01）：**不需要任何第三方包**。
+# cookie_helper 用 ctypes 直调系统 crypt32.dll 的 CryptProtectData /
+# CryptUnprotectData（保存 Cookie 与解密 Chrome/Edge Cookie 都走它）。
+# 旧实现依赖 pywin32，但安装包内置的是 embeddable Python（靠 ._pth 静态指定
+# sys.path，不执行 site.py），pywin32 的 .pth/DLL 注册机制失效 —— 于是
+# 「默认加密」在成品包里实际退化成明文。换成 ctypes 后零依赖、零安装。
+
 # 剪映草稿生成（仅生成草稿，不做自动导出）
 pyJianYingDraft==0.3.0
 

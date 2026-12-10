@@ -72,22 +72,16 @@ class HighlightAnalyzer:
     def analyze(
         self,
         video_path: str,
-        mode: str = "combined",
-        whisper_model: str = "auto",
-        weights: dict[str, float] | None = None,
         scene_highlights: list[dict[str, Any]] | None = None,
-        absolute_threshold: float = 0.15,
         game: str = "valorant",
     ) -> list[dict[str, Any]] | None:
         """主分析入口，串联各 pipeline 并返回高光段列表。
 
         参数:
             video_path: 源视频文件路径
-            mode: 分析模式（保留参数，实际由 game 决定路径）
-            whisper_model: Whisper 模型大小（保留参数，暂未使用）
-            weights: 融合权重（保留参数，暂未使用）
             scene_highlights: 场景检测结果 ``[{"start": float, "end": float, "score": float}, ...]``,
-                仅 ``mode="combined"`` 时使用
+                回合检测无结果时作为 fallback 直接返回
+            game: 游戏标识；``"valorant"`` 优先走 OCR 回合检测
 
         返回:
             高光段列表，格式::
@@ -195,9 +189,6 @@ def _deduplicate_highlights(
 def _group_events_by_round(
     highlights: list[dict[str, Any]],
     round_marker_type: str = "round_marker",
-    default_pre_pad: float = 5.0,
-    default_post_pad: float = 5.0,
-    max_kill_gap_in_round: float = 45.0,
 ) -> list[dict[str, Any]]:
     """按回合分组击杀事件，每个回合产出 1 个高光片段。"""
     if not highlights:

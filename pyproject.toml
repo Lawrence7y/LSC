@@ -1,8 +1,11 @@
 [project]
 name = "lsc"
-version = "1.0.17"
+version = "1.0.18"
 description = "Live Stream Clipper - 多直播间切片系统"
-requires-python = ">=3.10"
+# D-05（ENG-03）：加版本上限。rapidocr-onnxruntime（OCR 依赖）目前没有 3.13
+# 发行版，3.13 上首次启动必然失败且旧提示会误导成「请检查网络」。
+# 中期升级 OCR 依赖后再放开。
+requires-python = ">=3.10,<3.13"
 # 开发仍推荐 `pip install -r requirements.txt`
 dependencies = [
     "numpy>=1.24,<3",
@@ -135,10 +138,6 @@ module = "dependency_manager"
 disable_error_code = ["no-untyped-def"]
 
 [[tool.mypy.overrides]]
-module = "full_pipeline_test"
-disable_error_code = ["no-untyped-def"]
-
-[[tool.mypy.overrides]]
 module = "handlers.alignment_handlers"
 disable_error_code = ["no-untyped-def"]
 
@@ -171,15 +170,7 @@ module = "main"
 disable_error_code = ["no-untyped-def"]
 
 [[tool.mypy.overrides]]
-module = "monitor_continuous_analysis"
-disable_error_code = ["no-untyped-def"]
-
-[[tool.mypy.overrides]]
 module = "persistence"
-disable_error_code = ["no-untyped-def"]
-
-[[tool.mypy.overrides]]
-module = "profile_continuous_analysis"
 disable_error_code = ["no-untyped-def"]
 
 [[tool.mypy.overrides]]

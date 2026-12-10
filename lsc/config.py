@@ -17,11 +17,15 @@ class ExportProfile:
     """导出配置。
 
     编码器选择：
+      - "auto"（默认）/ 空: 由 lsc.utils.encoder_caps 按本机能力选出可用编码器
       - "libx264" / "libx265": 软件编码（CPU，兼容性最好）
       - "h264_nvenc" / "hevc_nvenc": NVIDIA 硬件编码
       - "h264_qsv" / "hevc_qsv": Intel QuickSync 硬件编码
       - "h264_amf" / "hevc_amf": AMD AMF 硬件编码
       - "copy": 直接流拷贝（不重编码，最快但切口不精确）
+
+    显式 id 视为用户意图，**本类不做可用性改写**；回落与提示发生在构造点
+    （那里能拿到 reason 并透给 UI），解析结果记在 `codec_reason`。
 
     质量模式：
       - rate_mode="crf": 使用 crf 值（18-28，越小质量越高）
@@ -29,7 +33,7 @@ class ExportProfile:
       - rate_mode="unrestricted": 不限制质量
     """
     crf: int = 23
-    codec: str = "h264_nvenc"
+    codec: str = "auto"
     preset: str = "medium"
     audio_bitrate: str = "128k"
     vertical_crop: bool = False
@@ -38,12 +42,26 @@ class ExportProfile:
     video_bitrate: str = "8000k"  # 仅 rate_mode="bitrate" 时生效
     # 分辨率缩放（空字符串=不缩放）
     resolution: str = ""  # e.g. "1920x1080", "1080x1920", ""
+    # 分辨率语义（纯字段，不探测）：
+    #   "exact" = 严格输出 resolution 指定尺寸（默认；抖音竖屏等既定输出尺寸）；
+    #   "max"   = resolution 视为**上界**：源两维都不大于目标时绝不放大。
+    #             "不放大"由 exporter/clip.py 的 _optimize_profile_filters 在探测到源
+    #             尺寸后移除 scale 实现 —— 探测只发生在使用点，构造期严禁探测（见 __post_init__）。
+    resolution_mode: str = "exact"
     # 帧率（0=保持源帧率）
     fps: float = 0.0
     generate_thumbnail: bool = False
+    #: 编码器回落原因（人话）。空串表示"选的就是实际用的那个"；由构造点写入。
+    codec_reason: str = ""
 
     def __post_init__(self) -> None:
         """验证参数范围。"""
+        # ⚠️ 本类**刻意不做编码器探测**：LscConfig 的字段里就有一个 ExportProfile
+        # （本文件 export: ExportProfile = field(default_factory=ExportProfile)），
+        # 而探测要读 LscConfig 拿 ffmpeg 路径 ⇒ 在 load_config() 的**不可重入锁**里自锁。
+        # 2026-10-19 实测过一次：构造期探测让整条导出链永久挂起（pytest-timeout 抓到
+        # load_config → ExportProfile.__post_init__ → encoder_caps → load_config 的环）。
+        # "auto" 的落地放在**使用点** resolved_codec()。
         # CRF 范围验证 (0-51)
         if not 0 <= self.crf <= 51:
             _log.debug("CRF %d out of range [0,51], clamping", self.crf)
@@ -68,6 +86,12 @@ class ExportProfile:
                     self.resolution = ""
                 else:
                     self.resolution = normalized
+        # 分辨率语义验证（只做字段合法性；不探测编码器/源视频）
+        if self.resolution_mode not in ("exact", "max"):
+            _log.warning(
+                "Invalid resolution_mode %r, resetting to 'exact'", self.resolution_mode,
+            )
+            self.resolution_mode = "exact"
         _log.debug("ExportProfile created: codec=%s crf=%d rate_mode=%s", self.codec, self.crf, self.rate_mode)
 
     # ── 硬件编码预设 ──
@@ -78,10 +102,27 @@ class ExportProfile:
         "amf": "h264_amf",
     }
 
+    def resolved_codec(self) -> str:
+        """实际会写进 FFmpeg 命令的编码器 id。
+
+        * 显式 id 原样返回 —— 显式选择是**用户意图**，DTO 不做可用性改写；
+          回落与提示发生在构造点/调用点（那里能拿到 reason 并透给 UI）。
+        * `"auto"` / 空 → 交给 lsc.utils.encoder_caps 按本机能力选（进程级缓存）。
+
+        ⚠️ 只在**使用点**调用：它会（经 encoder_caps）读 LscConfig 取 ffmpeg 路径，
+        而 LscConfig 内部又持有 ExportProfile，构造期调用会自锁（见 __post_init__）。
+        """
+        codec = (self.codec or "").strip()
+        if codec and codec.lower() != "auto":
+            return codec
+        from lsc.utils.encoder_caps import resolve_encoder
+
+        return resolve_encoder("auto")[0]
+
     @property
     def is_hardware(self) -> bool:
         """是否使用硬件编码器。"""
-        return self.codec in (
+        return self.resolved_codec() in (
             "h264_nvenc", "hevc_nvenc",
             "h264_qsv", "hevc_qsv",
             "h264_amf", "hevc_amf",
@@ -102,37 +143,41 @@ class ExportProfile:
             _log.debug("ffmpeg_video_args: copy mode")
             return ["-c:v", "copy"]
 
-        args = ["-c:v", self.codec]
+        args = ["-c:v", self.resolved_codec()]
 
         # 码率控制
         if self.rate_mode == "crf":
             # NVENC 使用 -cq 而非 -crf，且必须配合 -rc vbr 才生效
-            if self.is_hardware:
-                args += ["-rc", "vbr", "-cq", str(self.crf)]
+            codec = args[1]
+            quality = str(self.crf)
+            if codec.endswith("_nvenc"):
+                args += ["-rc", "vbr", "-cq", quality]
+            elif codec.endswith("_qsv"):
+                args += ["-global_quality", quality]
+            elif codec.endswith("_amf"):
+                args += ["-rc", "cqp", "-qp_i", quality, "-qp_p", quality]
+            elif codec.endswith("_videotoolbox"):
+                args += ["-q:v", str(max(1, round(100 * (51 - self.crf) / 51)))]
             else:
-                args += ["-crf", str(self.crf)]
+                args += ["-crf", quality]
         elif self.rate_mode == "bitrate":
             args += ["-b:v", self.video_bitrate]
         else:
             _log.debug("ffmpeg_video_args: unrestricted quality mode")
 
         # preset（硬件编码器使用不同的 preset 名称）
-        if self.preset:
-            if self.is_hardware:
-                # NVENC/QSV/AMF 的 preset 名称与 libx264 不同
-                hw_preset = self._hardware_preset()
-                if hw_preset:
-                    args += ["-preset", hw_preset]
-            else:
-                args += ["-preset", self.preset]
+        if self.preset and not args[1].endswith("_videotoolbox"):
+            preset = self._hardware_preset() if self.is_hardware else self.preset
+            args += ["-preset", preset]
 
         _log.debug("ffmpeg_video_args: %s", args)
         return args
 
     def _hardware_preset(self) -> str:
         """将 libx264 preset 映射到硬件编码器的 preset。"""
+        codec = self.resolved_codec()
         # NVENC presets: fast, medium, slow, p1-p7
-        if self.codec.endswith("_nvenc"):
+        if codec.endswith("_nvenc"):
             mapping = {
                 "ultrafast": "p1", "superfast": "p2", "veryfast": "p3",
                 "faster": "p4", "fast": "p4", "medium": "p4", "slow": "p5",
@@ -141,20 +186,20 @@ class ExportProfile:
             _log.debug("NVENC preset mapping: %s -> %s", self.preset, result)
             return result
         # QSV presets: veryfast, faster, fast, medium, slow, slower, veryslow
-        if self.codec.endswith("_qsv"):
+        if codec.endswith("_qsv"):
             valid = ("veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow")
             result = self.preset if self.preset in valid else "medium"
             if result != self.preset:
                 _log.debug("QSV preset %r unknown, fallback to medium", self.preset)
             return result
         # AMF presets: speed, balanced, quality
-        if self.codec.endswith("_amf"):
+        if codec.endswith("_amf"):
             mapping = {"ultrafast": "speed", "fast": "speed",
                        "medium": "balanced", "slow": "quality", "slower": "quality"}
             result = mapping.get(self.preset, "balanced")
             _log.debug("AMF preset mapping: %s -> %s", self.preset, result)
             return result
-        _log.debug("Unknown hardware codec %s, using preset as-is", self.codec)
+        _log.debug("Unknown hardware codec %s, using preset as-is", codec)
         return self.preset
 
     def ffmpeg_audio_args(self) -> list[str]:
@@ -178,7 +223,14 @@ class ExportProfile:
         # 竖屏补边已固定输出 1080x1920，勿再叠加 resolution scale
         if self.resolution and not self.vertical_crop:
             w, h = self.resolution.split("x", 1)
-            filters.append(f"scale={w}:{h}")
+            if self.resolution_mode == "max":
+                filters.extend([
+                    f"scale='min(iw,{w})':'min(ih,{h})':force_original_aspect_ratio=decrease:force_divisible_by=2",
+                    f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:black",
+                    "setsar=1",
+                ])
+            else:
+                filters.append(f"scale={w}:{h}")
         if self.fps > 0:
             filters.append(f"fps={self.fps}")
         if self.vertical_crop:
@@ -215,6 +267,9 @@ class LscConfig:
     shared_ingest_preview_drop_policy: str = "drop_oldest"
     shared_ingest_preview_crf: int = 23
     shared_ingest_preview_preset: str = "veryfast"
+    # 预览视频直通：源已确认 H.264 且本次预览不缩放时用 -c:v copy 免转码（BUG-07）。
+    # 默认开；某平台怪流出不了首帧时置 false 即回退到原转码路径。
+    shared_ingest_preview_copy: bool = True
     shared_ingest_recording_queue_bytes: int = 2 * 1024 * 1024
     # V2 管线为双闸启用：platform_pipeline_v2_enabled 与 allowlist 必须
     # 同时满足（见 is_platform_pipeline_v2_enabled）。默认双关，生产走
@@ -312,6 +367,7 @@ def _load_config_overrides() -> dict:
         "shared_ingest_preview_drop_policy",
         "shared_ingest_preview_crf",
         "shared_ingest_preview_preset",
+        "shared_ingest_preview_copy",
         "shared_ingest_recording_queue_bytes",
         "platform_pipeline_v2_enabled",
         "platform_pipeline_v2_allowlist",
@@ -464,14 +520,18 @@ def preferred_hw_video_codec() -> str:
 
     用于「必须重编码」的回退路径（共享进样 copy+滤镜、导出 copy 精确裁切等），
     避免默认落到 CPU 软编。
+
+    契约刻意保持"**只可能返回 h264_nvenc 或 libx264**"：调用方
+    （`recorder/capture.py`、`exporter/clip.py`）按 `.endswith("_nvenc")` 二选一地
+    拼 NVENC/QSV 专属参数，返回第三种编码器会让它们拼出非法命令。
+    可用性判定收敛到 :func:`lsc.utils.encoder_caps.resolve_encoder`（BUG-04/05 去重）。
     """
     try:
-        from lsc.core.services.mse_streamer import _check_nvenc
+        from lsc.utils.encoder_caps import resolve_encoder
 
-        if _check_nvenc():
-            return "h264_nvenc"
+        return resolve_encoder("h264_nvenc")[0]
     except Exception as exc:
-        _log.debug("preferred_hw_video_codec: nvenc probe failed: %s", exc)
+        _log.debug("preferred_hw_video_codec: 编码器探测失败，回落 libx264: %s", exc)
     return "libx264"
 
 

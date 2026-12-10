@@ -461,7 +461,7 @@ function _attachSharedWebSocketHandlers(): () => void {
   }
   const unsubSystemStats = wsClient.on('system_stats', handleSystemStats)
 
-  const unsubDepStatus = wsClient.on('check_dependencies_response', (data: any) => {
+  const unsubDepStatus = wsClient.on('check_dependencies_response', (data) => {
     if (data && data.dependencies) {
       useAppStore.getState().setDependencyStatus(data.dependencies)
     }
@@ -481,6 +481,14 @@ function _attachSharedWebSocketHandlers(): () => void {
     }
   })
 
+  // `recording_stopped` 是前端收回 `is_recording` 的**唯一**信号（REC-01）：
+  // 后端在批量停止、单路同步/异步停止、共享进样停止四条路径上都会发一次。
+  //
+  // ⚠️ `reason` 的已知取值：`disk_full` / `offline` / `shared_ingest_stopped` /
+  // `shared_ingest_terminal_failure` / `manager_stop`（管理端主动停止）。
+  // 目前只有 `disk_full` 做强提示（见 `useNotifications` 与 Workbench）。
+  // **将来要给 `recording_stopped` 加"全量强提示"时必须排除 `manager_stop`**，
+  // 否则用户每次手动或批量停止都会收到一条告警。
   const unsubRecordingStopped = wsClient.on('recording_stopped', (data: {
     room_id?: string
     reason?: string

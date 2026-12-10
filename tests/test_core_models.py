@@ -134,7 +134,8 @@ class TestClip:
 class TestExportOptions:
     def test_default_options(self):
         opts = ExportOptions()
-        assert opts.codec == "h264_nvenc"
+        # 默认值 = "未显式选择"，由本机能力探测决定（BUG-04）；显式传参见 test_custom_options
+        assert opts.codec == "auto"
         assert opts.crf == 23
         assert opts.preset == "medium"
         assert opts.audio_bitrate == "128k"

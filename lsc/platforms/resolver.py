@@ -407,9 +407,21 @@ def resolve_stream_v2(
         request.deadline_monotonic is not None
         and time.monotonic() >= request.deadline_monotonic
     ):
+        # 早退也必须如实给出**凭据状态**：此前这里不填 credential_status，
+        # acceptance 报告于是回落到默认 "NOT_CONFIGURED"，把纯粹的「网络超时」
+        # 显示成「没配 Cookie」—— 2026-12-10 真实抖音自检踩到：Cookie 明明
+        # AVAILABLE，报告却说未配置，用户会被引去重配凭据。
+        early_platform = detect_platform(source_url, tuple(get_adapters(adapters)))
+        early_provider = credential_provider or get_default_credential_provider()
+        early_status: CredentialStatus | None
+        try:
+            early_status = early_provider.get_status(early_platform)
+        except Exception:
+            early_status = None
         return ResolveResult(
-            platform="unknown",
+            platform=early_platform,
             room_url=source_url,
+            credential_status=early_status,
             error=PlatformError(code="UPSTREAM_TIMEOUT", category="NETWORK", retryable=True),
         )
     adapter_list = tuple(get_adapters(adapters))

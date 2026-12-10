@@ -36,13 +36,14 @@ import time
 from collections import deque
 from collections.abc import Callable, Generator
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from threading import Thread
 from typing import Any
 from uuid import uuid4
 
 from lsc import get_logger
 from lsc.config import ExportProfile, LscConfig, preferred_hw_video_codec
+from lsc.utils.encoder_caps import resolve_encoder
 from lsc.utils.gpu_ffmpeg import (
     build_cpu_vf,
     build_cuda_vf,
@@ -194,6 +195,19 @@ class ClipExporter:
             return None
         return probe_video_stream(video_path, self.ffprobe).get("codec_name") or None
 
+    def _probe_source_pix_fmt(self, video_path: str) -> str | None:
+        """源视频像素格式（用于决定能不能交给 `-c:v *_cuvid`）。
+
+        必须显式探测：`h264_cuvid` 对 4:4:4 源会报
+        `Codec h264_cuvid is not supported with this chroma format` 并以 -22 退出；
+        而这条失败在「无 GPU 滤镜」的分支上不会触发 CPU 回退 ⇒ 导出整体失败。
+        """
+        from lsc.utils.gpu_ffmpeg import probe_video_stream
+
+        if not video_path or not os.path.isfile(video_path):
+            return None
+        return probe_video_stream(video_path, self.ffprobe).get("pix_fmt") or None
+
     def _export_cpu_fallback(
         self,
         *,
@@ -218,7 +232,7 @@ class ClipExporter:
         hw = input_hwaccel_args(
             codec_name=codec_name, prefer_cuvid=True, output_format_cuda=False,
         )
-        cmd = [self.ffmpeg, "-y", "-loglevel", "warning", *hw]
+        cmd = [self.ffmpeg, "-y", "-loglevel", "warning", "-abort_on", "empty_output", *hw]
         cmd += ["-ss", f"{start_sec:.3f}", "-i", video_path, "-t", f"{duration:.3f}"]
         cmd += effective_profile.ffmpeg_video_args()
         cmd += effective_profile.ffmpeg_audio_args()
@@ -270,6 +284,8 @@ class ClipExporter:
         当 profile 的目标分辨率/帧率与源视频相同时，移除 scale/fps 滤镜，
         避免无意义的解码→滤镜→编码处理，从而降低画质损失。
 
+        「B站横屏」保留目标以内且宽高比相同的原始尺寸，其余使用等比缩小与补边。
+
         vertical_crop 滤镜永远不会被移除（它改变了画面构图）。
         """
         if not profile.resolution and not profile.fps:
@@ -281,20 +297,31 @@ class ClipExporter:
 
         new_resolution = profile.resolution
         new_fps = profile.fps
+        resolution_mode = getattr(profile, "resolution_mode", "exact")
 
-        # 检查分辨率是否匹配
+        # 检查分辨率是否匹配 / 是否触发「上界语义，绝不放大」
         if profile.resolution and src_res:
             # profile.resolution 格式为 "1920x1080"
             try:
-                target_w, target_h = profile.resolution.split("x", 1)
-                if int(target_w) == src_res[0] and int(target_h) == src_res[1]:
+                target_w_raw, target_h_raw = profile.resolution.split("x", 1)
+                target_w, target_h = int(target_w_raw), int(target_h_raw)
+            except (ValueError, IndexError):
+                target_w = target_h = 0
+            if target_w and target_h:
+                src_w, src_h = int(src_res[0]), int(src_res[1])
+                if resolution_mode == "max":
+                    if src_w <= target_w and src_h <= target_h and src_w * target_h == src_h * target_w:
+                        _log.debug(
+                            "resolution_mode=max: 源 %dx%d 不大于目标 %dx%d，移除 scale（绝不放大）",
+                            src_w, src_h, target_w, target_h,
+                        )
+                        new_resolution = ""
+                elif src_w == target_w and src_h == target_h:
                     _log.debug(
                         "源视频分辨率 %dx%d 与 profile 一致，跳过 scale 滤镜",
-                        src_res[0], src_res[1],
+                        src_w, src_h,
                     )
                     new_resolution = ""
-            except (ValueError, IndexError):
-                pass
 
         # 检查帧率是否匹配（允许容差）
         if profile.fps and profile.fps > 0 and src_fps is not None and abs(profile.fps - src_fps) < _FPS_TOLERANCE:
@@ -316,6 +343,9 @@ class ClipExporter:
             rate_mode=profile.rate_mode, video_bitrate=profile.video_bitrate,
             resolution=new_resolution, fps=new_fps,
             generate_thumbnail=getattr(profile, 'generate_thumbnail', False),
+            # 透传上界语义：本方法之后可能还有 reencode/GPU 分支重建 profile，
+            # 这里丢掉会让"绝不放大"在后续路径静默失效。
+            resolution_mode=resolution_mode,
         )
 
     @classmethod
@@ -437,13 +467,6 @@ class ClipExporter:
             return ExportResult(False, "", clip_index, safe_title,
                                 error="无效的片段标题（包含非法路径字符）")
 
-        # Avoid overwriting existing files by appending an incremental suffix
-        base_output_path = output_path
-        suffix = 1
-        while os.path.exists(output_path):
-            output_path = f"{base_output_path[:-4]}_{suffix}.mp4"
-            suffix += 1
-
         # 确定使用的编码 profile：优先使用外部传入的完整配置；
         # 若未提供则回退到 config 中的默认 profile，并将 legacy 的
         # codec / vertical_crop 参数合并进去以保持向后兼容。
@@ -451,21 +474,13 @@ class ClipExporter:
             # 合并旧的 codec/vertical_crop 参数到默认 profile
             profile = self.export_cfg
             if codec:
-                profile = ExportProfile(
-                    crf=profile.crf, codec=codec, preset=profile.preset,
-                    audio_bitrate=profile.audio_bitrate,
-                    vertical_crop=vertical_crop or profile.vertical_crop,
-                    rate_mode=profile.rate_mode, video_bitrate=profile.video_bitrate,
-                    resolution=profile.resolution, fps=profile.fps,
-                )
+                profile = replace(profile, codec=codec, codec_reason="", vertical_crop=vertical_crop or profile.vertical_crop)
             elif vertical_crop:
-                profile = ExportProfile(
-                    crf=profile.crf, codec=profile.codec, preset=profile.preset,
-                    audio_bitrate=profile.audio_bitrate,
-                    vertical_crop=True,
-                    rate_mode=profile.rate_mode, video_bitrate=profile.video_bitrate,
-                    resolution=profile.resolution, fps=profile.fps,
-                )
+                profile = replace(profile, vertical_crop=True)
+
+        actual_codec, codec_reason = resolve_encoder(profile.codec)
+        if actual_codec != profile.codec:
+            profile = replace(profile, codec=actual_codec, codec_reason=codec_reason)
 
         # 画质优化：根据源视频参数移除不必要的 scale/fps 滤镜，
         # 避免每次导出都做一次无意义的解码→滤镜→编码（减少 Generation Loss）
@@ -497,19 +512,25 @@ class ClipExporter:
                 audio_bitrate=profile.audio_bitrate, vertical_crop=profile.vertical_crop,
                 rate_mode=profile.rate_mode, video_bitrate=profile.video_bitrate,
                 resolution=profile.resolution, fps=profile.fps,
+                resolution_mode=profile.resolution_mode,
+                generate_thumbnail=profile.generate_thumbnail,
             )
             filter_args = effective_profile.ffmpeg_filter_args()
             _log.info("export reencode fallback codec=%s", fallback_codec)
 
         # 有滤镜时优先 CUVID + scale_cuda；失败由下方执行结果触发 CPU 回退
         codec_name = self._probe_codec_name(video_path)
+        source_pix_fmt = self._probe_source_pix_fmt(video_path)
         use_gpu_filters = (
-            prefer_gpu_filters(self.ffmpeg)
+            effective_profile.resolution_mode != "max"
+            and prefer_gpu_filters(self.ffmpeg)
             and bool(filter_args)
             and effective_profile.is_hardware
         )
         if use_gpu_filters:
-            hwaccel = input_hwaccel_args(codec_name=codec_name, prefer_cuvid=True)
+            hwaccel = input_hwaccel_args(
+                codec_name=codec_name, prefer_cuvid=True, pix_fmt=source_pix_fmt,
+            )
             filter_args = build_cuda_vf(
                 vertical_crop=effective_profile.vertical_crop,
                 resolution=effective_profile.resolution,
@@ -533,12 +554,13 @@ class ClipExporter:
                 codec_name=codec_name,
                 prefer_cuvid=True,
                 output_format_cuda=False,  # 无 GPU 滤镜时让帧落系统内存
+                pix_fmt=source_pix_fmt,
             )
         else:
             hwaccel = []
 
         def _assemble_cmd(hw: list[str], vf: list[str], prof: ExportProfile) -> list[str]:
-            out = [self.ffmpeg, "-y", "-loglevel", "warning", *hw]
+            out = [self.ffmpeg, "-y", "-loglevel", "warning", "-abort_on", "empty_output", *hw]
             out += ["-accurate_seek", "-ss", f"{start_sec:.3f}", "-i", video_path, "-t", f"{duration:.3f}"]
             out += prof.ffmpeg_video_args()
             # 音频尽量 copy，避免 AAC 软编占 CPU（失败时外层可再试）
@@ -562,8 +584,8 @@ class ClipExporter:
         )
 
         # 进度回调：使用 -progress pipe:1 让 FFmpeg 输出进度到 stdout
-        has_callback = progress_callback is not None
-        if has_callback:
+        track_process = progress_callback is not None or on_process is not None
+        if track_process:
             cmd += ["-progress", "pipe:1", "-nostats"]
 
         cmd += [output_path]
@@ -589,7 +611,7 @@ class ClipExporter:
             }
             if creation_flags:
                 popen_kwargs["creationflags"] = creation_flags
-            if has_callback:
+            if track_process:
                 # 使用 Popen 模式：实时读取 stdout 中的进度行，
                 # 同时后台线程收集 stderr 尾部用于错误诊断，
                 # 并启动 watchdog 线程在 compute_export_watchdog_timeout 计算的
@@ -750,13 +772,28 @@ class ClipExporter:
             return ExportResult(False, output_path, clip_index, safe_title,
                                 error=str(e))
 
-        # 原子写入：临时文件 rename 到最终路径
+        # Reserve the final name after encoding, so concurrent same-title clips cannot overwrite one another.
+        reserved_path: str | None = None
         try:
-            os.replace(tmp_output_path, output_path)  # #34: atomic rename (caller must pick unique paths)
+            for suffix in range(10_000):
+                candidate = output_path if suffix == 0 else f"{output_path[:-4]}_{suffix}.mp4"
+                try:
+                    fd = os.open(candidate, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666)
+                except FileExistsError:
+                    continue
+                reserved_path = candidate
+                os.close(fd)
+                break
+            if reserved_path is None:
+                raise OSError("No available export filename")
+            os.replace(tmp_output_path, reserved_path)
         except OSError as exc:
             _cleanup_tmp(tmp_output_path)
+            if reserved_path is not None:
+                _cleanup_tmp(reserved_path)
             return ExportResult(False, output_path, clip_index, safe_title,
                                 error=f"Failed to finalize output: {exc}")
+        output_path = reserved_path
 
         # Verify output
         if not os.path.isfile(output_path):

@@ -24,12 +24,29 @@ class _FakeProc:
 
 
 def test_kill_process_tree_windows_uses_taskkill(monkeypatch):
+    """Windows 分支必须走 `taskkill /T /F`（树杀），而不是 proc.kill()。
+
+    跨平台做法：用例本身就在模拟 Windows（monkeypatch _IS_WINDOWS），真正平台专有的
+    只有 taskkill 用的 subprocess.STARTUPINFO —— POSIX 上该属性不存在，旧写法会让
+    hidden_run_kwargs() 抛 AttributeError，而 kill_process_tree 的 except Exception
+    把它吞掉 ⇒ run 从未被调用，用例在 Linux 上必红。这里用等价假类替代 STARTUPINFO，
+    两个平台跑同一条路径、断言完全相同（不是放宽）。
+    """
+
+    class _FakeStartupInfo:
+        def __init__(self) -> None:
+            self.dwFlags = 0
+            self.wShowWindow = None
+
     monkeypatch.setattr(pl, "_IS_WINDOWS", True)
+    monkeypatch.setattr(pl.subprocess, "STARTUPINFO", _FakeStartupInfo, raising=False)
     run = MagicMock()
     monkeypatch.setattr(pl.subprocess, "run", run)
     pl.kill_process_tree(SimpleNamespace(pid=99))
     run.assert_called_once()
     assert run.call_args.args[0] == ["taskkill", "/T", "/F", "/PID", "99"]
+    # 树杀必须同时隐藏控制台窗口，否则每次强杀都会闪一个 cmd 黑框。
+    assert isinstance(run.call_args.kwargs.get("startupinfo"), _FakeStartupInfo)
 
 
 def test_kill_process_tree_posix_exits_within_grace(monkeypatch):
@@ -60,7 +77,16 @@ def test_kill_process_tree_noop_without_pid():
 
 def test_kill_process_tree_tolerates_taskkill_failure(monkeypatch):
     """taskkill 失败（进程已退出竞态）必须静默，不得抛异常打断停机路径。"""
+
+    class _FakeStartupInfo:
+        def __init__(self) -> None:
+            self.dwFlags = 0
+            self.wShowWindow = None
+
     monkeypatch.setattr(pl, "_IS_WINDOWS", True)
+    # 同上：POSIX 上没有 subprocess.STARTUPINFO，不替换会让本用例在 Linux 上
+    # 因为「构造 kwargs 时先抛 AttributeError」而根本没走到 taskkill 失败路径。
+    monkeypatch.setattr(pl.subprocess, "STARTUPINFO", _FakeStartupInfo, raising=False)
     monkeypatch.setattr(
         pl.subprocess, "run", MagicMock(side_effect=OSError("process not found"))
     )

@@ -457,7 +457,12 @@ def test_fallback_recording_calls_real_capture_api(tmp_path) -> None:
     assert len(calls) == 1
     call = calls[0]
     assert call["codec"] == "custom", "编码参数必须走 codec=custom + extra_args"
-    assert "-crf" in call["extra_args"] and "23" in call["extra_args"]
+    # 质量参数按编码器族给（CLAUDE.md §5.1）：NVENC 只认 `-rc vbr -cq`，
+    # CPU 才用 `-crf`。旧实现无条件发 `-crf`，对 NVENC 是错的口径，
+    # 对 QSV/AMF（`-global_quality` / `-qp_i`）则根本不存在该参数。
+    assert "-rc" in call["extra_args"] and "-cq" in call["extra_args"]
+    assert "23" in call["extra_args"]
+    assert "-crf" not in call["extra_args"]
     assert call["extra_args"].count("h264_nvenc") == 1
     # 产物命名必须与收尾定稿/草稿守卫的契约一致
     assert Path(out_path).name.endswith("_录制中.mp4")

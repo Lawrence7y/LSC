@@ -100,6 +100,15 @@ class RoomSession:
     reconnect_resolution: str = ""
     reconnect_framerate: str = ""
     reconnect_audio_bitrate: str = ""
+    # 录制编码器「实际用了什么」的权威快照（PR-2.3 / UI-05 的数据源）：
+    #   encoding_requested = 用户/设置里选的那个（可能是展示名或 auto）
+    #   encoding_active    = 真正写进 FFmpeg `-c:v` 的那个 id（已做本机可用性回落）
+    #   encoding_reason    = 回落原因（人话中文，未回落时为空串）
+    # UI 显示「实际将使用：X」必须读 encoding_active，不得再自己推断。
+    # 空串 = 本场尚未开始录制（不是"未知编码器"）。
+    encoding_requested: str = ""
+    encoding_active: str = ""
+    encoding_reason: str = ""
     # 每房间独立的预览画质（覆盖全局设置），空字符串表示使用全局设置
     preview_quality: str = ""
     # 直播分类

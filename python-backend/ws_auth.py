@@ -9,10 +9,23 @@ _LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 
 
 def is_origin_allowed(origin: str) -> bool:
+    """Origin 白名单（SEC-04）。
+
+    **为什么 ``null`` / ``file://`` 必须放行**：打包版 Electron 用 ``loadFile()``
+    （file:// 页面）加载渲染层，Chromium 对这类页面的跨源请求发 ``Origin: null``
+    （沙箱化 iframe / data: / file: 文档），不同 Electron 版本与场景下也可能是
+    ``file://``。把它们判成非法会让**打包版直接连不上后端**（现场表现是界面全灰、
+    房间转圈），而它们与本地回环 http 来源在威胁模型上等价：都是本机进程。
+
+    **代价与主防线**：Origin 因此**不是**安全边界 —— 本机任意 HTML 文件都能通过这一层。
+    真正的门是 token：握手后必须发 ``auth`` 且 ``validate_ws_token()`` 通过
+    （``LSC_WS_TOKEN``，``LSC_WS_TOKEN_REQUIRED`` 默认 1；调用点见 server.py 的
+    ``is_origin_allowed(origin)`` 与 ``validate_ws_token(token)``）。
+    **不要为了"更安全"收紧这两项**：收紧等于同时打断打包版与开发版，而真正的
+    访问控制仍在 token 上。见 CLAUDE.md §2.2。
+    """
     if not origin:
         return False
-    # Electron 以 loadFile() 加载界面时，Chromium 可能发送 ``null``
-    # 或 ``file://``；两者均为本地打包界面的合法来源。
     if origin in {"null", "file://"}:
         return True
     try:

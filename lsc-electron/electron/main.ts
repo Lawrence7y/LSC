@@ -6,6 +6,7 @@ import { createHash, randomBytes } from 'crypto'
 import { spawn, execSync, ChildProcess } from 'child_process'
 import { extractBackendWsUrl } from './backendUrl'
 import { MAX_READ_LENGTH, normalizeRoot, parseReadRequest, resolveAllowedMediaPath } from './localMedia'
+import { evaluateOpenPath, OpenPathVerdict } from './safePath'
 import {
   buildDiagnosticEntries,
   buildManifest,
@@ -155,6 +156,10 @@ interface StartupDependencyState {
   phase: StartupDependencyPhase
   result?: DepCheckResult
   error?: string
+  /** 用户点了「跳过（部分功能不可用）」：后端已按降级模式启动。 */
+  degraded?: boolean
+  /** 降级模式下缺失的可选模块（UI 显示「未安装」）。 */
+  missingOptionalModules?: string[]
 }
 
 let startupDependencyState: StartupDependencyState = { phase: 'checking' }
@@ -367,18 +372,28 @@ function consumeBackendOutput(data: Buffer): void {
 
 // 检测可用的 Python 解释器，返回命令或可执行文件路径；找不到返回 null
 function detectPython(): string | null {
-  // 1. 优先使用打包内嵌入式 Python(版本与依赖经过验证,避免系统 Python 缺依赖)
-  try {
-    const bundled = path.join(process.resourcesPath, 'python', 'python.exe')
-    if (fs.existsSync(bundled)) {
-      appLog('INFO', 'DetectPython', `使用打包内 Python: ${bundled}`)
-      return bundled
+  // 1. 打包内嵌入式 Python（版本与依赖都随包走，是打包版**唯一**支持的运行时）
+  //    打包版绝不回退到系统 python：系统 Python 没有随包的那份依赖，
+  //    回退只会把「安装包缺件」伪装成「运行中各种 import 失败」，
+  //    这正是「程序严重依赖本机环境」的表现。缺件就要明确报缺件。
+  const bundledPython = (() => {
+    try {
+      return path.join(process.resourcesPath, 'python', 'python.exe')
+    } catch (err) {
+      // resourcesPath 在开发模式下可能不可用,忽略
+      appLog('WARN', 'DetectPython', `检查打包内 Python 失败: ${err}`)
+      return null
     }
-  } catch (err) {
-    // resourcesPath 在开发模式下可能不可用,忽略
-    appLog('WARN', 'DetectPython', `检查打包内 Python 失败: ${err}`)
+  })()
+  if (bundledPython && fs.existsSync(bundledPython)) {
+    appLog('INFO', 'DetectPython', `使用打包内 Python: ${bundledPython}`)
+    return bundledPython
   }
-  // 2. 尝试系统 PATH 中的 python / python3(开发模式或未打包时)
+  if (app.isPackaged) {
+    appLog('ERROR', 'DetectPython', `打包版缺少内置 Python: ${bundledPython}`)
+    return null
+  }
+  // 2. 开发模式才回退系统 PATH 的 python / python3（打包版已在上面直接返回）
   const candidates = process.platform === 'win32' ? ['python', 'python3'] : ['python3', 'python']
   for (const cmd of candidates) {
     try {
@@ -423,7 +438,9 @@ function getDepManagerScriptPath(): string {
 function getFfmpegBundleDir(): string {
   if (app.isPackaged) {
     const bundled = path.join(process.resourcesPath, 'ffmpeg')
-    if (fs.existsSync(path.join(bundled, 'ffmpeg.exe'))) return bundled
+    // BUG-01：非 Windows 平台没有 ffmpeg.exe，必须按平台判断文件名，
+    // 否则每次启动都落到慢检查（探测/安装）路径。
+    if (fs.existsSync(path.join(bundled, ffmpegExecutableName()))) return bundled
   }
   return path.join(app.getPath('userData'), 'runtime', 'ffmpeg')
 }
@@ -445,18 +462,30 @@ function getRequirementsDir(): string {
   return path.join(__dirname, '../../..')
 }
 
-const DEPENDENCY_MARKER_VERSION = 6
+// 标记版本：模块清单语义变化时必须 +1，否则旧标记会让新门禁直接快速通过。
+// v7（2026-10-19，BUG-01 / S-01）：启动门禁只要求核心模块；
+// torch / faster-whisper / open-clip 从清单移除（运行时零 import）。
+const DEPENDENCY_MARKER_VERSION = 7
+
+/** 启动门禁要求的核心模块：缺失会拦住后端启动。 */
 const REQUIRED_RUNTIME_MODULES = [
   'numpy',
   'websockets',
   'psutil',
-  'faster_whisper',
-  'torch',
-  'open_clip',
+]
+
+/** OCR / AI 分析依赖：不是启动门禁，缺失时后端降级启动并在 UI 显示「未安装」。 */
+const OPTIONAL_AI_MODULES = [
   'PIL',
   'rapidocr_onnxruntime',
   'cv2',
 ]
+
+/** FFmpeg 可执行文件名按平台判断（非 Windows 上没有 .exe 后缀）。 */
+function ffmpegExecutableName(): string {
+  return process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg'
+}
+
 
 function getDependencyMarkerPath(): string {
   return path.join(app.getPath('userData'), 'runtime', 'dependencies-ready.json')
@@ -477,12 +506,28 @@ function getDependencyFingerprint(): string {
   return hash.digest('hex')
 }
 
-function hasRequiredRuntimeFiles(): boolean {
+/** 核心运行时是否到位：核心模块 + 当前平台的 FFmpeg 可执行文件。 */
+function hasCoreRuntimeFiles(): boolean {
   const packageDir = getRuntimePackagesDir()
   const modulesReady = REQUIRED_RUNTIME_MODULES.every((moduleName) =>
     fs.existsSync(path.join(packageDir, moduleName)) ||
     fs.existsSync(path.join(packageDir, `${moduleName}.py`))
   )
+  return modulesReady &&
+    fs.existsSync(path.join(getFfmpegBundleDir(), ffmpegExecutableName()))
+}
+
+/** 列出缺失的 OCR / AI 可选模块（用于 UI 显示「未安装」，不参与启动门禁）。 */
+function missingOptionalModules(): string[] {
+  const packageDir = getRuntimePackagesDir()
+  return OPTIONAL_AI_MODULES.filter((moduleName) =>
+    !fs.existsSync(path.join(packageDir, moduleName)) &&
+    !fs.existsSync(path.join(packageDir, `${moduleName}.py`))
+  )
+}
+
+function hasRequiredRuntimeFiles(): boolean {
+  const packageDir = getRuntimePackagesDir()
   let inferenceProviderReady = true
   if (process.platform === 'win32') {
     try {
@@ -494,9 +539,8 @@ function hasRequiredRuntimeFiles(): boolean {
       inferenceProviderReady = false
     }
   }
-  return modulesReady &&
-    inferenceProviderReady &&
-    fs.existsSync(path.join(getFfmpegBundleDir(), 'ffmpeg.exe'))
+  // 自包含包完整性：核心模块 + FFmpeg + Windows 推理加速发行版。
+  return hasCoreRuntimeFiles() && inferenceProviderReady
 }
 
 function hasValidDependencyMarker(): boolean {
@@ -507,7 +551,8 @@ function hasValidDependencyMarker(): boolean {
     }
     return marker.version === DEPENDENCY_MARKER_VERSION &&
       marker.fingerprint === getDependencyFingerprint() &&
-      hasRequiredRuntimeFiles()
+      // BUG-01：快速通道只看核心依赖 + FFmpeg（OCR/AI 缺失不该让它失效）。
+      hasCoreRuntimeFiles()
   } catch {
     return false
   }
@@ -538,6 +583,8 @@ function getDependencyEnv(): NodeJS.ProcessEnv {
     LSC_REQUIREMENTS_DIR: getRequirementsDir(),
     LSC_BUNDLED_FFMPEG_DIR: app.isPackaged ? path.join(process.resourcesPath, 'ffmpeg') : '',
     PYTHONPATH: pythonPath,
+    // 与 spawnBackend 的 safeEnv 保持一致：安装器/子进程都要能区分打包版。
+    LSC_PACKAGED: app.isPackaged ? '1' : '0',
   }
 }
 
@@ -599,10 +646,23 @@ interface DepCheckResult {
   event: 'result'
   python: Record<string, boolean>
   core_ok: boolean
+  /** OCR / AI 分析依赖是否齐全。仅供参考（UI 显示「未安装」），不参与启动门禁。 */
   ai_ok: boolean
   ffmpeg_ok: boolean
+  /** 启动门禁：解释器版本 + 核心依赖 + FFmpeg 都就绪（缺可选 OCR/AI 也算通过）。 */
   all_ok: boolean
+  /** 声明的依赖是否装齐（含可选 OCR/AI）；决定「要不要进安装界面」。 */
+  deps_complete?: boolean
+  /** 解释器是否在支持窗口（3.10–3.12）内；false 时给出明确提示而不是「请检查网络」。 */
+  python_version_ok?: boolean
+  python_version?: string
 }
+
+/** 依赖安装失败的最后一条分类信息（供 UI-19 按原因显示文案）。 */
+let lastDependencyFailure: { message: string; phase?: string } | null = null
+
+/** 用户已选择「跳过（部分功能不可用）」：后端以降级模式启动。 */
+let dependencyInstallSkipped = false
 
 /**
  * 启动依赖安装进程，通过事件向前端报告进度。
@@ -622,6 +682,7 @@ function installDependencies(includeAi: boolean): Promise<boolean> {
     }
 
     depInstallCancelled = false
+    lastDependencyFailure = null
     const args = [script, 'install']
     if (!includeAi) args.push('--no-ai')
 
@@ -642,6 +703,11 @@ function installDependencies(includeAi: boolean): Promise<boolean> {
           if (!trimmed) continue
           try {
             const evt = JSON.parse(trimmed)
+            // UI-19：记住最后一条分类错误（Python 侧已把它按
+            // 网络/版本不兼容/磁盘/权限分类），供错误界面按原因显示。
+            if (evt?.event === 'error' && typeof evt.message === 'string') {
+              lastDependencyFailure = { message: evt.message, phase: evt.phase }
+            }
             // 转发到前端
             if (mainWindow && !mainWindow.isDestroyed()) {
               mainWindow.webContents.send('dependency-progress', evt)
@@ -708,7 +774,7 @@ function cancelDependencyInstall(): void {
 function getBundledFfmpegDir(): string | null {
   try {
     const dir = getFfmpegBundleDir()
-    if (fs.existsSync(dir) && fs.existsSync(path.join(dir, 'ffmpeg.exe'))) {
+    if (fs.existsSync(dir) && fs.existsSync(path.join(dir, ffmpegExecutableName()))) {
       return dir
     }
   } catch (err) {
@@ -767,7 +833,11 @@ function spawnBackend(): void {
 
   // 检测不到 Python 解释器：记录详细日志并缓存错误信息，待窗口加载完成后通知前端
   if (!interpreter) {
-    const msg = '未检测到可用的 Python 解释器，请安装 Python 并加入 PATH，或将嵌入式 Python 放入 extraResources/python 目录'
+    // 打包版走到这里 = 安装包缺 resources/python（薄包/坏包），给可执行的指引；
+    // 开发模式才是「装 Python 到 PATH」那条。
+    const msg = app.isPackaged
+      ? '安装包不完整：缺少内置 Python 运行时（resources/python）。请重新安装完整安装包；如为自建包，请先运行 npm run prep-bundle 再打包。'
+      : '未检测到可用的 Python 解释器，请安装 Python 3.10–3.12 并加入 PATH，或先运行 npm run prep-bundle 放入嵌入式 Python'
     pythonDetectError = msg
     writeLog(`\n[spawn-failed] ${msg}\n`)
     appLog('ERROR', 'Backend', msg)
@@ -807,6 +877,11 @@ function spawnBackend(): void {
     // 强制后端 stdout/stderr 以 UTF-8 输出，与 consumeBackendOutput 的 UTF-8 解码一致，
     // 否则 Python 在中文 Windows 上默认 GBK 写控制台导致 backend-stdout.log 中文乱码。
     PYTHONIOENCODING: 'utf-8',
+    // BUG-10 的私网放行开关靠它区分打包版；必须与 getDependencyEnv 的口径一致。
+    LSC_PACKAGED: app.isPackaged ? '1' : '0',
+    ...(!app.isPackaged && process.env.LSC_DEV_ALLOW_PRIVATE_URLS === '1'
+      ? { LSC_DEV_ALLOW_PRIVATE_URLS: '1' }
+      : {}),
     LSC_LOG_DIR: path.join(backendDataDir, 'logs'),
     // 所有后端可变状态必须保存在用户数据目录，不能写入 Program Files/resources。
     LSC_DATA_DIR: backendDataDir,
@@ -1154,47 +1229,94 @@ function _readJianyingDraftDirFromSettings(): string | null {
   return null
 }
 
-// 判断 openPath 目标是否安全：必须在允许目录内且扩展名不在可执行文件黑名单
-function _isSafePath(p: string): boolean {
-  if (!p || typeof p !== 'string') {
-    return false
-  }
-  const resolved = path.resolve(p)
-  // 解析符号链接，防止通过白名单目录内的符号链接绕过路径校验
-  let realResolved: string
+/**
+ * 允许打开/定位的**唯一**根：配置的输出目录（settings.json 的 output_dir）。
+ *
+ * 缺失 output_dir 时回落到与后端 LscConfig 一致的默认值 `~/LSC/output`
+ * （CLAUDE.md §3.2）；相对路径按 settings.json 自身所在目录解析（与
+ * loadLocalMediaRootsFromSettings 同源，绝不依赖进程 cwd）。
+ */
+function _readOutputDirRoot(): string {
   try {
-    realResolved = fs.realpathSync(resolved)
+    for (const settingsPath of getProjectSettingsCandidates()) {
+      if (!fs.existsSync(settingsPath)) continue
+      let parsed: any
+      try {
+        parsed = JSON.parse(fs.readFileSync(settingsPath, 'utf-8'))
+      } catch {
+        continue
+      }
+      const outputDir = typeof parsed?.output_dir === 'string' ? parsed.output_dir.trim() : ''
+      if (!outputDir) continue
+      const root = normalizeRoot(path.resolve(path.dirname(settingsPath), expandHomePath(outputDir)))
+      if (root) return root
+    }
+  } catch (e) {
+    appLog('WARN', 'SafePath', `读取 output_dir 失败（回落默认值）: ${e}`)
+  }
+  return normalizeRoot(path.join(app.getPath('home'), 'LSC', 'output')) || ''
+}
+
+/** realpath（解析 junction/symlink）；失败（路径不存在等）返回 undefined。 */
+function _tryRealPath(p: string): string | undefined {
+  try {
+    return fs.realpathSync(p)
   } catch {
-    realResolved = resolved
+    return undefined
   }
-  // 允许的目录白名单：userData 目录与用户主目录下的 LSC 文件夹（覆盖默认 output_dir ~/LSC/output 及录制产物路径）
-  const allowedRoots = [
-    app.getPath('userData'),
-    path.join(app.getPath('home'), 'LSC'),
-  ]
+}
+
+/**
+ * open-path / show-item-in-folder 的统一判定（SEC-05：白名单，deny by default）。
+ *
+ * `allowedRoots` 由调用方按通道给出 —— 两个通道的威胁模型不同：
+ * - `open-path`（shell.openPath，用**系统默认程序**打开）⇒ 只允许配置的输出目录；
+ * - `show-item-in-folder`（只在资源管理器里选中高亮，不执行任何东西）⇒ 额外允许
+ *   剪映草稿目录，否则「打开草稿目录」按钮会被误杀（前端 index.tsx 传的是
+ *   jianyingResult.draft_dir，不在输出目录下）。
+ * 两者共用同一套扩展名白名单与目录规则，扩展名判定不再有第二个副本。
+ */
+function _evaluateOpenPath(p: string, allowedRoots: string[]): OpenPathVerdict {
+  const target = typeof p === 'string' ? p : ''
+  let resolved = ''
+  try {
+    resolved = path.resolve(target)
+  } catch {
+    resolved = ''
+  }
+  const realPath = resolved ? _tryRealPath(resolved) : undefined
+  let isDirectory = false
+  try {
+    isDirectory = Boolean(resolved) && fs.statSync(resolved).isDirectory()
+  } catch {
+    // 路径不存在/无权限：按文件处理，交给 shell 自己报错（与旧行为一致）
+    isDirectory = false
+  }
+  const roots = allowedRoots.map((root) => normalizeRoot(root)).filter(Boolean)
+  const realRoots = roots.map((root) => _tryRealPath(root)).filter((r): r is string => Boolean(r))
+  return evaluateOpenPath({
+    target,
+    allowedRoots: roots,
+    realRoots,
+    caseInsensitive: process.platform === 'win32',
+    // "打开文件夹"必须继续可用（计划书 SEC-05 明确允许目录本身）
+    allowDirectories: true,
+    isDirectory,
+    realPath,
+  })
+}
+
+/** open-path 通道：只允许输出目录（+ 子目录）+ 白名单扩展名 / 目录本身。 */
+function _evaluateOpenPathForOpen(p: string): OpenPathVerdict {
+  return _evaluateOpenPath(p, [_readOutputDirRoot()])
+}
+
+/** show-item-in-folder 通道：输出目录 + 剪映草稿目录（草稿目录按钮要用）。 */
+function _evaluateOpenPathForReveal(p: string): OpenPathVerdict {
+  const roots = [_readOutputDirRoot()]
   const jy = _readJianyingDraftDirFromSettings()
-  if (jy) allowedRoots.push(jy)
-  const allowedRootsNorm = allowedRoots.map((dir) => path.resolve(dir) + path.sep)
-  // Windows 路径大小写不敏感，比较时统一小写；POSIX 保持原样
-  const norm = (s: string) => (process.platform === 'win32' ? s.toLowerCase() : s)
-  // resolved 与 realResolved 必须都在白名单内（AND 语义）：
-  // 旧 OR 实现下，白名单目录内的 junction/symlink 指向外部时会被
-  // resolved 命中短路放行，符号链接防护失效
-  const insideWhitelist = (target: string) =>
-    allowedRootsNorm.some((root) => norm(target + path.sep).startsWith(norm(root)))
-  if (!insideWhitelist(resolved) || !insideWhitelist(realResolved)) {
-    return false
-  }
-  // 扩展名黑名单：拒绝可执行文件类型，防止通过 openPath 触发 RCE。
-  // Win32 ShellExecute 会剥离文件名尾部的点与空格（"file.exe." / "file.exe "
-  // 实际按 .exe 执行），先剥掉再取扩展名，避免黑名单被尾缀绕过。
-  const strippedName = path.basename(realResolved).replace(/[. ]+$/, '')
-  const ext = path.extname(strippedName).toLowerCase()
-  const blockedExts = ['.exe', '.bat', '.ps1', '.cmd', '.vbs', '.scr', '.com', '.pif', '.hta', '.msi', '.reg', '.lnk']
-  if (blockedExts.includes(ext)) {
-    return false
-  }
-  return true
+  if (jy) roots.push(jy)
+  return _evaluateOpenPath(p, roots)
 }
 
 
@@ -1464,11 +1586,12 @@ function registerWindowIpc(): void {
 
   ipcMain.handle('open-path', async (_event, openPathStr) => {
     appLog('INFO', 'IPC', `请求打开路径: ${openPathStr}`);
-    // 路径白名单校验，拒绝可执行文件与越界路径
-    if (!_isSafePath(openPathStr)) {
-      writeLog(`[open-path-rejected] ${openPathStr}\n`);
-      appLog('WARN', 'IPC', `打开路径被拒绝 (不安全): ${openPathStr}`);
-      return { success: false, error: '不允许打开此类型文件' };
+    // 白名单校验（SEC-05）：只允许输出目录下的白名单扩展名 / 目录本身，拒绝可执行文件与越界路径
+    const verdict = _evaluateOpenPathForOpen(openPathStr)
+    if (!verdict.allowed) {
+      writeLog(`[open-path-rejected] ${openPathStr} ${verdict.reason}\n`);
+      appLog('WARN', 'IPC', `打开路径被拒绝: ${openPathStr} (${verdict.reason})`);
+      return { success: false, error: verdict.reason || '不允许打开此类型文件' };
     }
     // shell.openPath 成功返回空字符串，失败返回错误信息
     const errMsg = await shell.openPath(openPathStr);
@@ -1486,10 +1609,12 @@ function registerWindowIpc(): void {
   // showItemInFolder 则在资源管理器中选中并高亮该文件。
   ipcMain.handle('show-item-in-folder', async (_event, filePath) => {
     appLog('INFO', 'IPC', `请求在目录中显示文件: ${filePath}`);
-    if (!_isSafePath(filePath)) {
-      writeLog(`[show-item-in-folder-rejected] ${filePath}\n`);
-      appLog('WARN', 'IPC', `在目录中显示文件被拒绝: ${filePath}`);
-      return { success: false, error: '不允许打开此路径' };
+    // 定位通道额外允许剪映草稿目录（该通道只开资源管理器、不执行程序）
+    const verdict = _evaluateOpenPathForReveal(filePath)
+    if (!verdict.allowed) {
+      writeLog(`[show-item-in-folder-rejected] ${filePath} ${verdict.reason}\n`);
+      appLog('WARN', 'IPC', `在目录中显示文件被拒绝: ${filePath} (${verdict.reason})`);
+      return { success: false, error: verdict.reason || '不允许打开此路径' };
     }
     try {
       shell.showItemInFolder(filePath);
@@ -1871,14 +1996,14 @@ function registerWindowIpc(): void {
 function createWindow() {
   const defaultWindowWidth = 1520
   const defaultWindowHeight = 920
-  // 保留现有工作台窗口比例。Electron 原生窗口会在拖动任意边缘时
-  // 联动调整宽高，只有等比例的边/角缩放，不会把工作台内容横向或纵向拉扁。
-  const windowAspectRatio = defaultWindowWidth / defaultWindowHeight
   mainWindow = new BrowserWindow({
     width: defaultWindowWidth,
     height: defaultWindowHeight,
-    minWidth: 1360,
-    minHeight: 800,
+    // UI-16：最小尺寸必须能放进 1366×768 的笔记本与 150% 缩放的高分屏。
+    // 旧值 1360×800 在 1366×768（含任务栏）上放不下，且下方 setAspectRatio
+    // 锁定 1520:920 比例后窗口无法压到屏幕内，窗口底部会被裁掉。
+    minWidth: 1280,
+    minHeight: 720,
     icon: path.join(__dirname, '../../assets/icon.ico'),
     webPreferences: {
       preload: path.join(__dirname, '../preload/preload.js'),
@@ -1892,8 +2017,9 @@ function createWindow() {
     autoHideMenuBar: true,
   });
 
-  // 不设置 resizable: false：窗口仍可调整大小，但始终保持当前工作台比例。
-  mainWindow.setAspectRatio(windowAspectRatio)
+  // UI-16：不再锁定窗口宽高比。setAspectRatio 会让窗口在任何尺寸下都被强制
+  // 维持 1520:920，用户既没法在 1366×768 屏上把窗口压进屏幕，也没法按自己
+  // 的显示器比例铺满。默认尺寸仍是 1520×920，只是不再禁止其他比例。
 
   // S-1: Content-Security-Policy — 限制脚本/样式/连接来源，防止 XSS 加载外部资源
   // 开发模式 Vite 需要 unsafe-inline + unsafe-eval 用于 HMR/React Refresh
@@ -2175,12 +2301,45 @@ async function finishGracefulAppQuit(reason: string): Promise<void> {
 
   // ===== 依赖安装 IPC =====
 
+  /**
+   * 降级启动：不经过任何依赖门禁，直接拉起后端。
+   *
+   * 与 ensureDependenciesThenStartBackend 的区别：那里缺依赖就停在安装界面；
+   * 这里用户已明确接受「部分功能不可用」，因此核心能力（录制/预览/对齐/切片/导出）
+   * 必须立刻可用 —— 缺的 OCR/AI 只在 UI 上显示「未安装」。
+   */
+  function startBackendInDegradedMode(): void {
+    dependencyInstallSkipped = true
+    const missing = missingOptionalModules()
+    appLog(
+      'WARN',
+      'App',
+      `降级模式启动：核心依赖可用，缺失可选模块 [${missing.join(', ') || '无'}]`,
+    )
+    updateStartupDependencyState({
+      phase: 'ready',
+      degraded: true,
+      missingOptionalModules: missing,
+      result: startupDependencyState.result,
+    })
+    spawnBackend()
+  }
+
   function registerDependencyIpc(): void {
     // 前端查询依赖状态
     ipcMain.handle('check-dependencies', async () => {
       appLog('INFO', 'IPC', '前端查询依赖状态')
       const result = await checkDependencies()
       return { success: true, data: result }
+    })
+
+    // 前端点「跳过（部分功能不可用）」：核心功能照常，缺 OCR/AI 时显示「未安装」。
+    // 关键：跳过之后**必须**把后端拉起来（BUG-01 现场是「点跳过后所有功能都不可用」）。
+    // 必须注册在下面的 Store 早返回之前，否则自包含包里这个按钮是死按钮。
+    ipcMain.handle('skip-dependency-install', () => {
+      appLog('WARN', 'IPC', '用户选择跳过依赖安装，以降级模式启动后端')
+      startBackendInDegradedMode()
+      return { success: true, degraded: true, missingOptionalModules: missingOptionalModules() }
     })
 
     // Store / 自包含包：禁止运行时安装/下载依赖（政策 10.2.5）。
@@ -2222,6 +2381,7 @@ async function finishGracefulAppQuit(reason: string): Promise<void> {
       cancelDependencyInstall()
       return { success: true }
     })
+
   }
 
   /**
@@ -2267,12 +2427,30 @@ async function finishGracefulAppQuit(reason: string): Promise<void> {
       return
     }
 
-    if (depResult.all_ok) {
-      // 所有依赖已就绪，直接启动
+    // 两个问题必须分开（否则任一取法都会引入真实缺陷）：
+    //   all_ok       = 「缺依赖时后端还能不能起来」→ 决定是否拦住启动；
+    //   declaredComplete = 「声明的依赖装齐了没有」→ 决定是否继续进安装界面。
+    // 合并成一个布尔时：取门禁语义 ⇒ 新机器跳过安装界面、可选 OCR/AI 永远装不上；
+    // 取装齐语义 ⇒ 少一个可选包就把整个应用拦死（这正是 BUG-01 本身）。
+    const declaredComplete = depResult.deps_complete
+
+    if (depResult.all_ok && declaredComplete) {
+      // 门禁通过且依赖装齐：直接启动
       appLog('INFO', 'App', '所有依赖已就绪，启动后端')
       writeDependencyMarker()
       updateStartupDependencyState({ phase: 'ready' })
       spawnBackend()
+      return
+    }
+
+    if (depResult.all_ok && !declaredComplete) {
+      // 门禁通过但有可选依赖缺失（典型：没装 OCR/AI）：核心功能可用，
+      // 先进安装界面让用户选择「装齐」或「跳过」。跳过走 startBackendInDegradedMode。
+      appLog('WARN', 'App', `可选依赖未装齐: ai=${depResult.ai_ok}, 进入安装界面`)
+      updateStartupDependencyState({ phase: 'installing', result: depResult })
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('dependencies-missing', depResult)
+      }
       return
     }
 

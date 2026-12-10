@@ -18,7 +18,7 @@ import type { TimelineAlignStatus } from '@/utils/timelineCoords'
 import { computeRecordedDurationHint, isRecordingReviewMode, previewToRecordingLocal, resolveLiveContentSpan, resolveRecordingReviewSpan, summarizeTimelineProgress } from '@/utils/timelineCoords'
 import { computeTimelineWindow } from '@/utils/timelineWindow'
 import { Timeline, type TimelineBufferedRange, type DvrReplayWindow } from '@/components/Timeline'
-import { formatTime } from '@/utils/time'
+import { formatDuration, formatTime } from '@/utils/time'
 import { useI18n } from '@/i18n'
 import { PLAYBACK_RATE_STEPS, type PlaybackRate } from '@/hooks/useKeyboardShortcuts'
 import {
@@ -438,6 +438,13 @@ export const ControlBar = memo(function ControlBar({
       release()
     }
   }, [followLive, isScrubbing, isRoomRecording, recordedDurationNow, room?.preview_enabled, room?.is_connected, room?.preview_paused, room?.mark_in, room?.recording_to_preview_delta, room?.preview_review_start_sec, isRecordingReview, reviewStartSec, localMarkIn, localPlayhead, localRecordingAxis, timelineView, previewPos, activeRefine])
+  // UI-07：中央大字时钟此前没有任何语义标签，用户会把它当成「播放头位置」。
+  // 它实际有两种口径（与上面 rAF 分支一一对应）：
+  //   · 录制中且贴直播沿 → 已录墙钟时长（与播放头位置差几秒）
+  //   · 其余（回看 / 暂停 / 纯预览）→ 当前播放位置
+  // 标签必须跟着口径走：在预览轴上写「已录」就是新造一个谎。
+  const clockLabel = (isRoomRecording && followLive && !isScrubbing) ? t('已录') : t('播放位置')
+
   // Timeline 内时间一律相对 windowStart；轨长 = 可视窗长度（无默认垫高）
   // 缩放时左缘 = windowStart（片段最左），未缩放短内容时 ws=0 即 0:00:00
   const trackDuration = Math.max(1, duration - windowStart)
@@ -641,6 +648,7 @@ export const ControlBar = memo(function ControlBar({
             <Button
               type="text" size="small"
               icon={<StepBackwardOutlined />}
+              aria-label={t('后退 10 秒')}
               onClick={onSeekBack}
               disabled={isDisabled}
               style={{ width: 28, height: 28, borderRadius: 'var(--radius-xs)' }}
@@ -651,6 +659,8 @@ export const ControlBar = memo(function ControlBar({
             <Button
               type="text" size="small"
               icon={isPlaying ? <PauseCircleOutlined style={{ color: 'var(--brand-400)' }} /> : <PlayCircleOutlined />}
+              aria-label={t('播放/暂停')}
+              aria-pressed={isPlaying}
               onClick={onPlayPause}
               disabled={isDisabled}
               style={{ width: 32, height: 28, fontSize: 18, borderRadius: 'var(--radius-xs)' }}
@@ -661,6 +671,7 @@ export const ControlBar = memo(function ControlBar({
             <Button
               type="text" size="small"
               icon={<StepForwardOutlined />}
+              aria-label={t('前进 10 秒')}
               onClick={onSeekFwd}
               disabled={isDisabled}
               style={{ width: 28, height: 28, borderRadius: 'var(--radius-xs)' }}
@@ -748,7 +759,7 @@ export const ControlBar = memo(function ControlBar({
               }}
               title={t('已选切片时长')}
             >
-              {t('时长')} {formatTime(room.mark_out - room.mark_in)}
+              {t('时长')} {formatDuration(room.mark_out - room.mark_in)}
             </span>
           )}
         </Space>
@@ -770,6 +781,20 @@ export const ControlBar = memo(function ControlBar({
             </span>
           </Tooltip>
           <span style={{ color: 'var(--border-hairline)' }}>|</span>
+          {/* UI-07：说明中央时钟是哪种口径（已录 / 播放位置），避免被当成播放头 */}
+          <span
+            className="control-bar__clock-label"
+            style={{
+              fontSize: 10,
+              fontWeight: 600,
+              letterSpacing: '0.02em',
+              color: 'var(--text-tertiary)',
+              whiteSpace: 'nowrap',
+              userSelect: 'none',
+            }}
+          >
+            {clockLabel}
+          </span>
           {/* 当前播放位置 */}
           {isEditingTime ? (
             <Input
@@ -869,6 +894,8 @@ export const ControlBar = memo(function ControlBar({
                   type={loopPreview ? 'primary' : 'text'}
                   size="small"
                   icon={<SyncOutlined spin={loopPreview} />}
+                  aria-label={t('试听选区')}
+                  aria-pressed={loopPreview}
                   onClick={onToggleLoop}
                   disabled={!hasSelection}
                   style={{ width: 28, height: 28, borderRadius: 'var(--radius-xs)' }}
@@ -910,6 +937,7 @@ export const ControlBar = memo(function ControlBar({
                   type="text"
                   size="small"
                   icon={<ZoomOutOutlined />}
+                  aria-label={t('缩小时间线')}
                   onClick={() => onZoomChange(Math.max(1, zoomLevel / 1.5))}
                   disabled={zoomLevel <= 1}
                   style={{ width: 26, height: 28, borderRadius: 'var(--radius-xs)' }}
@@ -923,6 +951,7 @@ export const ControlBar = memo(function ControlBar({
                   type="text"
                   size="small"
                   icon={<ZoomInOutlined />}
+                  aria-label={t('放大时间线')}
                   onClick={() => onZoomChange(Math.min(20, zoomLevel * 1.5))}
                   style={{ width: 26, height: 28, borderRadius: 'var(--radius-xs)' }}
                 />
@@ -932,6 +961,7 @@ export const ControlBar = memo(function ControlBar({
                   type="text"
                   size="small"
                   icon={<CompressOutlined />}
+                  aria-label={t('重置缩放')}
                   onClick={() => onZoomChange(1)}
                   disabled={zoomLevel === 1}
                   style={{ width: 26, height: 28, borderRadius: 'var(--radius-xs)' }}

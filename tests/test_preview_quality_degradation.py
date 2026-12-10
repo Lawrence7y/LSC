@@ -62,7 +62,10 @@ def test_workbench_hides_preview_degradation_banner() -> None:
 
 def test_claude_select_all_shortcut_is_ctrl_shift_a() -> None:
   claude = (ROOT / "CLAUDE.md").read_text(encoding="utf-8")
-  section = claude.split("## 12.", 1)[1].split("## 13.", 1)[0]
+  # S-20 把 CLAUDE.md 从 128 KB 精简为 <30 KB，章节号随之重排（原 §12.1 → §6.3）。
+  # 这里改为按**章节标题**定位，不再绑定编号 —— 断言语义一字未改（仍是"该表必须写
+  # Ctrl + Shift + A 带空格、且不得写 Ctrl + a"），只是不再因为文档重排而失效。
+  section = claude.split("### 6.3 交互与快捷键", 1)[1].split("### 6.4", 1)[0]
   assert "Ctrl + Shift + A" in section
   assert "`Ctrl + a`" not in section
 

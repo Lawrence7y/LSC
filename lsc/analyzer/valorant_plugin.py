@@ -557,7 +557,6 @@ class ValorantAnalyzerPlugin:
                 source_profile=state.get("valorant_profile"),
                 ocr_sample_interval=float(state.get("ocr_sample_interval", 1.0)),
                 refine_boundaries=_finalize,
-                fast_mode=bool(state.get("realtime_fast_mode", False)) and not _finalize,
             ) or []
             _ocr_elapsed = time.monotonic() - _stage_t0
             if state.get("scan_succeeded") is False:

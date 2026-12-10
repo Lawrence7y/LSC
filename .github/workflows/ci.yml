@@ -20,22 +20,66 @@ jobs:
           cache: pip
 
       - name: Install lint tools
+        # 版本必须与 .pre-commit-config.yaml 的 ruff pin 和本地保持一致：
+        # 之前这里装的是 unpinned 最新版，上游发新版就能把 main 的 lint job 弄红。
         run: |
           python -m pip install --upgrade pip
-          pip install ruff mypy types-psutil
+          pip install "ruff==0.15.16" "mypy==2.1.0" types-psutil
 
-      - name: Run ruff (lsc + python-backend)
-        run: ruff check lsc/ python-backend/
+      - name: Run ruff (whole repo)
+        # 2026-09-18：范围从 `ruff check lsc/ python-backend/` 扩到全仓。原因：
+        # tests/ 从未被任何门禁检查（实测 24 条：未用 import、lambda 赋值、
+        # % 格式化、zip 无 strict），scripts/ 被显式 `--exit-zero` 放行（13 条，
+        # 其中 eval_source_dataset 的 `all_passed` 算了却没人用、
+        # recover_and_backfill_broadcast 的返回注解引用了未导入的名字）。
+        # 两条都已清零，因此改为 `ruff check .` —— 路径清单本身就是要手工同步的
+        # 第二份表，全仓一条命令不再有需要记住的范围。
+        run: ruff check .
 
-      - name: Run mypy (configured scope)
-        # ponytail: 87 errors in 22 files (orchestrator为主); 过渡期不阻塞CI，开issue跟踪清零
-        run: mypy --show-error-codes || echo "::warning::mypy 87 errors pending, tracking in issue #mypy-cleanup"
+      - name: Run mypy (blocking, with per-module debt ratchet)
+        # 2026-09-18：此前是 `mypy ... || echo "::warning::"` —— 全仓静默放行，
+        # 注释里的"87 errors"也一直没更新（实测涨到 112）。现在阻塞：
+        # 存量债务以 pyproject 的 `disable_error_code` **按模块 × 按错误码**精确豁免，
+        # 因此 (a) 非豁免文件 (b) 豁免文件里新出现的错误码类型 仍会直接卡住 CI。
+        # 已用探针验证：往被豁免模块注入一个未豁免的 name-defined 错误即报错。
+        # 清完一种就从 pyproject 删一种，全仓归零后删除整段 override。
+        run: mypy --show-error-codes
 
-      - name: Ruff scripts informational
-        run: ruff check scripts/valorant_vision/ --exit-zero
-        continue-on-error: true
+  frontend-tests:
+    # 2026-09-18：此前 CI 只跑 `npm ci` + `tsc --noEmit`，vitest 用例从不执行
+    # —— 一条守 2026-09-15 真机回看事故的用例红了两个版本都没人发现。
+    # 这里跑开发者本地的同一条命令（package.json 的 `test` = `vitest run`）。
+    # 包管理器：统一用 npm（D-11）。pnpm 锁文件已于 2026-10-19 删除（PR-0.1，
+    # lsc-electron/pnpm-lock.yaml 与 pnpm-workspace.yaml 均移除），package-lock.json
+    # 保持同步，`npm ci --dry-run` exit 0（HEAD 978a0370 起已不再有 npm ci 失败问题）。
+    # 本地若仍是 pnpm 布局的 node_modules，与 CI 的 npm ci 树存在次版本差异（实测 26 个包），
+    # **以 CI 结果为准**。
+    name: Frontend tests (vitest)
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: lsc-electron/package-lock.json
+
+      - name: Install npm dependencies
+        working-directory: lsc-electron
+        run: npm ci
+
+      - name: Run vitest
+        working-directory: lsc-electron
+        run: npm test
 
   electron-typecheck:
+    name: Typecheck (renderer + Electron main)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -50,9 +94,17 @@ jobs:
         working-directory: lsc-electron
         run: npm ci
 
-      - name: Typecheck Electron frontend
+      - name: Typecheck renderer (src, includes *.test.ts)
         working-directory: lsc-electron
         run: npx tsc --noEmit
+
+      - name: Typecheck Electron main process
+        # 2026-09-18 缺口：`npm run build` 与上面的 job 都只跑默认 tsconfig.json
+        # （include: src），主进程工程 tsconfig.electron.json 在 CI 与打包前
+        # **从不做类型检查** —— 窗口/托盘/后端子进程/单实例锁这条链裸奔上生产线。
+        # 实测当日该工程 0 错误，补门禁不引入存量债。
+        working-directory: lsc-electron
+        run: npx tsc --noEmit --project tsconfig.electron.json
 
   test:
     runs-on: ${{ matrix.os }}
@@ -92,7 +144,14 @@ jobs:
       - name: Run tests with coverage
         env:
           QT_QPA_PLATFORM: offscreen
-        run: pytest -v --cov=lsc --cov-report=xml --cov-report=term
+        # 2026-09-18：口径从 `--cov=lsc`（报 73%）扩到 lsc + python-backend。
+        # python-backend 此前完全不被测量，而它装着最关键的并发/导出编排
+        # （handlers/room_handler.py 本地实测只有 39%）。合并后真实基线 62%。
+        # 阈值是"防退步"的地板，不是目标值：本地 62%，留 7 个点吸收
+        # Linux/Windows 平台分支差异；首个 CI 基线出来后就该往上抬。
+        run: >
+          pytest -v --cov=lsc --cov=python-backend
+          --cov-report=xml --cov-report=term --cov-fail-under=55
 
       - name: Upload coverage report
         uses: actions/upload-artifact@v4
@@ -101,11 +160,75 @@ jobs:
           path: coverage.xml
         if: always()
 
+  # ENG-05：Python 3.13 实验矩阵。**刻意做成独立 job 而不是往 test 的矩阵里加一档**，
+  # 原因：往 `test` 里加会污染它的结论 —— (a) 该 job 是 release 的 needs，
+  # 3.13 因 BUG-01（rapidocr-onnxruntime 无 cp313 轮子）必然装依赖失败，
+  # 会把发布卡死；(b) job 级 continue-on-error 只让 workflow 结论变绿，
+  # `needs.test.result` 仍是 failure，release 依然被跳过。独立 job + 软失败
+  # 既不阻塞主干，又保留"3.13 到底能不能跑"的可见信号。
+  # BUG-01 修复后：删除本 job，把 "3.13" 加回 test 的 python-version 矩阵。
+  test-python313-experimental:
+    name: Test (Python 3.13, experimental)
+    continue-on-error: true  # 见上方注释；BUG-01 修复后整个 job 删除
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      - name: Install FFmpeg (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+
+      - name: Install FFmpeg (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          choco install ffmpeg -y
+          echo "C:\ProgramData\chocolatey\bin" >> $env:GITHUB_PATH
+
+      - name: Install Python dependencies
+        # BUG-01 未修时这里会失败（rapidocr-onnxruntime requires_python <3.13）。
+        # 保持硬失败：正是这条失败在提示"上游还没放开 3.13"。
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install pytest pytest-cov
+
+      - name: Run tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: pytest -q
+
+  # TODO(ENG-05 遗留)：Linux E2E 冒烟任务（只跑后端）。
+  # 计划书要求新增一个 `e2e-linux` job：在 ubuntu-latest 上拉起 python-backend，
+  # 跑 tools/e2e/ 的冒烟脚本，验证 WS 握手 + rooms_updated + 一次 export 全链路。
+  # **本轮（PR-0.2）刻意不实现** —— 计划书把它排在 PR-0.3 之后，且新增 job 会改变
+  # release 的 needs 图，属于独立决策。
+  # 2026-10-19 复核：两个前置依赖**现在都已落地**，实现不再有硬阻碍：
+  #   1) tools/e2e/ 已存在（README.md / make_test_streams.py / measure_clip_offset.py /
+  #      sample_cpu.py）；
+  #   2) LSC_DEV_ALLOW_PRIVATE_URLS 已在 lsc/platforms/url_policy.py:49 实现
+  #      （_dev_allow_private：非打包环境 + 值为 "1" 才放行私网）。
+  # **前置已就绪**：tools/e2e/ + LSC_DEV_ALLOW_PRIVATE_URLS 都在（见上）。
+  # **缺口是决策而非依赖**：① 冒烟 flakiness 策略（本 PR 目标是"让 CI 可信"，
+  # 塞一个真实起后端 + 跑 FFmpeg 的全链路冒烟进去，一旦 flaky 就把整条 CI 的
+  # 可信度一起赔掉，与目标相反）；② 它是否进 release.needs 属产品/发布策略
+  # （计划书 §0.3 请示范围）。故留待 Lead/负责人决定，不在 PR-0.2 落地。
   # ===== Electron 发布 =====
   release:
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: windows-latest
-    needs: [lint, electron-typecheck, test]
+    needs: [lint, electron-typecheck, frontend-tests, test]
     permissions:
       contents: write
 
@@ -119,12 +242,90 @@ jobs:
           cache: 'npm'
           cache-dependency-path: lsc-electron/package-lock.json
 
+      - name: Release integrity (tag == package.json version, on the 1.x line, never regressing)
+        # 2026-09-18 实测到两类发布事故：
+        # ① 版本号倒退 —— v3.0.23 打在 2026-09-01 21:26，同一天 22:00 又打了 v1.0.11。
+        #    更新检测用 compareVersions 比 [major,minor,patch] 数值 ⇒ 装过 v2/v3 的用户
+        #    永远看到"已是最新版本"，升级通道对这部分用户永久关闭。
+        # ② v1.0.12~v1.0.15 无 tag 就发了版 —— 基于 tag 的发布流程没被一致执行。
+        # 这里把能自动卡的那部分卡住：tag 必须等于 package.json 的 version，且不得倒退。
+        # 2026-09-19 用户决策：**发布线定为 1.x**（v2.0.0/v3.0.x 是 2026-07 起的编号实验，
+        # 已于 2026-09-01 回到 1.x 并连续发到 v1.0.17）。于是"不得倒退"的口径改为
+        # **只与同主线（v1.*）比** —— 否则守卫会把 v1.0.18 拦死，与实际发布线自相矛盾。
+        # 跨线（1.x 低于 v3.0.23）不再判失败，但必须响亮提醒：那批安装实例收不到更新。
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          VER="$(node -p "require('./lsc-electron/package.json').version")"
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::tag 必须是 vX.Y.Z（不带预发布后缀）：$TAG"
+            exit 1
+          fi
+          if [ "${TAG#v}" != "$VER" ]; then
+            echo "::error::tag $TAG 与 package.json 的 version $VER 不一致"
+            exit 1
+          fi
+          # 同一个版本号在三个地方各写一遍（package.json / pyproject.toml / package-lock.json）。
+          # 2026-09-19 曾实测到它们飘开（package.json=1.0.17、pyproject=1.0.16、
+          # lock=1.0.11）—— 旧守卫只比 package.json，所以没人发现。
+          # 2026-10-19 复核：三者当前已同步为 1.0.17（deps-bootstrap 在 HEAD 978a0370
+          # 的"依赖版本收紧"提交里对齐）。这条守卫仍然保留：它防的是**将来**再次飘开，
+          # 让"发版时三处必须同步"成为机器判据，而不是靠记性。
+          PY_VER="$(python -c "import tomllib;print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])")"
+          LOCK_VER="$(node -p "require('./lsc-electron/package-lock.json').version")"
+          for pair in "pyproject.toml:$PY_VER" "package-lock.json:$LOCK_VER"; do
+            if [ "${pair#*:}" != "$VER" ]; then
+              echo "::error::${pair%%:*} 的 version (${pair#*:}) 与 package.json 的 $VER 不一致"
+              exit 1
+            fi
+          done
+          MAJOR="$(cut -d. -f1 <<< "${TAG#v}")"
+          if [ "$MAJOR" != "1" ]; then
+            echo "::error::发布线已定为 1.x（2026-09-19 决策，见债务报告 §8/§11.33）：tag $TAG 不在这条线上。"
+            exit 1
+          fi
+          git fetch --tags --quiet || true
+          SORT=(sort -t. -k1,1n -k2,2n -k3,3n)
+          HIGHEST="$(git tag -l "v${MAJOR}.*" | sed 's/^v//' | "${SORT[@]}" | tail -1 || true)"
+          echo "本次 ${TAG#v} / 同线（v${MAJOR}.x）现存最高 ${HIGHEST:-无}"
+          if [ -n "${HIGHEST:-}" ]; then
+            TOP="$(printf '%s\n%s\n' "$HIGHEST" "${TAG#v}" | "${SORT[@]}" | tail -1)"
+            if [ "$TOP" != "${TAG#v}" ]; then
+              echo "::error::同线版本号倒退：${TAG#v} 不高于已存在的 v$HIGHEST。会让更新检测永久失效，拒绝发布。"
+              exit 1
+            fi
+          fi
+          OTHER_HIGHEST="$(git tag -l 'v*' | grep -v "^v${MAJOR}\." | sed 's/^v//' | "${SORT[@]}" | tail -1 || true)"
+          if [ -n "${OTHER_HIGHEST:-}" ] \
+            && [ "$(printf '%s\n%s\n' "$OTHER_HIGHEST" "${TAG#v}" | "${SORT[@]}" | tail -1)" != "${TAG#v}" ]; then
+            echo "::warning::${TAG#v} 低于已存在的废弃线标签 v$OTHER_HIGHEST —— 装过 v$OTHER_HIGHEST 的用户" \
+              "用 compareVersions 比数值会永远看到「已是最新版本」，升级通道对那部分安装关闭。" \
+              "（2026-09-19 已知并接受的后果；要救他们得改更新判据，见报告 §11.33）"
+          fi
+
       - name: Install npm dependencies
         working-directory: lsc-electron
         run: npm ci
+
+      - name: Prepare self-contained runtime bundle
+        # 2026-12-10 事故：release job 从不跑 prep-bundle，而 .bundle/ 是
+        # gitignored —— 于是 CI 产出的安装包不含嵌入式 Python / uv / 依赖包 /
+        # FFmpeg。electron-builder 对缺失的 extraResources 源目录只打警告
+        # ("file source doesn't exist") 就继续，构建照样变绿；用户装的时候
+        # 安装器才去联网拉依赖，失败就 Abort 整个安装。
+        # 这里显式产出**自包含**包（离线可用），不依赖 runner 里的历史残留。
+        working-directory: lsc-electron
+        run: npm run prep-bundle
+
+      - name: Verify bundle before packaging (fail fast)
+        # 打包前硬校验：python.exe / uv.exe / numpy / ffmpeg 及 import 自检。
+        # 缺件必须在这里炸，而不是在用户机器上装不上的时候才发现。
+        working-directory: lsc-electron
+        run: npm run verify-bundle
 
       - name: Build & Publish Electron app
         working-directory: lsc-electron
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: npx vite build && npx electron-builder --publish always
+        run: node scripts/verify-bundle.mjs && npx vite build && npx electron-builder --publish always

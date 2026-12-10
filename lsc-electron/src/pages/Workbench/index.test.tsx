@@ -1,14 +1,28 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest'
-import { render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 
 // ─── Mock 重依赖 hooks / 服务 ────────────────────────────────────────
+
+// 捕获 useWebSocket().on 注册的后端推送处理器：timeline_updated 等广播需要主动触发。
+const wsMock = vi.hoisted(() => ({
+  handlers: new Map<string, (data: any) => void>(),
+}))
+// 捕获 ControlBar 收到的回调：直接驱动 handleControlAddClip 等真实交互。
+const controlBarMock = vi.hoisted(() => ({
+  props: null as Record<string, any> | null,
+}))
 
 vi.mock('@/hooks/useWebSocket', () => ({
   useWebSocket: () => ({
     isConnected: true,
     connectionStatus: 'connected',
     send: vi.fn(),
-    on: vi.fn(() => () => {}),
+    on: (event: string, handler: (data: any) => void) => {
+      wsMock.handlers.set(event, handler)
+      return () => {
+        wsMock.handlers.delete(event)
+      }
+    },
     reconnect: vi.fn(),
   }),
   wsClient: { on: vi.fn(() => () => {}), send: vi.fn() },
@@ -92,7 +106,10 @@ vi.mock('./components/RoomCard', () => ({
 }))
 
 vi.mock('./components/ControlBar', () => ({
-  ControlBar: () => <div data-testid="control-bar" />,
+  ControlBar: (props: Record<string, any>) => {
+    controlBarMock.props = props
+    return <div data-testid="control-bar" />
+  },
 }))
 
 vi.mock('./components/Onboarding', () => ({
@@ -128,7 +145,7 @@ vi.mock('@/components/RecordingSpecSelector', () => ({
 import Workbench, { reconcileContinuousListedClips } from './index'
 import { useAppStore } from '@/store/appStore'
 import { sendRequest } from '@/utils/wsRequest'
-import type { RoomSession, ClipSegment } from '@/types'
+import type { RoomSession, ClipSegment, TimelineContext } from '@/types'
 
 describe('持续分析切片快照', () => {
   it('重连后补齐并按 room_id + round_key 更新，不产生重复条目', () => {
@@ -202,6 +219,8 @@ function makeClip(overrides: Partial<ClipSegment> = {}): ClipSegment {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  wsMock.handlers.clear()
+  controlBarMock.props = null
   try {
     localStorage.removeItem('lsc.wantAnalysisDraft')
   } catch {
@@ -304,5 +323,102 @@ it('仅停止分析（immediate idle）后自动触发剪映草稿', async () =>
         120000,
       )
     })
+  })
+})
+
+// ─── BUG-03 / UI-04：切片就绪状态推送与本地预检移除 ──────────────────
+
+function makeTimelineContext(clipReady: boolean, recordingId = ''): TimelineContext {
+  return {
+    timeline_id: 'tl-1',
+    reference_room_id: 'room-1',
+    preview_ready: true,
+    clip_ready: clipReady,
+    created_at: 100,
+    room_snapshots: {
+      'room-1': {
+        preview_epoch_id: 'epoch-1',
+        recording_id: recordingId,
+        preview_to_common_delta: 0,
+        recording_to_common_delta: 100,
+        align_confidence: 0.9,
+        media_start_mono: 100,
+      },
+    },
+  }
+}
+
+/** 公共轴已就绪、控制栏可添加切片的场景；clip_ready 模拟前端缓存的旧值。 */
+function seedCommonAxisScenario(clipReady: boolean) {
+  useAppStore.setState({
+    rooms: [makeRoom({ mark_in: 10, mark_out: 20, record_output_path: '/tmp/room-1.mp4' })],
+    selectedRoomId: 'room-1',
+    timelineContext: makeTimelineContext(clipReady, clipReady ? 'rec-1' : ''),
+  })
+}
+
+describe('切片就绪状态推送（BUG-03 / UI-04）', () => {
+  it('收到 timeline_updated 后 store 的 clip_ready 变为 true，添加切片不再被本地预检拦下', async () => {
+    seedCommonAxisScenario(false)
+    render(<Workbench />)
+
+    const handler = wsMock.handlers.get('timeline_updated')
+    expect(handler, '前端必须订阅 timeline_updated').toBeTruthy()
+
+    // 后端在录制就绪后推送最新上下文（clip_ready False → True）；payload 与 timeline_ready 同构
+    await act(async () => {
+      handler!({ timeline: makeTimelineContext(true, 'rec-1') })
+    })
+    expect(useAppStore.getState().timelineContext?.clip_ready).toBe(true)
+
+    vi.mocked(sendRequest).mockResolvedValueOnce({
+      success: true,
+      clips: [{ clip_id: 'clip-1', room_id: 'room-1', common_start: 10, common_end: 20 }],
+    })
+    await act(async () => {
+      await controlBarMock.props!.onAddClip()
+    })
+
+    expect(sendRequest).toHaveBeenCalledWith(
+      expect.anything(),
+      'create_clip_snapshot',
+      expect.objectContaining({ timeline_id: 'tl-1', target_room_ids: ['room-1'] }),
+    )
+  })
+
+  it('后端返回 CLIP_NOT_READY 时展示 UI-04 可操作提示，并给出重新对齐入口', async () => {
+    // 缓存仍是旧的 clip_ready=false：旧实现在本地直接 return，根本不会发请求
+    seedCommonAxisScenario(false)
+    vi.mocked(sendRequest).mockResolvedValueOnce({ success: false, error: 'CLIP_NOT_READY' })
+    render(<Workbench />)
+
+    await act(async () => {
+      await controlBarMock.props!.onAddClip()
+    })
+
+    // 关键回归点：请求已发出（旧实现被本地预检拦在这里之前）
+    expect(sendRequest).toHaveBeenCalledWith(
+      expect.anything(),
+      'create_clip_snapshot',
+      expect.objectContaining({ timeline_id: 'tl-1' }),
+    )
+
+    const text = await screen.findByText('录制尚未就绪，请稍候或点击重新对齐')
+    const notice = text.closest('.ant-message-notice-content')
+    expect(notice).toBeTruthy()
+    const entry = within(notice as HTMLElement).getByRole('button', { name: '一键对齐' })
+
+    // 入口真的接进了「一键对齐」流程：测试环境无 MSE 播放器注册表，流程自身拦截并留日志
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      await act(async () => {
+        fireEvent.click(entry)
+      })
+      expect(warnSpy).toHaveBeenCalledWith(
+        '[Workbench] 一键对齐被拦截：window.__msePlayers 注册表不存在',
+      )
+    } finally {
+      warnSpy.mockRestore()
+    }
   })
 })

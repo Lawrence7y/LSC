@@ -73,6 +73,10 @@ _URL_ROUTER: dict[str, tuple[str, ...]] = {
     "live.douyin.com": ("douyin",),
     "www.douyin.com": ("douyin",),
     "douyin.com": ("douyin",),
+    # 分享短链：缺这条会落到 GenericPage，探测不带抖音 Referer ⇒ CDN 403
+    "v.douyin.com": ("douyin",),
+    "www.iesdouyin.com": ("douyin",),
+    "iesdouyin.com": ("douyin",),
     "www.huya.com": ("huya",),
     "huya.com": ("huya",),
     "m.huya.com": ("huya",),

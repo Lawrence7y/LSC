@@ -1,22 +1,44 @@
 # LSC Live Stream Clipper - Bundle Resources Preparation
-# Downloads embedded Python + uv dependency installer.
-# With -WithDeps, also bundles ALL Python dependencies and FFmpeg inside the
-# installer (required for Microsoft Store / MSIX builds, policy 10.2.5:
-# the product must not download/install software at runtime).
+# Downloads embedded Python + uv dependency installer, and (by default) bundles
+# ALL Python dependencies and FFmpeg so the installer is **self-contained**:
+# works on a clean machine with no Python, no FFmpeg, no network.
+#
+# 为什么默认自包含（2026-12-10 事故）：
+#   「薄包 + 安装阶段联网 pip/GitHub」在用户机器上不可靠：安装器
+#   (build/installer.nsh) 在 customInstall 里跑 PowerShell 下载依赖，失败就
+#   Abort 整个安装 —— 用户看到的就是「安装阶段报错、装不上」。开发机因为
+#   .bundle 里有历史残留依赖而一切正常，正好是「严重依赖本机环境」。
+#   因此默认改为自包含；薄包需要显式 -Thin，且仅用于自有机器/内测。
 #
 # Output:
 #   .bundle/python            - embedded Python (consumed by electron-builder)
-#   .bundle/uv                - uv dependency installer (for dev/runtime fallback)
-#   .bundle/python/python-packages  - bundled site-packages (only with -WithDeps)
-#   .bundle/ffmpeg            - bundled FFmpeg binaries (only with -WithDeps)
+#   .bundle/uv                - uv dependency installer (runtime fallback)
+#   .bundle/python/python-packages  - bundled site-packages (self-contained only)
+#   .bundle/ffmpeg            - bundled FFmpeg binaries (self-contained only)
+#   .bundle/.deps-fingerprint - requirements 指纹（判断内置依赖是否过期）
 #
 # Usage:
-#   .\scripts\prep-bundle.ps1             # small installer (~60MB, runtime download)
-#   .\scripts\prep-bundle.ps1 -WithDeps   # self-contained installer (~1.5GB, offline)
+#   .\scripts\prep-bundle.ps1             # 自包含（默认，离线可用）
+#   .\scripts\prep-bundle.ps1 -Thin       # 薄包（首次启动/安装时联网下载依赖）
+#   .\scripts\prep-bundle.ps1 -WithDeps   # 兼容旧参数，等同默认行为
+#
+# S-01（2026-10-19）：bundle 不再包含 torch / faster-whisper / open-clip-torch
+# （运行时零 import），安装包体积随之下降。
 
 param(
-    [switch]$WithDeps
+    [switch]$WithDeps,
+    [switch]$Thin,
+    # 允许 -Thin 删除残留的内置依赖/FFmpeg（约 1GB 下载缓存）。默认只报错不删。
+    [switch]$Force
 )
+
+# 默认自包含：只有显式 -Thin 才退回「运行时联网下载」。
+if ($Thin) {
+    $WithDeps = $false
+} else {
+    $WithDeps = $true
+}
+
 
 $ErrorActionPreference = "Stop"
 
@@ -24,7 +46,25 @@ $ErrorActionPreference = "Stop"
 $PythonVersion = "3.12.10"
 $PythonArch = "amd64"
 $UvUrl = "https://github.com/astral-sh/uv/releases/latest/download/uv-x86_64-pc-windows-msvc.zip"
-$PipIndexUrl = "https://pypi.tuna.tsinghua.edu.cn/simple"
+# ----- Pip index (ENG-04) -----
+# 默认**不向 pip 指定**索引：pip 自己按 PIP_INDEX_URL > pip.conf > 官方 PyPI 解析，
+# 用户已有的配置得以保留（旧实现硬编码清华镜像，把用户配置整个盖掉）。
+# 需要国内镜像时显式设置环境变量（设置页「国内镜像」的落地值）：
+#   $env:LSC_PIP_INDEX_URL = 'tsinghua'      # 预设别名：tsinghua / aliyun / ustc
+#   $env:LSC_PIP_INDEX_URL = 'https://mirrors.aliyun.com/pypi/simple'
+$PipMirrorPresets = @{
+    'tsinghua' = 'https://pypi.tuna.tsinghua.edu.cn/simple'
+    'aliyun'   = 'https://mirrors.aliyun.com/pypi/simple'
+    'ustc'     = 'https://pypi.mirrors.ustc.edu.cn/simple'
+}
+$PipIndexUrl = ''
+if ($env:LSC_PIP_INDEX_URL) {
+    $rawIndex = $env:LSC_PIP_INDEX_URL.Trim()
+    $preset = $PipMirrorPresets[$rawIndex.ToLower()]
+    $PipIndexUrl = if ($preset) { $preset } else { $rawIndex }
+}
+$PipIndexArgs = @()
+if ($PipIndexUrl) { $PipIndexArgs = @('--index-url', $PipIndexUrl) }
 $FfmpegUrls = @(
     "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl-shared.zip",
     "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl-shared.zip"
@@ -138,7 +178,7 @@ Write-OK "uv dependency installer ready"
 
 # ============ [3/4] Bundled Python dependencies (only with -WithDeps) ============
 if ($WithDeps) {
-    Write-Step "[3/4] Install ALL Python dependencies into bundle (offline Store build)"
+    Write-Step "[3/4] Install ALL Python dependencies into bundle (self-contained, offline)"
 
     $Requirements = Join-Path $ProjectRoot "requirements.txt"
     $RequirementsAi = Join-Path $ProjectRoot "requirements-ai.txt"
@@ -151,65 +191,111 @@ if ($WithDeps) {
         exit 1
     }
 
-    if (Test-Path $PackagesDir) {
-        Remove-Item $PackagesDir -Recurse -Force
+    # ── 依赖指纹：requirements 没变且包已装齐则跳过重装 ──────────────────
+    # 旧实现每次构建都 Remove-Item + 重装 1GB 依赖（5~10 分钟），于是「构建很慢」
+    # 反过来诱导大家去用薄包；这里让它几秒完成，自包含就不再是成本问题。
+    $DepsFingerprintFile = Join-Path $BundleDir ".deps-fingerprint"
+    $DepsFingerprintTag = "bundle-deps-v2"
+    $hashBuilder = [System.Text.StringBuilder]::new()
+    [void]$hashBuilder.AppendLine($DepsFingerprintTag)
+    foreach ($reqFile in @($Requirements, $RequirementsAi)) {
+        [void]$hashBuilder.AppendLine((Get-FileHash -LiteralPath $reqFile -Algorithm SHA256).Hash)
     }
-    New-Item -ItemType Directory -Path $PackagesDir -Force | Out-Null
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    $ExpectedFingerprint = (($sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($hashBuilder.ToString()))) | ForEach-Object { $_.ToString("x2") }) -join ""
+    $sha.Dispose()
 
-    Write-Host "  Installing Python packages (core + AI, torch CPU) to $PackagesDir" -ForegroundColor Gray
-    & $UvExe pip install `
-        --system-certs `
-        --no-python-downloads `
-        --python $PythonExe `
-        --target $PackagesDir `
-        --torch-backend cpu `
-        --index-url $PipIndexUrl `
-        --requirements $Requirements `
-        --requirements $RequirementsAi
-    if ($LASTEXITCODE -ne 0) {
-        Write-Err "uv pip install failed (exit $LASTEXITCODE)"
+    $recordedFingerprint = ""
+    if (Test-Path $DepsFingerprintFile) {
+        $recordedFingerprint = (Get-Content -LiteralPath $DepsFingerprintFile -Raw).Trim()
+    }
+    $bundledDepsReady = (Test-Path (Join-Path $PackagesDir "numpy")) -and ($recordedFingerprint -eq $ExpectedFingerprint)
+
+    if ($bundledDepsReady) {
+        Write-OK "Bundled dependencies already match requirements (fingerprint unchanged), skip reinstall"
+    } else {
+        if (Test-Path $PackagesDir) {
+            Remove-Item $PackagesDir -Recurse -Force
+        }
+        New-Item -ItemType Directory -Path $PackagesDir -Force | Out-Null
+
+        Write-Host "  Installing Python packages (core + OCR/AI) to $PackagesDir" -ForegroundColor Gray
+        $uvBaseArgs = @("--system-certs", "--no-python-downloads", "--python", $PythonExe, "--target", $PackagesDir)
+        if ($PipIndexArgs.Count -gt 0) { $uvBaseArgs += $PipIndexArgs }
+        & $UvExe pip install @uvBaseArgs --requirements $Requirements --requirements $RequirementsAi
+        if ($LASTEXITCODE -ne 0) {
+            Write-Err "uv pip install failed (exit $LASTEXITCODE)"
+            exit 1
+        }
+
+        # DirectML：用 onnxruntime-directml 替换 rapidocr 拉取的 CPU onnxruntime
+        # （离线可用，DML 为 Windows 系统组件，无需额外安装）
+        Write-Host "  Installing onnxruntime-directml (Windows GPU acceleration)..." -ForegroundColor Gray
+        Get-ChildItem -LiteralPath $PackagesDir -ErrorAction SilentlyContinue |
+            Where-Object {
+                $_.Name -eq "onnxruntime" -or
+                $_.Name -like "onnxruntime-*.dist-info" -or
+                $_.Name -like "onnxruntime_directml-*.dist-info"
+            } |
+            Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+        & $UvExe pip install @uvBaseArgs --upgrade "onnxruntime-directml>=1.18,<2"
+        if ($LASTEXITCODE -ne 0) {
+            Write-Err "onnxruntime-directml install failed (exit $LASTEXITCODE)"
+            exit 1
+        }
+
+        # 校验：DirectML provider 可用性（打包机必须通过，否则自包含包启动门禁会拒绝启动）
+        $PackagesDirLiteral = $PackagesDir.Replace("'", "''")
+        $probe = "import sys; sys.path.insert(0, r'$PackagesDirLiteral'); import onnxruntime as ort; p=ort.get_available_providers(); print(p); raise SystemExit(0 if ('DmlExecutionProvider' in p or 'CUDAExecutionProvider' in p) else 42)"
+        & $PythonExe -c $probe 2>&1 | ForEach-Object { Write-Host "  $_" -ForegroundColor Gray }
+        if ($LASTEXITCODE -ne 0) {
+            Write-Err "DirectML probe failed on build machine; self-contained build would be rejected by the startup gate"
+            exit 1
+        }
+        Write-OK "onnxruntime DirectML enabled"
+
+        Set-Content -LiteralPath $DepsFingerprintFile -Value $ExpectedFingerprint -NoNewline
+        Write-OK "Dependency fingerprint recorded: $DepsFingerprintFile"
+    }
+
+    # ── import 预检：只查目录存在发现不了 VC++ 运行库缺失 / 半截解压 ──────
+    # 必须用**打包后的布局**跑：python.exe 旁没有 python-packages，依赖在
+    # resources/python-packages（由 ._pth 的 ../python-packages 指过去）。
+    $importProbe = "import numpy, websockets, psutil; print('imports-ok')"
+    $importOutput = & $PythonExe -c $importProbe 2>&1
+    $importOutput | ForEach-Object { Write-Host "  $_" -ForegroundColor Gray }
+    if ($LASTEXITCODE -ne 0 -or (($importOutput -join " ") -notmatch "imports-ok")) {
+        Write-Err "Bundled dependencies are not importable by the embedded Python (numpy/websockets/psutil)"
+        Write-Err "Delete .bundle/python/python-packages and rerun this script"
         exit 1
     }
-
-    # DirectML：用 onnxruntime-directml 替换 rapidocr 拉取的 CPU onnxruntime
-    # （Store 版离线可用，DML 为 Windows 系统组件，无需额外安装）
-    Write-Host "  Installing onnxruntime-directml (Windows GPU acceleration)..." -ForegroundColor Gray
-    Get-ChildItem -LiteralPath $PackagesDir -ErrorAction SilentlyContinue |
-        Where-Object {
-            $_.Name -eq 'onnxruntime' -or
-            $_.Name -like 'onnxruntime-*.dist-info' -or
-            $_.Name -like 'onnxruntime_directml-*.dist-info'
-        } |
-        Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
-    & $UvExe pip install `
-        --system-certs `
-        --no-python-downloads `
-        --python $PythonExe `
-        --target $PackagesDir `
-        --upgrade `
-        --index-url $PipIndexUrl `
-        'onnxruntime-directml>=1.18,<2'
-    if ($LASTEXITCODE -ne 0) {
-        Write-Err "onnxruntime-directml install failed (exit $LASTEXITCODE)"
-        exit 1
-    }
-
-    # 校验：DirectML provider 可用性（打包机必须通过，否则 Store 版分析退回 CPU）
-    $PackagesDirLiteral = $PackagesDir.Replace("'", "''")
-    $probe = "import sys; sys.path.insert(0, r'$PackagesDirLiteral'); import onnxruntime as ort; p=ort.get_available_providers(); print(p); raise SystemExit(0 if ('DmlExecutionProvider' in p or 'CUDAExecutionProvider' in p) else 42)"
-    & $PythonExe -c $probe 2>&1 | ForEach-Object { Write-Host "  $_" -ForegroundColor Gray }
-    if ($LASTEXITCODE -ne 0) {
-        Write-Err "DirectML probe failed on build machine; Store build would run AI on CPU"
-        exit 1
-    }
-    Write-OK "onnxruntime DirectML enabled"
+    Write-OK "Embedded Python can import bundled dependencies"
 
     $pkgSize = [math]::Round((Get-ChildItem $PackagesDir -Recurse | Measure-Object -Property Length -Sum).Sum / 1MB, 1)
     Write-OK "Bundled Python packages: $PackagesDir ($pkgSize MB)"
 } else {
-    Write-Step "[3/4] Skip bundling Python dependencies (runtime-download build)"
-    if (-not (Test-Path $PackagesDir)) {
-        New-Item -ItemType Directory -Path $PackagesDir -Force | Out-Null
+    Write-Step "[3/4] Skip bundling Python dependencies (-Thin: runtime-download build)"
+    # 残留物会**被一起打进安装包**（extraResources 指向同一目录），让「薄包」
+    # 变成体积失控又不确定的混合体。
+    # 但它是约 1GB 的下载缓存：删除属于破坏性操作，默认**不替用户删**，只报错
+    # 并给出命令；确实要清缓存的人用 -Force。
+    $stalePackages = (Test-Path (Join-Path $PackagesDir "numpy"))
+    if ($stalePackages -and -not $Force) {
+        Write-Err "Found stale bundled dependencies: $PackagesDir"
+        Write-Err "A thin build must not ship them (extraResources would include them unconditionally)."
+        Write-Err "Rebuild self-contained instead (recommended): .\scripts\prep-bundle.ps1"
+        Write-Err "Or delete them explicitly: Remove-Item -Recurse -Force '$PackagesDir'   (or rerun with -Force)"
+        exit 1
+    }
+    if (Test-Path $PackagesDir) {
+        $staleSize = [math]::Round((Get-ChildItem $PackagesDir -Recurse -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum / 1MB, 1)
+        Remove-Item $PackagesDir -Recurse -Force -ErrorAction SilentlyContinue
+        Write-Host "  Removed stale bundled packages ($staleSize MB) to keep the thin build deterministic" -ForegroundColor Yellow
+    }
+    New-Item -ItemType Directory -Path $PackagesDir -Force | Out-Null
+    $DepsFingerprintFile = Join-Path $BundleDir ".deps-fingerprint"
+    if (Test-Path $DepsFingerprintFile) {
+        Remove-Item $DepsFingerprintFile -Force -ErrorAction SilentlyContinue
     }
 }
 
@@ -257,11 +343,11 @@ if ($WithDeps) {
     }
 
     # ---- VC++ 2015-2022 runtime DLLs ----
-    # torch/numpy/onnxruntime 的 C 扩展依赖 msvcp140/vcruntime140 等 DLL。
+    # numpy/onnxruntime/opencv 的 C 扩展依赖 msvcp140/vcruntime140 等 DLL。
     # MSIX 应用无法提权安装系统级 vc_redist（medium IL），且 10.2.5 禁止运行时
     # 下载安装——因此把 DLL 直接放到 python.exe 旁边（Windows DLL 搜索顺序
     # 优先 exe 目录），不依赖目标机系统组件安装。
-    # 必需：torch/onnxruntime/opencv 加载所依赖；可选：OpenMP 扩展（vcomp140_1/2）。
+    # 必需：onnxruntime/opencv 加载所依赖；可选：OpenMP 扩展（vcomp140_1/2）。
     $vcRequiredDllNames = @(
         'msvcp140.dll', 'msvcp140_1.dll', 'msvcp140_2.dll',
         'vcruntime140.dll', 'vcruntime140_1.dll',
@@ -315,7 +401,7 @@ if ($WithDeps) {
                 Write-Host "  WARNING: missing VC++ DLLs: $($stillMissing -join ', ')" -ForegroundColor Yellow
             }
             if ($missingRequired -and $copied -eq 0) {
-                Write-Err "No VC++ runtime DLLs copied; torch/onnxruntime will fail to load"
+                Write-Err "No VC++ runtime DLLs copied; onnxruntime/opencv will fail to load"
                 exit 1
             }
         }
@@ -326,10 +412,20 @@ if ($WithDeps) {
     $ffSize = [math]::Round((Get-ChildItem $FfmpegDir -Recurse | Measure-Object -Property Length -Sum).Sum / 1MB, 1)
     Write-OK "Bundled FFmpeg: $FfmpegDir ($ffSize MB)"
 } else {
-    Write-Step "[4/4] Skip bundling FFmpeg (runtime-download build)"
-    if (-not (Test-Path $FfmpegDir)) {
-        New-Item -ItemType Directory -Path $FfmpegDir -Force | Out-Null
+    Write-Step "[4/4] Skip bundling FFmpeg (-Thin: runtime-download build)"
+    # 同 [3/4]：残留的 ffmpeg 会被打进「薄包」，体积暴涨且与预期不符。
+    $staleFfmpeg = Test-Path (Join-Path $FfmpegDir "ffmpeg.exe")
+    if ($staleFfmpeg -and -not $Force) {
+        Write-Err "Found stale bundled FFmpeg: $FfmpegDir"
+        Write-Err "Rebuild self-contained instead (recommended): .\scripts\prep-bundle.ps1"
+        Write-Err "Or delete it explicitly: Remove-Item -Recurse -Force '$FfmpegDir'   (or rerun with -Force)"
+        exit 1
     }
+    if (Test-Path $FfmpegDir) {
+        Remove-Item $FfmpegDir -Recurse -Force -ErrorAction SilentlyContinue
+        Write-Host "  Removed stale bundled FFmpeg to keep the thin build deterministic" -ForegroundColor Yellow
+    }
+    New-Item -ItemType Directory -Path $FfmpegDir -Force | Out-Null
 }
 
 # ============ Summary ============

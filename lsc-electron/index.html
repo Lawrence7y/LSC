@@ -1,5 +1,8 @@
 <!DOCTYPE html>
-<html lang="en">
+<!-- lang 必须与界面语言一致（UI-15）：默认简体中文，运行时由 i18n 的
+     applyDocumentLang() 按用户语言偏好改写为 zh-CN / en。屏幕阅读器按它选发音，
+     浏览器按它判断是否弹翻译条；写死 en 会让中文界面被当成英文页面。 -->
+<html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />

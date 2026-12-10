@@ -48,6 +48,19 @@ _RECORDING_OVERFLOW_SEC = 5.0
 _PREVIEW_STDOUT_STALL_SEC = 15.0
 _HOT_FAILOVER_MERGE_TIMEOUT_SEC = 1800.0
 
+# 录制 sink 的 fMP4 封装参数。**不加 empty_moov**：empty_moov 要求 ffmpeg 在首个
+# moof 之前写死 moov，而音频的 moov 条目要等第一个音频包（ADTS 的 ASC、AC3 的
+# frame size）才写得出来，于是 mux 阶段直接失败：
+#   AAC：Malformed AAC bitstream detected（空壳 moov 已落盘，autobsf 来不及救）
+#   AC3：Cannot write moov atom before AC3 packets
+# 不加时 moov 在首个 fragment 切出后一次写定，之后只追加 moof+mdat ⇒ 边录边可读；
+# default_base_moof ⇒ 段 base 以自身 moof 为基准（前端 Fmp4BoxSplitter 依赖）。
+#
+# ⚠️ 不要加 `-bsf:a aac_adtstoasc`：它只支持 aac，音频是 MP3/AC3 时会在打开输出
+# 那一刻失败（`Codec 'mp3' is not supported by the bitstream filter`）。ADTS→MP4
+# 的转换在不加 empty_moov 时由 ffmpeg 的 autobsf 在 mux 前自动完成。
+RECORDING_MOVFLAGS = "frag_keyframe+default_base_moof"
+
 _NVENC_LOCK_FAILURE_RE = re.compile(
     r"failed locking bitstream buffer|h264_nvenc.*invalid param|hevc_nvenc.*invalid param",
     re.IGNORECASE,
@@ -75,6 +88,124 @@ def _is_h264_startup_noise(stderr: str) -> bool:
     if not parts:
         return False
     return all(_H264_STARTUP_NOISE_RE.search(part) for part in parts)
+
+
+# ---- 上游源视频编码探测（预览 H.264 直通判定，BUG-07）----------------------
+# 预览 sink 只在「源视频确认是 H.264 且本次预览不需要缩放」时用 `-c:v copy`
+# 免转码，其余一律维持转码。判定必须来自事实上游，不能猜：
+# 共享上游把平台流 remux 成 mpegts，PMT 的 stream_type 即源编码
+# （0x1B=H.264 / 0x24=HEVC / …）。所以我们直接在已经流经的 TS 批次里解析
+# PAT/PMT —— 零额外进程、零额外网络连接，且只在编码未知时扫描最初几个批次。
+# 换取的是启动时的一小段等待（见 _PREVIEW_CODEC_WAIT_SEC）。
+_CODEC_SCAN_MAX_BATCHES = 24
+# 预览 sink 拉起前等待上游 PMT 的上限。等不到就按「编码未知」处理 ⇒ 转码。
+_PREVIEW_CODEC_WAIT_SEC = 1.0
+_CODEC_WAIT_INTERVAL_SEC = 0.01
+# PMT stream_type → 编码名（只用于判定/日志，未列出的类型一律视为「非 H.264」）
+_TS_PMT_STREAM_TYPE_CODECS = {
+    0x01: "mpeg1video",
+    0x02: "mpeg2video",
+    0x10: "mpeg4",
+    0x1B: "h264",
+    0x24: "hevc",
+    0x27: "av1",
+    0x33: "vvc",
+    0x42: "avs2",
+}
+
+
+def _ts_payload_offset(packet: bytes) -> int:
+    """返回 TS 包负载起始偏移；无负载/坏包返回 -1。"""
+    if len(packet) < 4 or packet[0] != 0x47:
+        return -1
+    adaptation_field_control = (packet[3] >> 4) & 0x03
+    if adaptation_field_control in (0, 2):
+        return -1
+    offset = 4
+    if adaptation_field_control == 3:
+        if len(packet) < 5:
+            return -1
+        offset = 5 + packet[4]
+    return offset if offset < len(packet) else -1
+
+
+def _ts_pat_pmt_pid(packet: bytes) -> int | None:
+    """从 PAT 包解析 PMT PID；非 PAT 包返回 None。"""
+    if len(packet) < 5 or packet[0] != 0x47 or not packet[1] & 0x40:
+        return None
+    if ((packet[1] & 0x1F) << 8) | packet[2] != 0:
+        return None
+    offset = _ts_payload_offset(packet)
+    if offset < 0:
+        return None
+    payload = packet[offset:]
+    section = 1 + payload[0]  # pointer_field
+    if section + 8 > len(payload) or payload[section] != 0x00:
+        return None
+    length = ((payload[section + 1] & 0x0F) << 8) | payload[section + 2]
+    end = min(len(payload), section + 3 + length - 4)  # 去掉 4 字节 CRC
+    cursor = section + 8
+    while cursor + 4 <= end:
+        program_number = (payload[cursor] << 8) | payload[cursor + 1]
+        pmt_pid = ((payload[cursor + 2] & 0x1F) << 8) | payload[cursor + 3]
+        if program_number:
+            return pmt_pid
+        cursor += 4
+    return None
+
+
+def _ts_pmt_video_stream_type(packet: bytes, pmt_pid: int) -> int | None:
+    """从 PMT 包解析第一个视频流的 stream_type；非该 PMT 包返回 None。"""
+    if len(packet) < 5 or packet[0] != 0x47 or not packet[1] & 0x40:
+        return None
+    if ((packet[1] & 0x1F) << 8) | packet[2] != pmt_pid:
+        return None
+    offset = _ts_payload_offset(packet)
+    if offset < 0:
+        return None
+    payload = packet[offset:]
+    section = 1 + payload[0]  # pointer_field
+    if section + 12 > len(payload) or payload[section] != 0x02:
+        return None
+    length = ((payload[section + 1] & 0x0F) << 8) | payload[section + 2]
+    end = min(len(payload), section + 3 + length - 4)  # 去掉 4 字节 CRC
+    program_info_length = ((payload[section + 10] & 0x0F) << 8) | payload[section + 11]
+    cursor = section + 12 + program_info_length
+    while cursor + 5 <= end:
+        stream_type = payload[cursor]
+        es_info_length = ((payload[cursor + 3] & 0x0F) << 8) | payload[cursor + 4]
+        if stream_type in _TS_PMT_STREAM_TYPE_CODECS:
+            return stream_type
+        cursor += 5 + es_info_length
+    return None
+
+
+def _scan_ts_video_codec(batch: bytes, pmt_pid: int | None) -> tuple[str, int | None]:
+    """扫描一个按 188 字节对齐的 TS 批次，返回 (源视频编码名, PMT PID)。
+
+    编码名为空串表示本批没解析出 PAT/PMT（或只有音频流）。
+    """
+    codec = ""
+    for start in range(0, len(batch) - TS_PACKET_SIZE + 1, TS_PACKET_SIZE):
+        packet = batch[start:start + TS_PACKET_SIZE]
+        if packet[0] != 0x47:
+            continue  # 坏包：批次已按 188 对齐，不在这里重同步
+        if pmt_pid is None:
+            pmt_pid = _ts_pat_pmt_pid(packet)
+            continue
+        stream_type = _ts_pmt_video_stream_type(packet, pmt_pid)
+        if stream_type is not None:
+            codec = _TS_PMT_STREAM_TYPE_CODECS[stream_type]
+            break
+    return codec, pmt_pid
+
+
+def _preview_command_copies_video(command: list[str]) -> bool:
+    """预览命令是否走视频直通（`-c:v copy`）。"""
+    try:
+        return command[command.index("-c:v") + 1] == "copy"
+    except (IndexError, ValueError):
+        return False
 
 
 def lease_rotate_lead_sec(ttl: float) -> float:
@@ -436,6 +567,13 @@ class SharedRoomIngest:
         self._preview_parser = Fmp4SegmentParser()
         self._preview_has_init = False
         self._preview_has_media_segment = False
+        # 上游源视频编码（TS PMT 探测；空串 = 未知，此时预览不敢直通）
+        self._upstream_video_codec = ""
+        self._upstream_pmt_pid: int | None = None
+        self._codec_scan_batches_left = _CODEC_SCAN_MAX_BATCHES
+        # 预览视频直通状态：当前 sink 是否在用 copy / 是否已永久降级
+        self._preview_copy_active = False
+        self._preview_copy_disabled = False
         self._upstream_thread: threading.Thread | None = None
         self._upstream_watch_thread: threading.Thread | None = None
         self._recording_watch_thread: threading.Thread | None = None
@@ -665,6 +803,21 @@ class SharedRoomIngest:
     def preview_last_command(self) -> list[str]:
         return self.last_preview_command
 
+    @property
+    def source_video_codec(self) -> str:
+        """上游源视频编码名（由 TS PMT 探测，如 "h264"；未探测到为空串）。
+
+        预览直通判定只认这个值：空串 = 未知 ⇒ 转码（绝不默认直通）。
+        """
+        with self._lock:
+            return self._upstream_video_codec
+
+    @property
+    def preview_video_copy_active(self) -> bool:
+        """当前预览 sink 是否在使用视频直通（`-c:v copy`）。"""
+        with self._preview_condition:
+            return self._preview_copy_active
+
     def configure_preview(
         self,
         width: int = 0,
@@ -873,7 +1026,7 @@ class SharedRoomIngest:
             *effective_profile.ffmpeg_audio_args(),
             *filter_args,
             "-f", "mp4",
-            "-movflags", "frag_keyframe+empty_moov+default_base_moof",
+            "-movflags", RECORDING_MOVFLAGS,
             recording_path,
         ]
 
@@ -910,6 +1063,47 @@ class SharedRoomIngest:
             pattern,
         ]
 
+    def _wait_for_upstream_codec(self, timeout_sec: float) -> str:
+        """预览 sink 拉起前短暂等待上游 PMT 给出源视频编码。
+
+        上游首批 TS 数据通常几十毫秒内到达（PMT 默认每 ~100ms 重发一次），
+        所以正常路径只会等一小段；上游读线程已退出或没有上游进程时立即返回，
+        拿不到就返回空串 ⇒ 调用方按「编码未知」转码。
+        """
+        deadline = time.monotonic() + max(0.0, float(timeout_sec))
+        while True:
+            with self._lock:
+                codec = self._upstream_video_codec
+                upstream = self._process
+                reader = self._upstream_thread
+            if codec or upstream is None or reader is None or not reader.is_alive():
+                return codec
+            if time.monotonic() >= deadline:
+                return codec
+            time.sleep(_CODEC_WAIT_INTERVAL_SEC)
+
+    def _preview_video_copy_allowed(
+        self,
+        *,
+        width: int,
+        height: int,
+        source_video_codec: str,
+    ) -> bool:
+        """预览视频能否走 `-c:v copy`（免转码）。
+
+        三个条件必须同时成立，缺一即转码（宁可多花 CPU，也不赌黑屏）：
+        ① 源视频编码已确认为 h264（上游 TS PMT 探测；未知不猜）；
+        ② 本次预览不缩放（width/height 任一为 0），copy 下 `-vf scale` 必然失败；
+        ③ 配置开关打开，且本 ingest 没有因 copy 失败降级过。
+        """
+        if width > 0 and height > 0:
+            return False
+        if str(source_video_codec or "").strip().lower() != "h264":
+            return False
+        if self._preview_copy_disabled:
+            return False
+        return bool(load_config().shared_ingest_preview_copy)
+
     def build_preview_command(
         self,
         width: int = 0,
@@ -918,9 +1112,17 @@ class SharedRoomIngest:
         video_bitrate: str = "",
         crf_value: int = 0,
         preview_pipe: str = "pipe:1",
+        source_video_codec: str | None = None,
     ) -> list[str]:
         cfg = load_config()
-        if use_nvenc is None:
+        codec = self.source_video_codec if source_video_codec is None else str(source_video_codec)
+        copy_video = self._preview_video_copy_allowed(
+            width=width,
+            height=height,
+            source_video_codec=codec,
+        )
+        # 直通时不需要探测硬件编码器（省掉一次试编成本），也不要读 NVENC 能力。
+        if use_nvenc is None and not copy_video:
             from lsc.core.services.mse_streamer import _check_nvenc
             use_nvenc = _check_nvenc()
         effective_crf = crf_value or cfg.shared_ingest_preview_crf
@@ -937,42 +1139,55 @@ class SharedRoomIngest:
             "-map", "0:v",
             "-map", "0:a?",
         ]
-        if width > 0 and height > 0:
-            # force_divisible_by=2：force_original_aspect_ratio=decrease 按源 AR 反算
-            # 输出，源与目标框 AR 不一致时会产出奇数（如 853x480），libx264+yuv420p
-            # 要求偶数，否则预览进程秒退、mse_init 永远不就绪。
-            command += [
-                "-vf",
-                f"scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2",
-            ]
-        if use_nvenc:
-            bitrate = video_bitrate or "2500k"
-            command += [
-                "-c:v", "h264_nvenc",
-                "-preset", "p4",
-                "-tune", "ll",
-                "-rc", "cbr",
-                "-b:v", bitrate,
-                "-maxrate", _scaled_kbitrate(bitrate, 12, 10),
-                "-bufsize", _scaled_kbitrate(bitrate, 2),
-            ]
+        if copy_video:
+            # 源已是 H.264 且不需要缩放 ⇒ 视频直通，免转码（CPU 热点消除）。
+            # copy 下不得带任何编码器/滤镜参数：-vf scale、-pix_fmt、-g、
+            # -preset/-crf/-threads、码率上限全部只对转码生效，copy 时带上
+            # 要么被 ffmpeg 忽略（-pix_fmt/-g），要么直接失败（-vf）。
+            # 代价是保留源像素格式与 GOP：直播 H.264 均为 8bit 4:2:0，MSE 可解；
+            # 若某平台怪流出不了首帧，把 shared_ingest_preview_copy 关掉即可回退。
+            command += ["-c:v", "copy"]
         else:
-            bitrate = video_bitrate or "1500k"
+            if width > 0 and height > 0:
+                # force_divisible_by=2：force_original_aspect_ratio=decrease 按源 AR 反算
+                # 输出，源与目标框 AR 不一致时会产出奇数（如 853x480），libx264+yuv420p
+                # 要求偶数，否则预览进程秒退、mse_init 永远不就绪。
+                command += [
+                    "-vf",
+                    f"scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2",
+                ]
+            if use_nvenc:
+                bitrate = video_bitrate or "2500k"
+                command += [
+                    "-c:v", "h264_nvenc",
+                    "-preset", "p4",
+                    "-tune", "ll",
+                    "-rc", "cbr",
+                    "-b:v", bitrate,
+                    "-maxrate", _scaled_kbitrate(bitrate, 12, 10),
+                    "-bufsize", _scaled_kbitrate(bitrate, 2),
+                ]
+            else:
+                bitrate = video_bitrate or "1500k"
+                command += [
+                    "-c:v", "libx264",
+                    "-preset", effective_preset,
+                    "-crf", str(effective_crf),
+                    # 多房间预览各自默认拉满线程会互相饿死 → 编码跟不上消费 →
+                    # 预览队列溢出丢 TS 包洞 → h264 参考链断裂永远解不出首帧
+                    # （2026-09-01 三房预览零产出实测）。预览不需要吞吐，封顶线程数。
+                    "-threads", "2",
+                    "-b:v", bitrate,
+                    "-maxrate", _scaled_kbitrate(bitrate, 4, 3),
+                    "-bufsize", _scaled_kbitrate(bitrate, 2),
+                ]
             command += [
-                "-c:v", "libx264",
-                "-preset", effective_preset,
-                "-crf", str(effective_crf),
-                # 多房间预览各自默认拉满线程会互相饿死 → 编码跟不上消费 →
-                # 预览队列溢出丢 TS 包洞 → h264 参考链断裂永远解不出首帧
-                # （2026-09-01 三房预览零产出实测）。预览不需要吞吐，封顶线程数。
-                "-threads", "2",
-                "-b:v", bitrate,
-                "-maxrate", _scaled_kbitrate(bitrate, 4, 3),
-                "-bufsize", _scaled_kbitrate(bitrate, 2),
+                "-pix_fmt", "yuv420p",
+                "-g", "30",
             ]
+        # muxer/音频参数两条路径完全一致：前端 MSE 依赖 init 段与 fragment 结构，
+        # 直通只换视频编码方式，不动封装。
         command += [
-            "-pix_fmt", "yuv420p",
-            "-g", "30",
             "-c:a", "aac",
             "-b:a", "128k",
             "-ar", "44100",
@@ -1218,6 +1433,20 @@ class SharedRoomIngest:
             if recovering:
                 self.preview_recovery_count += 1
                 self.preview_last_recovery_mono = time.monotonic()
+        # BUG-07：预览是否视频直通取决于上游源编码，而编码只能从上游 TS 的
+        # PMT 读到。所以先把上游拉起来（幂等），再短暂等首批 TS 数据；
+        # 等不到就按「编码未知」转码——绝不靠猜。只有「可能直通」时才等：
+        # 需要缩放 / 已降级 / 开关关闭时这段等待完全没有意义。
+        upstream_error = self._ensure_upstream_started()
+        if upstream_error:
+            return self._preview_start_failed(upstream_error)
+        wants_copy = (
+            load_config().shared_ingest_preview_copy
+            and not self._preview_copy_disabled
+            and not (width > 0 and height > 0)
+        )
+        if wants_copy:
+            self._wait_for_upstream_codec(_PREVIEW_CODEC_WAIT_SEC)
         command = self.build_preview_command(**cast(Any, options))
         try:
             proc = self._launch_process(command)
@@ -1235,6 +1464,7 @@ class SharedRoomIngest:
             self.last_init_segment = None
             self._preview_has_init = False
             self._preview_has_media_segment = False
+            self._preview_copy_active = _preview_command_copies_video(command)
             self._preview_ts_queue.clear()
             self._preview_queued_bytes = 0
             self.preview_input_bytes = 0
@@ -1641,11 +1871,37 @@ class SharedRoomIngest:
                 return
             if not self._upstream_has_produced_data:
                 self._upstream_has_produced_data = True
+        self._detect_upstream_video_codec(batch)
         with self._lock:
             recording = self._recording_process if self.recording_active else None
         if recording is not None:
             self._enqueue_recording_ts(batch)
         self._enqueue_preview_ts(batch)
+
+    def _detect_upstream_video_codec(self, batch: bytes) -> None:
+        """从流经的 TS 批次里解析 PMT，记下上游源视频编码（零额外进程）。
+
+        成本：只在编码未知时扫描，且最多扫描前 _CODEC_SCAN_MAX_BATCHES 个批次
+        （每批 ≤64KB，找 PAT/PMT 后立即 break）。已知编码后本函数只做一次
+        加锁判断。发生在本线程（上游读线程）里，不在预览/编排关键路径上。
+        """
+        with self._lock:
+            if self._upstream_video_codec or self._codec_scan_batches_left <= 0:
+                return
+            self._codec_scan_batches_left -= 1
+            pmt_pid = self._upstream_pmt_pid
+        codec, pmt_pid = _scan_ts_video_codec(batch, pmt_pid)
+        with self._lock:
+            if pmt_pid is not None:
+                self._upstream_pmt_pid = pmt_pid
+            if not codec or self._upstream_video_codec:
+                return
+            self._upstream_video_codec = codec
+        _log.info(
+            "shared ingest source video codec detected room=%s codec=%s",
+            self.room_id,
+            codec,
+        )
 
     def _signed_http_timeout_sec(self, network_context: Mapping[str, object] | None = None) -> float:
         context = dict(network_context or self.network_context or {})
@@ -1757,10 +2013,15 @@ class SharedRoomIngest:
                 raise TimeoutError(f"stdin write timed out after {_WRITE_TIMEOUT_SEC}s")
             try:
                 written = stream.write(view[offset:])
-            except BlockingIOError:
+            except BlockingIOError as exc:
                 # POSIX：stdin 已设 O_NONBLOCK（_launch_process）。管道瞬时背压
                 # 属正常现象，让出 CPU 后重试——旧实现把异常抛给
                 # _write_recording_input_loop，会误杀健康的录制 sink。
+                # BufferedWriter 抛 EAGAIN 之前可能已把一部分字节交给了管道，
+                # 这部分必须计入 offset（BUG-02：不计就会把同一段 TS 重发 ⇒
+                # 时间戳不连续）。截断到剩余长度，防止异常属性异常时越界少发。
+                partial = int(getattr(exc, "characters_written", 0) or 0)
+                offset += min(max(partial, 0), len(view) - offset)
                 time.sleep(_WRITE_RETRY_INTERVAL_SEC)
                 continue
             if written is None:
@@ -1771,7 +2032,20 @@ class SharedRoomIngest:
             if written <= 0:
                 raise OSError("stdin write returned no progress")
             offset += written
-        stream.flush()
+        while True:
+            try:
+                stream.flush()
+                break
+            except BlockingIOError:
+                # 非阻塞 stdin 上 flush 同样可能 EAGAIN（BufferedWriter 把
+                # 缓冲区推给管道时）。数据仍留在缓冲区里，重试即可——旧实现裸调
+                # flush，异常会冲出 _write_all 打死健康 sink。真实 IO 错误
+                # （BrokenPipeError/EBADF 等）不在此分支，直接上抛。
+                if time.monotonic() > deadline:
+                    raise TimeoutError(
+                        f"stdin flush timed out after {_WRITE_TIMEOUT_SEC}s (EAGAIN)"
+                    ) from None
+                time.sleep(_WRITE_RETRY_INTERVAL_SEC)
         # 注：deadline 保护在 POSIX（非阻塞写）上生效；Windows 的 stdin 为
         # 阻塞写，单次 write 可超过 deadline，依赖下游
         # _RECORDING_OVERFLOW_SEC 队列溢出强杀兜底（见 CLAUDE.md §11.2）。
@@ -1919,6 +2193,10 @@ class SharedRoomIngest:
                         self.preview_stall_count += 1
                         self.preview_last_stall_mono = time.monotonic()
                         stall_count = self.preview_stall_count
+                    # 直通 sink 停滞同样要先降级：否则重启后再次直通会反复停滞。
+                    self._disable_preview_copy(
+                        f"preview stdout stalled for {_PREVIEW_STDOUT_STALL_SEC}s"
+                    )
                     # 停滞诊断必须一次带全：stderr 尾部定位解码故障（TS 丢包洞/
                     # 时间戳断裂），dropped/queued 判定是否队列溢出抠流，
                     # media_bytes 区分「从未产出」与「中途停滞」。
@@ -2346,6 +2624,22 @@ class SharedRoomIngest:
                     # 合并临时文件清理失败：下次合并会新建临时文件，这里只留痕
                     _log.debug("hot failover temp cleanup failed room=%s path=%s: %s", self.room_id, path, exc)
 
+    def _disable_preview_copy(self, reason: str) -> None:
+        """copy 直通失败后永久降级为本 ingest 的转码路径（会话级，不回切）。
+
+        copy 路径没有解码器兜底：sink 一旦秒退/零产出，静默重试 copy 只会
+        反复黑屏。降级后由既有预览恢复流程用转码重启，恢复过程仍是静默的，
+        但不再依赖已证明不可用的直通。
+        """
+        with self._preview_condition:
+            if not self._preview_copy_active or self._preview_copy_disabled:
+                return
+            self._preview_copy_disabled = True
+            self._preview_copy_active = False
+        _log.warning(
+            "shared preview video copy disabled room=%s: %s", self.room_id, reason
+        )
+
     def _handle_preview_process_exit(self, proc: _FfmpegProcess, error: str) -> None:
         with self._preview_condition:
             if self._preview_process is not proc:
@@ -2355,7 +2649,11 @@ class SharedRoomIngest:
             self._preview_process = None
             self._preview_ts_queue.clear()
             self._preview_queued_bytes = 0
+            copy_active = self._preview_copy_active
             self._preview_condition.notify_all()
+        if copy_active:
+            # 直通 sink 异常退出 ⇒ 本 ingest 后续预览重启一律转码（防静默黑屏循环）
+            self._disable_preview_copy(error)
         self._terminate_process_object(proc)
         self._notify_error("preview", self.preview_error)
         self._stop_upstream_if_idle(reason=self.preview_error)
@@ -2489,6 +2787,7 @@ class SharedRoomIngest:
         with self._preview_condition:
             proc = self._preview_process
             self._preview_process = None
+            self._preview_copy_active = False
             self._preview_ts_queue.clear()
             self._preview_queued_bytes = 0
             self._preview_has_init = False

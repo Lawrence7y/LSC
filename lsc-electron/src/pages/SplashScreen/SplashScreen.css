@@ -179,6 +179,33 @@
   text-align: center;
 }
 
+/* 版本不兼容提示（D-05 / ENG-03）：明确的 3.10–3.12 提示 */
+.error-version-hint {
+  margin: 4px 0 10px;
+  text-align: center;
+}
+
+/* 降级模式可用性清单（BUG-01 / UI-19） */
+.degraded-availability {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 6px 10px;
+  max-width: 400px;
+  margin-top: 8px;
+  font-size: 12px;
+  text-align: center;
+}
+
+.degraded-availability .feature-ok {
+  color: #34c759;
+}
+
+.degraded-availability .feature-missing {
+  color: #ff9f0a;
+}
+
 /* 完成区域 */
 .done-area {
   display: flex;

@@ -288,6 +288,7 @@ export interface ExportPreset {
   resolution: string
   framerate: string
   codec: string
+  codec_preference?: 'hevc'
   crf: number
   vertical_crop: boolean
   audio_bitrate: string
@@ -318,6 +319,14 @@ export interface WSPayloadMap {
   room_connect_finished: { room_id: string; success: boolean; error: string }
   recording_started: { room_id: string; success: boolean; error: string }
   recording_stopped: { room_id: string; reason: string; message: string }
+  /** REC-01 批量停止：一条消息停多房，逐房结果随响应返回 */
+  stop_recordings_response: {
+    success: boolean
+    error?: string
+    results?: Record<string, boolean>
+    failed_room_ids?: string[]
+    finalization_state?: 'completed' | 'partial' | string
+  }
   recording_queue: { room_id?: string; position?: number; waiting?: boolean }
   system_stats: { cpu_percent: number; memory: { total: number; used: number; percent: number }; disks: unknown[] }
   preview_phase: { room_id: string; phase: string }
@@ -325,6 +334,8 @@ export interface WSPayloadMap {
   clip_confirm_status: { room_id: string; round_key: string; confirm_status: string; start?: number; end?: number; label?: string }
   timeline_ready: { timeline: unknown }
   timeline_invalidated: { timeline_id: string; reason: string }
+  /** 上下文仍有效、但快照被更新（clip_ready 由 False 翻 True）；payload 与 timeline_ready 同构 */
+  timeline_updated: { timeline: TimelineContext }
   continuous_analysis_status: ContinuousAnalysisStatus
   clip_queued: { clip_id: string; room_id: string; round_key?: string; start: number; end: number; duration: number; score: number; label?: string; deferred?: boolean }
   analysis_progress: { room_id: string; stage: string; progress: number; detail?: string }
@@ -344,7 +355,7 @@ export interface WSPayloadMap {
     sample_epoch_ms?: number
     reason?: string
   }
-  check_dependencies_response: { python: unknown; ffmpeg: unknown; ffprobe: unknown }
+  check_dependencies_response: { success?: boolean; dependencies?: DependencyStatus }
   clip_export_started: { job_id: string; room_name?: string }
   continuous_analysis_complete: {
     room_id: string
@@ -441,11 +452,25 @@ export interface DependencyItem {
   version: string
 }
 
+export interface EncoderCapability {
+  actual: string
+  available: boolean
+  reason?: string
+}
+
 export interface DependencyStatus {
   ffmpeg: DependencyItem
   ffprobe: DependencyItem
-  nvenc: { available: boolean }
+  // `nvenc` 是历史字段：后端 `check_dependencies` 自 PR-2.3 起只发 `encoders`
+  // （逐编码器的 {actual, available, reason?}）。保留可选是为了兼容旧后端响应。
+  nvenc?: { available: boolean }
   python: { version: string; path: string }
+  encoders?: Partial<Record<string, EncoderCapability>>
+  all_ok?: boolean
+  deps_complete?: boolean
+  core_ok?: boolean
+  ai_ok?: boolean
+  ffmpeg_ok?: boolean
 }
 
 export interface SystemStats {

@@ -1,4 +1,6 @@
 # tests/test_ocr_accel.py
+import pytest
+
 from lsc.analyzer.ocr_accel import (
     VALID_OCR_ACCEL,
     list_accel_candidates,
@@ -145,18 +147,34 @@ def test_read_settings_ocr_accel(tmp_path, monkeypatch) -> None:
     assert oa.read_settings_ocr_accel() == "cpu"
 
 
-def test_ffmpeg_hwaccel_args() -> None:
+@pytest.mark.parametrize(
+    "system,expected_dml,expected_auto",
+    [
+        # D3D11VA 是 Windows 专有硬解后端：dml/auto 只有在 Windows 上才带 -hwaccel。
+        pytest.param("Windows", ["-hwaccel", "d3d11va"], ["-hwaccel", "d3d11va"], id="windows"),
+        pytest.param("Linux", [], [], id="linux"),
+        pytest.param("Darwin", [], [], id="darwin"),
+    ],
+)
+def test_ffmpeg_hwaccel_args(monkeypatch, system, expected_dml, expected_auto) -> None:
+    """hwaccel 参数必须随宿主平台变化，且两个分支都要真跑到。
+
+    旧写法在用例内读真实 platform.system() 再 if/else：本机只走一个分支，
+    另一分支永远不被执行（Linux CI 上也因此只能验证 Linux 语义）。
+    改为 monkeypatch platform.system()、把两个分支都断言掉，平台无关且覆盖更严。
+    """
     import platform
 
     from lsc.analyzer.ocr_accel import ffmpeg_hwaccel_args
 
+    monkeypatch.setattr(platform, "system", lambda: system)
+
+    # cpu / cuda 两条与平台无关
     assert ffmpeg_hwaccel_args("cpu") == []
-    assert ffmpeg_hwaccel_args("dml") == ["-hwaccel", "d3d11va"]
     assert ffmpeg_hwaccel_args("cuda") == ["-hwaccel", "cuda"]
-    if platform.system() == "Windows":
-        assert ffmpeg_hwaccel_args("auto") == ["-hwaccel", "d3d11va"]
-    else:
-        assert ffmpeg_hwaccel_args("auto") == []
+    # dml / auto 依赖平台
+    assert ffmpeg_hwaccel_args("dml") == expected_dml
+    assert ffmpeg_hwaccel_args("auto") == expected_auto
 
 
 def test_normalize_settings_ocr_accel() -> None:
@@ -279,7 +297,19 @@ def test_run_ffmpeg_ocr_extract_retries_without_hwaccel(monkeypatch) -> None:
 
 
 def test_run_hidden_sets_create_no_window_on_windows(monkeypatch) -> None:
+    """run_hidden 在 Windows 语义下必须注入 CREATE_NO_WINDOW + 隐藏窗口的 STARTUPINFO。
+
+    跨平台做法：本用例本来就是"模拟 Windows"（已 monkeypatch _IS_WINDOWS 与
+    get_creation_flags），唯一真正平台专有的是 subprocess.STARTUPINFO —— 它在 POSIX 上
+    不存在，旧写法在 Linux 上直接 AttributeError。这里把它替换成等价假类，
+    于是 Windows 与 Linux 上跑的是同一条代码路径、断言也完全相同（不是放宽）。
+    """
     from lsc.utils import process_launcher as pl
+
+    class _FakeStartupInfo:
+        def __init__(self) -> None:
+            self.dwFlags = 0
+            self.wShowWindow = None
 
     seen: dict = {}
 
@@ -293,8 +323,13 @@ def test_run_hidden_sets_create_no_window_on_windows(monkeypatch) -> None:
 
         return R()
 
+    monkeypatch.setattr(pl.subprocess, "STARTUPINFO", _FakeStartupInfo, raising=False)
     monkeypatch.setattr(pl.subprocess, "run", fake_run)
     monkeypatch.setattr(pl, "_IS_WINDOWS", True)
     monkeypatch.setattr(pl, "get_creation_flags", lambda: 0x08000000)
     pl.run_hidden(["ffmpeg", "-version"], capture_output=True)
+
     assert seen.get("creationflags") == 0x08000000
+    startupinfo = seen.get("startupinfo")
+    assert isinstance(startupinfo, _FakeStartupInfo), "缺少 STARTUPINFO：窗口不会被隐藏"
+    assert startupinfo.dwFlags & 0x00000001, "STARTF_USESHOWWINDOW 未置位"

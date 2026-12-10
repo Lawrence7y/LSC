@@ -20,6 +20,10 @@ interface StartupDependencyState {
     ai_ok: boolean
     ffmpeg_ok: boolean
     all_ok: boolean
+    /** 「装齐过」标记，与 `all_ok` 独立（见 SplashScreen.DepCheckResult）。 */
+    deps_complete?: boolean
+    python_version_ok?: boolean
+    python_version?: string
   }
   error?: string
 }
