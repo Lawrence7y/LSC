@@ -158,8 +158,14 @@ _log_part*.txt
 # Brainstorm visual companion sessions
 .superpowers/
 
-# Training datasets (included for model reproducibility)
-# datasets/valorant_phase/
+# Training datasets
+#
+# valorant_phase 是 1.3 GB / 8,395 个标注帧（train: buy/combat/non_game/replay/result，val 若干）。
+# 2026-12-14：从版本库移除——它把 clone 成本抬到 1.4 GB，而训练/审计脚本读的是
+# `~/LSC/datasets/valorant_phase`（见 scripts/valorant_vision/*.py 的 Path.home() 用法），
+# 仓库内这份并未被任何代码或测试读取（移走后全量 2592 passed / 0 failed 不变）。
+# 需要复现训练时从 HuggingFace / Releases 取回后放回此路径，或自行重新标注。
+datasets/valorant_phase/
 
 # Local git worktrees
 .worktrees/
