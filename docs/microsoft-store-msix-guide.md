@@ -3,6 +3,30 @@
 > 本指南解决认证报告中的 **10.2.5 Security - Installing and Updating Store Apps**：
 > *"The product is primarily an installer for another app. Products distributed through the Store may only be installed through the Store."*
 
+## 当前状态（2026-12-14）
+
+| 项 | 值 |
+| :--- | :--- |
+| 商店在架版本 | `1.0.17.0`（Submission 4） |
+| 已提交版本 | `1.5.3.0`（Submission 5，认证中） |
+| 包文件名 | `lsc-electron/release/LiveStreamClipper-1.5.3.appx`（373 MB） |
+| 构建入口 | `cd lsc-electron && .\scripts\build-msix.ps1`（首次加 `prep-bundle -WithDeps`） |
+
+2026-12 这版商店包与 Inno Setup `.exe` **同源于一份 `release\win-unpacked` 自包含载荷**，
+只是构建时额外裁剪掉 `uv` / `install-runtime-dependencies.ps1` / `dependency_manager.py`（政策 10.2.5）。
+`build.win.target` 仍为 `["dir"]`：商店包只能由 `build-msix.ps1` 显式构建，默认与 CI 发布路径仍是 Inno Setup。
+
+## 构建环境常见坑（2026-12-14 实测）
+
+| 现象 | 根因 | 已固化处理 |
+| :--- | :--- | :--- |
+| `ConvertTo-SecureString` 报「在模块中找到命令但无法加载该模块」；`New-SelfSignedCertificate` 报「名为 Cert 的驱动器不存在」 | 本机 `PSModulePath` 混入了 PowerShell 7 模块目录，Windows PowerShell 5.1 自动加载失效 | 脚本开头把 `PSModulePath` 限定为 PS 5.1 原生两目录 |
+| `vite build` 报 `remove ...\Temp\esbuild-xxx: Access is denied.` | esbuild 清理默认 `%TEMP%` 临时目录被拒（安全软件持有句柄/权限回收） | 脚本把 `TEMP/TMP` 指向包内 `.tmp` |
+| `Add-Member : 无法将参数绑定到参数“InputObject”，因为该参数是空值` | `package.json` 里 `build.appx` 块被删，`Set-Prop $build.appx` 对 null 操作 | `build.appx` 已重新声明（身份 + artifactName + tiles） |
+
+> 证书 `build\cert.pfx` 仅用于本机侧载自测；商店入库时会用微软自己的证书重新签名并补时间戳，
+> 所以「时间戳服务器不可达」不影响提交（`sign-no-timestamp.js` 就是为此存在）。
+
 ## 禁止用 MSIX Packaging Tool 包装 NSIS Setup.exe
 
 2026-08-17 被拒的包 `Lawrence7YY.LiveStreamClipper_1.0.0.0_x64__9nqdfk2wdejvt.msix`

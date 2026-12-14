@@ -9,6 +9,11 @@ build/
 # 证书私钥/公开证书属本机签名材料，不入库
 lsc-electron/build/cert.pfx
 lsc-electron/build/cert.cer
+# 商店包（AppX）构建产物：磁贴图标与 electron-builder 配置均由 scripts/build-msix.ps1 现算生成
+lsc-electron/build/appx/
+lsc-electron/build/msix.config.json
+# 商店包构建用的隔离临时目录（esbuild 清理 %TEMP% 会 Access denied）
+lsc-electron/.tmp/
 */*/build/
 CMakeFiles/
 CMakeCache.txt

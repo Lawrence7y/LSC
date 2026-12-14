@@ -10,7 +10,7 @@
 
 面向电竞 / 多视角直播场景：支持 **12 路并发录制**、**4 路并发预览**、墙钟精确切片、音频互相关多视角对齐，以及无畏契约（Valorant）等场景的 **AI 持续高光分析**，可一键生成剪映草稿继续精剪。
 
-📦 下载安装包：[GitHub Releases](https://github.com/Lawrence7y/LSC/releases) · 🪶 已有录像回放？轻量版 **LSC Lite** 即将开源 · 📖 隐私说明：[PRIVACY.md](./PRIVACY.md)
+📦 下载安装包：[GitHub Releases](https://github.com/Lawrence7y/LSC/releases) · 🏪 [Microsoft Store](https://apps.microsoft.com/detail/9NQWM5KPRWF1) · 🪶 已有录像回放？轻量版 **LSC Lite** 即将开源 · 📖 隐私说明：[PRIVACY.md](./PRIVACY.md)
 
 ## 一个回合，四路视角
 
@@ -97,7 +97,7 @@
 
 最近一轮升级（v1.5.3）：
 
-- **安装包全面升级为 Inno Setup 6 全离线自包含版**：彻底下线 NSIS 与 Microsoft Store（AppX/MSIX），内置嵌入式 Python 3.12、全部核心与 AI/OCR 依赖（单版 `opencv-python-headless` + DirectML）、FFmpeg/FFprobe 与 VC++ 运行库；安装阶段零联网、免 UAC、自动关闭旧实例。
+- **安装包全面升级为 Inno Setup 6 全离线自包含版**：内置嵌入式 Python 3.12、全部核心与 AI/OCR 依赖（单版 `opencv-python-headless` + DirectML）、FFmpeg/FFprobe 与 VC++ 运行库；安装阶段零联网、免 UAC、自动关闭旧实例（NSIS 已下线）。同时**重新启用 Microsoft Store（MSIX/AppX）渠道**：商店版 1.5.3 与 `.exe` 同源于 `release\win-unpacked`，包内额外剔除 `uv` 与运行时依赖安装器以符合商店政策 10.2.5。
 - **彻底解决用户侧依赖安装失败与最后一公里问题**：修复简体中文 Windows PowerShell 5.1 解析无 BOM 脚本报错、消除 `opencv-python` 双版本混合覆盖（安装包瘦身 ~40 MB）、隔离 `uv` 缓存与临时目录、新增打包后产物隔离校验 `verify-artifact.mjs`、接线设置页国内镜像与依赖修复入口，并修复后端崩溃即时感知、加房验证超时保护、打开文件错误提示与剪映草稿门禁一致性。
 
 ## 💻 系统要求
@@ -149,6 +149,7 @@
 ### 方式一：安装包（推荐）
 
 - **下载**：从 [Releases](https://github.com/Lawrence7y/LSC/releases) 下载 `LSC 直播切片系统 Setup x.y.z.exe`（Inno Setup 6 自包含安装包）。
+- **Microsoft Store**：[Live Stream Clipper](https://apps.microsoft.com/detail/9NQWM5KPRWF1) —— 商店版（MSIX）与 `.exe` 同一份自包含载荷，装完即用；商店包的包内不包含 `uv` 与运行时依赖安装器（商店政策要求）。商店版本号跟随 Releases 发布，若商店显示版本较低，以 Releases 为准。
 - **一次装完，安装阶段不联网**：包内已内置嵌入式 Python 3.12、全部核心与 AI/OCR 依赖（含 DirectML）、FFmpeg/FFprobe、VC++ 运行库 —— 既不需要预装 Python，也不需要联网拉依赖。
 - **不需要管理员权限**：默认装到用户目录（`%LOCALAPPDATA%\Programs`），不弹 UAC；需要装到 Program Files 可在向导里选择“为所有用户安装”。
 
@@ -373,8 +374,10 @@ cd lsc-electron
 
 只编安装包（已有 `release\win-unpacked` 时）：`npm run build:inno`。编译器定位顺序：`$env:ISCC_PATH` → PATH 里的 `iscc` → 注册表卸载项 → 常见安装目录；找不到会直接给出安装命令（`winget install --id JRSoftware.InnoSetup`）。
 
-> 2026-12 决策：**不再提供 NSIS 安装包，也不再上架 Microsoft Store（appx/MSIX）**。
-> 旧 NSIS 钩子在依赖安装失败时会 `Abort` 整个安装（用户彻底装不上），Store 包则必须剔除 `uv` / 依赖安装脚本，与自包含口径冲突 —— 两条链路已连同对应脚本一并删除。
+> 2026-12 决策：**NSIS 安装包已下线**（旧钩子在依赖安装失败时会 `Abort` 整个安装，用户彻底装不上），交付改以 Inno Setup 6 自包含 `.exe` 为主。
+> **Microsoft Store（MSIX/AppX）渠道已于 2026-12-14 重新启用**：商店包仍要求剔除 `uv` / 运行时依赖安装器（政策 10.2.5），因此它是从同一份 `release\win-unpacked` 载荷上**单独裁剪**出来的可选产物，不影响 `.exe` 口径。
+>
+> 打商店包（需先有 `.bundle` 自包含运行时）：`cd lsc-electron && .\scripts\build-msix.ps1`（首次加 `prep-bundle -WithDeps`），产物 `release\LiveStreamClipper-<version>.appx`。脚本会自检清单身份（`identityName` / `publisher` 必须与 Partner Center 一致）并拒绝任何 Setup.exe 包装式产物。
 
 > **默认自包含**：安装包内置 Python 运行时、全部 Python 依赖与 FFmpeg，安装阶段**不联网**。
 > 需要小体积包时可显式构建薄包（仅用于自有机器/内测）：`npm run prep-bundle:thin` + `electron-builder --win dir`。
@@ -398,7 +401,7 @@ npm run verify-bundle    # 缺 python/uv/numpy/ffmpeg 直接失败，避免产�
 
 ### v1.5.3（2026-12-14）
 
-- **打包体系切换为 Inno Setup 6 全离线安装包**：下线 NSIS 与 Microsoft Store（AppX/MSIX），内置嵌入式 Python 3.12、全部核心与 AI/OCR 依赖、FFmpeg/FFprobe 与 VC++ 运行库，安装期不联网、不提权、自动关闭运行中的旧实例
+- **打包体系切换为 Inno Setup 6 全离线安装包**：下线 NSIS，内置嵌入式 Python 3.12、全部核心与 AI/OCR 依赖、FFmpeg/FFprobe 与 VC++ 运行库，安装期不联网、不提权、自动关闭运行中的旧实例；同期商店（AppX/MSIX）构建链路一度下线，**2026-12-14 已按商店政策（剪辑运行时依赖安装器）恢复并提交 v1.5.3.0**
 - **依赖链深度修复**：消除 `opencv-python` 与 `opencv-python-headless` 双版本覆盖污染（包体显著瘦身）、修复简体中文 Windows PowerShell 5.1 无 BOM 解析报错、解决运行时 FFmpeg 哈希死锁与 `uv` 临时目录权限冲突、新增打包后隔离产物验收 `verify-artifact.mjs`
 - **最后一公里体验与稳定性补完**：启动页自包含降级入口完善、设置页新增国内镜像切换与依赖修复入口、后端退出即时通知（`backend-exited`）与启动错误主动拉取、加房校验 15s 超时防锁死、`openPath` 失败显式提示、200 切片截断提醒、未知 WS action 即时错误帧，以及剪映草稿与前端 `refining` 定稿门禁对齐
 
@@ -452,7 +455,7 @@ npm run verify-bundle    # 缺 python/uv/numpy/ffmpeg 直接失败，避免产�
 - **录制回看**：时间线拖出直播 MSE 缓冲后自动切换到本地录制文件回放，支持按需 seek
 - **时间线**：1x 视图最左端恒定 00:00，不再因拖拽/精修右移
 - **持续分析**：OCR 边界精修、回合合并保护、收尾扫描锚定优化
-- **Microsoft Store**：添加商店徽章与自包含 AppX 构建说明（历史记录：该渠道已于 2026-12 下线，安装包统一改由 Inno Setup 自包含 `.exe` 交付）
+- **Microsoft Store**：添加商店徽章与自包含 AppX 构建说明（该渠道在 2026-12 一度下线，**已于 2026-12-14 恢复并提交 v1.5.3.0**；商店包与 Inno Setup `.exe` 同源于一份自包含载荷）
 
 ### 旧版 v3.0.22（已降级存档，不再作为当前版本号）
 

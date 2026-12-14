@@ -23,6 +23,7 @@
     "verify-artifact:thin": "node scripts/verify-artifact.mjs --thin",
     "build:full": "npm run prep-bundle && npm run electron:build",
     "build:inno": "powershell -ExecutionPolicy Bypass -File scripts/build-inno.ps1",
+    "build:msix": "powershell -ExecutionPolicy Bypass -File scripts/build-msix.ps1",
     "test": "vitest run",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage"
@@ -163,6 +164,16 @@
       "target": [
         "dir"
       ]
+    },
+    "appx": {
+      "artifactName": "LiveStreamClipper-${version}.${ext}",
+      "publisher": "CN=B2250643-15B9-4016-82B3-C97EAFA5DABD",
+      "publisherDisplayName": "Lawrence7YY",
+      "displayName": "Live Stream Clipper",
+      "identityName": "Lawrence7YY.LiveStreamClipper",
+      "applicationId": "LiveStreamClipper",
+      "backgroundColor": "#000000",
+      "showNameOnTiles": true
     }
   }
 }

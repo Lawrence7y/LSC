@@ -13,11 +13,12 @@
    （.ps1 有），两份逻辑靠人记同步。
 
 **2026-12 用户决策**：整条「安装期联网装依赖」的路线被放弃 ——
-NSIS（`build/installer.nsh`）与 Microsoft Store（`appx` / `build-msix.ps1`）
-全部下线，改为 **Inno Setup 6 + 自包含离线包**（`build/installer.iss` +
-`scripts/build-inno.ps1`）。electron-builder 只产 `--win dir` 的 unpacked 目录，
-安装包只是「拷文件 + 建快捷方式」，安装期不联网、不提权。
-本文件同时锁住「旧链路不得复活」。
+NSIS（`build/installer.nsh`）全部下线；Microsoft Store（`appx` / `build-msix.ps1`）
+于 2026-12-14 **重新启用**（商店版 1.5.3.0 与 `.exe` 同源于一份自包含载荷，包内裁剪掉
+`uv` / 运行时依赖安装器以满足政策 10.2.5）。主交付仍是 **Inno Setup 6 + 自包含离线包**
+（`build/installer.iss` + `scripts/build-inno.ps1`）：electron-builder 默认只产 `--win dir`
+的 unpacked 目录，安装包只是「拷文件 + 建快捷方式」，安装期不联网、不提权。
+本文件锁住三条不变：**NSIS 不得复活**、**商店包只能显式手动构建**、**商店包里不得再有装依赖的能力**。
 
 这些用例锁住修复后的不变量；改打包链路时如果把它们改红，等于把上面四条
 事故重新打开。
@@ -144,35 +145,48 @@ def test_build_inno_script_verifies_artifact_before_invoking_the_compiler() -> N
     assert "50MB" in script
 
 
-def test_package_json_targets_unpacked_dir_only_no_nsis_no_msix() -> None:
-    """electron-builder 只产 unpacked（dir）；NSIS/AppX 目标与配置必须消失。"""
+def test_package_json_defaults_to_unpacked_dir_and_never_nsis() -> None:
+    """默认目标只能是 dir；NSIS 不得复活；appx 仅作为商店包的声明式身份。"""
     pkg = json.loads(_read(ELECTRON / "package.json"))
     build = pkg["build"]
     assert build["win"]["target"] == ["dir"], (
-        "electron-builder 目标必须只有 dir：安装包由 Inno Setup 打"
+        "默认目标必须只有 dir：安装包由 Inno Setup 打"
     )
     assert "nsis" not in build, "build.nsis 不得复活（2026-12：NSIS 已下线）"
-    assert "appx" not in build, "build.appx 不得复活（Microsoft Store 已下线）"
+
+    # 商店包（2026-12-14 恢复）只能由 build-msix.ps1 显式构建。
+    # 这里锁住两件事：① 身份必须与 Partner Center 一致；② 默认/发布路径不得产出 appx
+    #（否则 10.2.5「产品只是另一个应用的安装器」事故会重演）。
+    appx = build.get("appx")
+    assert appx is not None, (
+        "build.appx 是商店包的身份来源；删掉它 build-msix.ps1 会在 Set-Prop 处对 null 崩溃"
+    )
+    assert appx["identityName"] == "Lawrence7YY.LiveStreamClipper"
+    assert appx["publisher"] == "CN=B2250643-15B9-4016-82B3-C97EAFA5DABD"
 
     scripts = pkg["scripts"]
     assert "build:inno" in scripts
-    assert "build-msix.ps1" not in json.dumps(scripts, ensure_ascii=False)
-    assert "build:msix" not in scripts
-    assert "prep-bundle:store" not in scripts
+    assert "build-msix.ps1" in scripts["build:msix"]
+    for name in ("build", "electron:build", "release"):
+        assert "appx" not in scripts[name], f"{name} 不得产出 AppX（商店包只能手动构建）"
 
 
-def test_nsis_and_msix_build_entrypoints_are_deleted() -> None:
-    """两条旧发布链路必须彻底消失，否则会有人或 CI 继续用它们发版。"""
-    for relative in (
-        "build/msix.config.json",
-        "scripts/build-msix.ps1",
-        "scripts/gen-appx-icons.mjs",
-        "scripts/gen-appx-icons.ps1",
-        "scripts/create-test-cert.ps1",
-        "scripts/sign-no-timestamp.js",
-    ):
-        assert not (ELECTRON / relative).exists(), f"{relative} 应已删除（NSIS/MSIX 链路已下线）"
-    assert not (ELECTRON / "build/appx").exists(), "build/appx/（Store 磁贴图标）应已删除"
+def test_store_package_entrypoint_strips_runtime_dependency_installers() -> None:
+    """商店链路（2026-12-14 恢复）必须裁剪运行时依赖安装器，并自检清单身份。"""
+    script_path = ELECTRON / "scripts" / "build-msix.ps1"
+    assert script_path.exists(), "商店包入口缺失，商店发布无法复现"
+    script = _read(script_path)
+
+    # 政策 10.2.5：商店包里不得再具备运行时装依赖的能力
+    for needle in ("install-runtime-dependencies.ps1", "dependency_manager.py", '"uv"'):
+        assert needle in script, needle
+    # 必须自检清单，拒收 Setup.exe 包装产物与错误身份
+    for needle in ("AppxManifest", "MSIX Packaging Tool", "IdentityName", "Publisher"):
+        assert needle in script, needle
+    assert "Lawrence7YY.LiveStreamClipper" in script
+    # 构建环境加固（2026-12-14 实测的两个坑，改回裸环境会再现）
+    assert "PSModulePath" in script, "PS 5.1 模块路径未限定：证书步骤会因 Cert: 驱动器不存在而断"
+    assert "TEMP" in script and "TMP" in script, "esbuild 临时目录未隔离：vite build 会 Access denied"
 
 
 def test_build_entrypoints_verify_bundle_before_electron_builder() -> None:
@@ -397,10 +411,11 @@ def test_prep_bundle_forces_a_rebuild_and_records_ffmpeg_sha256() -> None:
 
 
 def test_onnx_provider_dist_info_is_guarded_by_bundle_checks() -> None:
-    """MSIX 入口已下线：ONNX/DirectML 发行版校验的责任全部落在 prep/verify 两侧。"""
-    assert not (ELECTRON / "scripts/build-msix.ps1").exists(), (
-        "build-msix.ps1 应已删除（Microsoft Store 已下线）"
-    )
+    """商店包复用同一份自包含载荷：ONNX/DirectML 校验责任落在 prep/verify 两侧。"""
+    msix = ELECTRON / "scripts" / "build-msix.ps1"
+    assert msix.exists(), "商店链路已恢复（2026-12-14），入口脚本必须在位"
+    # 商店包不得自己另建一套载荷：必须复用 prep-bundle 的 .bundle
+    assert "prep-bundle.ps1" in _read(msix)
     # 输入侧：预检必须有 directml/gpu 发行版正则（CPU 包会让 AI 分析静默降级）。
     verify = _read(ELECTRON / "scripts/verify-bundle.mjs")
     assert "onnxruntime_(directml|gpu)" in verify

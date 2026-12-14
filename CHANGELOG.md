@@ -1,15 +1,22 @@
 # LSC 直播切片系统 — 更新说明
 ## v1.5.3（2026-12-14）
 
-> 面向终端用户交付的**最后一公里补完与安装包全面重构版**：彻底下线 NSIS 与 Microsoft Store（AppX/MSIX），切换为 **Inno Setup 6 全离线自包含安装包**，所有 Python 运行时、核心与 AI/OCR 依赖（单版 OpenCV + DirectML）、FFmpeg/FFprobe 及 VC++ 运行库一次性打入安装包，安装期零联网、免管理员权限。
+> 面向终端用户交付的**最后一公里补完与安装包全面重构版**：NSIS 下线，交付切换为 **Inno Setup 6 全离线自包含安装包**，所有 Python 运行时、核心与 AI/OCR 依赖（单版 OpenCV + DirectML）、FFmpeg/FFprobe 及 VC++ 运行库一次性打入安装包，安装期零联网、免管理员权限。同期一度下线的 **Microsoft Store（AppX/MSIX）渠道已于 2026-12-14 恢复**，商店版 `1.5.3.0` 与 `.exe` 同源于一份自包含载荷。
 
 ### 安装包与依赖链路
 
-- **全面切换为 Inno Setup 6 离线安装包**：新增 `lsc-electron/build/installer.iss` 与 `scripts/build-inno.ps1`，默认按当前用户安装（`PrivilegesRequired=lowest`，支持向导与命令行切换），支持简体中文向导、升级自动关闭旧实例；移除 NSIS（`installer.nsh`）与 Microsoft Store（`appx` / `build-msix.ps1` / 商店专属限制）。
+- **全面切换为 Inno Setup 6 离线安装包**：新增 `lsc-electron/build/installer.iss` 与 `scripts/build-inno.ps1`，默认按当前用户安装（`PrivilegesRequired=lowest`，支持向导与命令行切换），支持简体中文向导、升级自动关闭旧实例；移除 NSIS（`installer.nsh`）；商店链路当天一度下线，当天恢复（见下节）。
 - **彻底解决 `cv2` 双版本覆盖污染**：在 `prep-bundle.ps1` 与 `install-runtime-dependencies.ps1` 中通过 `uv --overrides` 屏蔽 `rapidocr-onnxruntime` 拉取的 `opencv-python 5.x`，仅保留唯一 `opencv-python-headless==4.14.0.94`，消除混合目录隐患并缩减包体。
 - **修复简体中文 Windows PowerShell 5.1 脚本解析崩溃**：所有 `.ps1` 安装/打包脚本统一保留 UTF-8 BOM 并新增守卫测试；隔离 `UV_CACHE_DIR` / `TEMP` / `TMP` 并强制 `UV_LINK_MODE=copy`。
 - **补齐运行时依赖安装与国内镜像链路**：`dependency_manager.py` 支持通过 `LSC_FFMPEG_SHA256_FILE` 读取内置哈希、CPU 回退改用 `_pip_index_args()` 不再硬编码 `pypi.org`、只读包目录自动切回用户可写目录；设置页正式接入国内镜像（自动 / 清华 / 阿里云 / 中科大）与依赖修复入口。
 - **新增打包后产物级隔离验收**：新增 `scripts/verify-artifact.mjs`，在剥离 `PATH` 的隔离环境中对 `release/win-unpacked` 真实导入全部 8 个三方包 + `lsc` + `server` + FFmpeg，接入本地构建与 CI `release` 发布门禁。
+
+### 商店渠道恢复（2026-12-14 补充）
+
+- **恢复 `scripts/build-msix.ps1` 链路**：`package.json` 重新声明 `build.appx` 身份（`identityName=Lawrence7YY.LiveStreamClipper`、`publisher=CN=B2250643-15B9-4016-82B3-C97EAFA5DABD`），但 `build.win.target` **仍为 `["dir"]`** —— 商店包只能由 `build-msix.ps1` 显式构建，默认/CI 发布路径仍是 Inno Setup。
+- **商店包裁剪符合政策 10.2.5**：构建时从 `extraResources` 剔除 `.bundle/uv`、`install-runtime-dependencies.ps1`，并从 `python-backend` 过滤 `dependency_manager.py`；`AppxManifest` 入口必须是 Electron 主程序（`Windows.FullTrustApplication`），构造完成后由脚本自检身份 / 拒绝任何 `Setup.exe` 包装产物。
+- **构建环境加固**（本次实际踩到）：脚本开头把 `PSModulePath` 限定为 PS 5.1 原生两目录（否则 `ConvertTo-SecureString` / `New-SelfSignedCertificate` 因混入 PS7 模块而加载失败，表现为 `Cert:` 驱动器不存在），并把 `TEMP/TMP` 指向包内 `.tmp`（否则 esbuild 清理默认临时目录报 `Access is denied` 导致 `vite build` 失败）。
+- **提交状态**：`LiveStreamClipper-1.5.3.appx`（373 MB）已上传 Partner Center Submission 5，版本 `1.5.3.0` > 在架 `1.0.17.0`，设备族排序第 1，已进入认证流水线。
 
 ### 前后端稳定性与体验补完
 
