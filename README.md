@@ -12,9 +12,29 @@
 
 📦 下载安装包：[GitHub Releases](https://github.com/Lawrence7y/LSC/releases) · 🪶 已有录像回放？试试轻量版 [LSC Lite](https://github.com/Lawrence7y/lsc-lite) · 📖 隐私说明：[PRIVACY.md](./PRIVACY.md)
 
+## 一个回合，四路视角
+
+[![LSC 动态预览，点击下载高清演示片](./docs/images/lsc-four-views.webp)](https://github.com/Lawrence7y/LSC/releases/download/v1.5.3/LSC-Four-Views-1080p60.mp4)
+
+[**下载完整演示片**](https://github.com/Lawrence7y/LSC/releases/download/v1.5.3/LSC-Four-Views-1080p60.mp4) · 45 秒 · 1080p 60 帧 · MP4 · 160 MiB
+
+看 LSC 如何把 2024 首尔全球冠军赛决赛的官方转播和三路主播解说对齐，从决胜图中找出第 21 回合，再批量导出四条切片。
+
+<details>
+<summary>演示说明与素材来源</summary>
+
+工作台使用赛事回放和演示数据，操作时间经过剪辑。第 19 秒起，比赛画面从开局倒计时开始原速播放。
+
+- 赛事画面来自[虎牙无畏契约赛事](https://www.huya.com/video/play/1008913270.html)和[无畏契约赛事](https://www.bilibili.com/video/BV1d2421d7BX/?p=6)。
+- 二路回放来自野猫渡河整理的 [DANK1NG](https://www.bilibili.com/video/BV1FeWreNEcd/?p=5)、[水晶哥](https://www.bilibili.com/video/BV1FeWreNEcd/?p=20)和 [TheShy](https://www.bilibili.com/video/BV1FeWreNEcd/?p=37) 解说。
+- 配乐为 VALORANT 与 Grabbitz 的 [《Die For You》](https://www.bilibili.com/video/BV1SP4y1G7x3/)。
+
+</details>
+
 <details>
 <summary>📑 目录</summary>
 
+- [一个回合，四路视角](#一个回合四路视角)
 - [界面预览](#-界面预览)
 - [项目状态](#-项目状态2026-12-14)
 - [特性总览](#-特性总览)
