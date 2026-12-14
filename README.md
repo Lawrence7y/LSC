@@ -149,7 +149,8 @@
 ### 方式一：安装包（推荐）
 
 - **下载**：从 [Releases](https://github.com/Lawrence7y/LSC/releases) 下载 `LSC 直播切片系统 Setup x.y.z.exe`（Inno Setup 6 自包含安装包）。
-- **Microsoft Store**：[Live Stream Clipper](https://apps.microsoft.com/detail/9NQWM5KPRWF1) —— 商店版（MSIX）与 `.exe` 同一份自包含载荷，装完即用；商店包的包内不包含 `uv` 与运行时依赖安装器（商店政策要求）。商店版本号跟随 Releases 发布，若商店显示版本较低，以 Releases 为准。
+- **Microsoft Store**：[Live Stream Clipper](https://apps.microsoft.com/detail/9NQWM5KPRWF1) —— 商店版（MSIX）与 `.exe` 同一份自包含载荷，装完即用；包内不含 `uv` 与运行时依赖安装器（商店政策要求）。商店版本号跟随 Releases 发布，若商店显示版本较低，以 Releases 为准。
+- **侧载商店包**（不想走商店时）：下载 [`LiveStreamClipper-1.5.3.appx`](https://github.com/Lawrence7y/LSC/releases/download/v1.5.3/LiveStreamClipper-1.5.3.appx)（373 MB）与签名公钥 [`LSC-Store-SelfSigned.cer`](https://github.com/Lawrence7y/LSC/releases/download/v1.5.3/LSC-Store-SelfSigned.cer)，管理员 PowerShell 先 `Import-Certificate -FilePath .\LSC-Store-SelfSigned.cer -CertStoreLocation Cert:\LocalMachine\Root` 再 `Add-AppxPackage -Path .\LiveStreamClipper-1.5.3.appx`。
 - **一次装完，安装阶段不联网**：包内已内置嵌入式 Python 3.12、全部核心与 AI/OCR 依赖（含 DirectML）、FFmpeg/FFprobe、VC++ 运行库 —— 既不需要预装 Python，也不需要联网拉依赖。
 - **不需要管理员权限**：默认装到用户目录（`%LOCALAPPDATA%\Programs`），不弹 UAC；需要装到 Program Files 可在向导里选择“为所有用户安装”。
 
