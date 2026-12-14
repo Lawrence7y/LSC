@@ -245,3 +245,6 @@ pip-unpack-*/
 # 所以这里不能用带尾斜杠的写法（那只匹配目录）。
 tmp*
 .local/
+
+# 本地 IDE 插件配置（Codebuddy 等），不属于源码
+.codebuddy/

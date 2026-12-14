@@ -41,25 +41,25 @@
 
 左侧房间列表（连接 / 录制 / 删除）、顶部批量操作（全选 / 一键对齐 / 批量录制）、右侧切片列表与添加直播间面板、底部同步时间线：
 
-![多房间工作台](./lsc-v3-workbench.png)
+![多房间工作台](./docs/images/lsc-v3-workbench.png)
 
 ### 录制中状态
 
 房间连接直播流后实时预览（MSE 低延迟），一键开始录制（已录时长实时统计）、启动 AI 持续分析（顶部"停止持续分析"按钮）：
 
-![录制中状态](./lsc-v3-recording.png)
+![录制中状态](./docs/images/lsc-v3-recording.png)
 
 ### 设置中心
 
 系统环境检测（FFmpeg / FFprobe / NVENC / Python 全绿可用）、通用 / 预览体验 / 录制与编码 / AI 分析 / 存储与草稿 / 平台账号 / 快捷键 / 关于与更新 / 日志，全部可视化配置：
 
-![设置中心](./lsc-v3-settings.png)
+![设置中心](./docs/images/lsc-v3-settings.png)
 
 ### 全屏预览
 
 沉浸式全屏观看直播（支持暂停 / 进度 / 音量 / 画质切换）：
 
-![全屏预览](./lsc-v3-preview.jpg)
+![全屏预览](./docs/images/lsc-v3-preview.jpg)
 
 ---
 
