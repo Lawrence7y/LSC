@@ -7,6 +7,16 @@ on:
   pull_request:
     branches: [main, master]
 
+# 2026-12-14：同一 ref 上只保留最新一次运行。
+# 之前实测出现过两条 run 各挂一个 `test (windows-latest, 3.11)` job 跑了两小时以上、
+# 早已被后续提交取代却仍占着并发额度（在 Actions 页面上看起来像"CI 卡住"）。
+# 分组用 `workflow + ref`：main 的新 push 取消 main 的旧 run，PR 按 ref 各自独立。
+# tag 显式排除在取消之外——发布链路（release job 里要写入 GitHub Release）
+# 中途被取消只会留下半成品，比多占一个额度糟糕得多。
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
 jobs:
   lint:
     runs-on: ubuntu-latest
