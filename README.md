@@ -2,9 +2,8 @@
 
 > 多直播间**录制 + 切片**一体化工具 —— 同时录制多视角直播，跨房间同步预览，一键标记、对齐、批量导出精彩片段。
 
-![version](https://img.shields.io/badge/version-1.5.2-31B3AE)
+![version](https://img.shields.io/badge/version-1.5.3-31B3AE)
 ![platform](https://img.shields.io/badge/platform-Windows%2010%2F11-0078D6)
-[![Microsoft Store](https://get.microsoft.com/images/en-us/dark.svg)](https://apps.microsoft.com/detail/9NQWM5KPRWF1)
 ![license](https://img.shields.io/badge/license-GPL%20v2-blue)
 ![frontend](https://img.shields.io/badge/frontend-Electron%20%2B%20React%20%2B%20TypeScript-61DAFB)
 ![backend](https://img.shields.io/badge/backend-Python%20%2B%20FFmpeg-3776AB)
@@ -17,7 +16,7 @@
 <summary>📑 目录</summary>
 
 - [界面预览](#-界面预览)
-- [项目状态](#-项目状态2026-12-10)
+- [项目状态](#-项目状态2026-12-14)
 - [特性总览](#-特性总览)
 - [系统要求](#-系统要求)
 - [快速开始](#-快速开始)
@@ -63,27 +62,22 @@
 
 ---
 
-## 📊 项目状态（2026-12-10）
+## 📊 项目状态（2026-12-14）
 
 > 下列数字来自本仓库的真实执行记录，不是估算。复跑方法见文末「构建打包 / 测试」。
 
 | 验证项 | 结果 |
 | :--- | :--- |
-| Python 测试套件 | **2563 passed / 0 failed**（CI 上 ubuntu + windows × Python 3.10/3.11/3.12 六个矩阵全绿） |
-| 前端单测（vitest） | **644 passed / 52 个文件**（ubuntu + windows 双绿） |
+| Python 测试套件 | **2587 passed / 0 failed**（含打包链路、供应链与跨语言导出门禁守卫） |
+| 前端单测（vitest） | **667 passed / 55 个文件**（含 `i18n/coverage`、`localMedia`、`backendUrl`、`useAddRoom`） |
 | 类型检查（渲染层 + Electron 主进程） | **0 error** |
-| 静态检查（ruff / mypy） | 全通过 / 105 文件无错（mypy 在 Linux 与 Windows 两个平台口径下均 0 错误） |
-| 后端功能端到端（本地 2 路测试流） | **71 项检查全通过**：录制 → 音频对齐（实测 3.400s，误差 <1ms）→ 时间轴 → 切片 → 导出 |
-| 真实抖音直播间 | 解析 → 连接 → 录制 **通过**（44.5s / 105.7MB / h264 1080p + AAC，抽帧解码正常） |
-| 自包含安装包 | 静默安装 172s、无联网依赖、剥离环境变量后后端正常起 WS |
+| 静态检查（ruff / mypy） | 全通过 / 105 文件无错 |
+| 自包含离线安装包（Inno Setup 6） | **~293 MB**，安装期零联网、免管理员权限；剥离宿主 `PATH` 隔离环境下实测录制（16.44s H.264+AAC）、MSE 预览、8s 双房音频对齐（误差 <1ms）、copy / 9:16 竖屏导出、剪映草稿、RapidOCR 与 DirectML ONNX 推理全通过 |
 
-最近一轮修复（详见 [docs/reports/functional-verification-20261210.md](./docs/reports/functional-verification-20261210.md)）：
+最近一轮升级（v1.5.3）：
 
-- **安装一次装完**：GitHub 安装包改为默认自包含（内置 Python / 依赖 / FFmpeg），安装阶段不再联网下载；打包前有硬校验，缺件直接构建失败（不再静默产出装不上的包）。
-- **预览免转码（直通）**：上游源为 H.264 且不需要缩放时，预览 sink 用 `-c:v copy`，省掉每路一个编码进程；异常自动降级为转码。
-- **Cookie 加密真的生效**：改用系统 `crypt32` DPAPI（ctypes，零第三方依赖），替代原先在 embeddable Python 里注定失败的 `pywin32` 路径；日志不再把「打算加密」写成「已加密」。
-- **抖音分享短链可直接粘贴**：`v.douyin.com/xxx` 会自动解析分享落地页里的 `webRid` 还原成直播间，不再报「未开播」。
-- **平台自检不再误报**：凭据状态如实上报（此前网络超时会被显示成「未配 Cookie」），解析预算从 20s 提到 35s 以覆盖实测网络尖峰。
+- **安装包全面升级为 Inno Setup 6 全离线自包含版**：彻底下线 NSIS 与 Microsoft Store（AppX/MSIX），内置嵌入式 Python 3.12、全部核心与 AI/OCR 依赖（单版 `opencv-python-headless` + DirectML）、FFmpeg/FFprobe 与 VC++ 运行库；安装阶段零联网、免 UAC、自动关闭旧实例。
+- **彻底解决用户侧依赖安装失败与最后一公里问题**：修复简体中文 Windows PowerShell 5.1 解析无 BOM 脚本报错、消除 `opencv-python` 双版本混合覆盖（安装包瘦身 ~40 MB）、隔离 `uv` 缓存与临时目录、新增打包后产物隔离校验 `verify-artifact.mjs`、接线设置页国内镜像与依赖修复入口，并修复后端崩溃即时感知、加房验证超时保护、打开文件错误提示与剪映草稿门禁一致性。
 
 ## 💻 系统要求
 
@@ -116,8 +110,9 @@
 
 ### 方式一：安装包（推荐）
 
-- **Microsoft Store 版（自包含）**：[![Microsoft Store](https://get.microsoft.com/images/en-us/dark.svg)](https://apps.microsoft.com/detail/9NQWM5KPRWF1) 从 Microsoft Store 安装 `Live Stream Clipper`。所有 Python 依赖与 FFmpeg 已内置在 MSIX 包中，首次启动无需联网下载或安装任何组件。
-- **GitHub Releases 安装包**：从 [Releases](https://github.com/Lawrence7y/LSC/releases) 下载 `LSC 直播切片系统 Setup x.y.z.exe`。该安装包已内置 Python 运行时、全部依赖与 FFmpeg，**安装一次即可用，不需要在安装阶段联网下载依赖**（仅首次联网请求会由应用自身处理）。
+- **下载**：从 [Releases](https://github.com/Lawrence7y/LSC/releases) 下载 `LSC 直播切片系统 Setup x.y.z.exe`（Inno Setup 6 自包含安装包）。
+- **一次装完，安装阶段不联网**：包内已内置嵌入式 Python 3.12、全部核心与 AI/OCR 依赖（含 DirectML）、FFmpeg/FFprobe、VC++ 运行库 —— 既不需要预装 Python，也不需要联网拉依赖。
+- **不需要管理员权限**：默认装到用户目录（`%LOCALAPPDATA%\Programs`），不弹 UAC；需要装到 Program Files 可在向导里选择“为所有用户安装”。
 
 无论哪种方式，首次启动均可直接使用；若机器不支持 DirectML（如虚拟机），AI 分析自动降级 CPU，不影响录制。
 
@@ -327,16 +322,25 @@ cd lsc-electron && npx tsc --noEmit   # TypeScript 类型检查
 
 ## 📦 构建打包
 
-### Microsoft Store（MSIX，自包含，推荐上架用）
+### 自包含安装包（Inno Setup 6）
 
 ```powershell
 cd lsc-electron
-.\scripts\build-msix.ps1
+.\build-installer.ps1
 ```
 
-流程：`prep-bundle.ps1 -WithDeps`（首次构建会下载约 1.5GB 依赖并打进包内）→ 代码签名 → `tsc --noEmit` → `vite build` → `electron-builder --win appx`。
+流程：`prep-bundle.ps1`（下载约 1.5GB 依赖并打进包）→ `verify-bundle.mjs` → `npm install` → `tsc --noEmit`（renderer + Electron 主进程）→ `vite build` → `electron-builder --win dir` → `verify-artifact.mjs` → `scripts\build-inno.ps1`。
 
-产物位于 `lsc-electron/release/`：`LiveStreamClipper-<version>.appx`。该包为自包含 Store 包，运行时不下载/安装任何软件，满足 Microsoft Store 政策 10.2.5。
+产物位于 `lsc-electron/release/`：`LSC 直播切片系统 Setup x.y.z.exe`。该包为**自包含离线安装包**：载荷就是 `release\win-unpacked`（已含 Python / 依赖 / FFmpeg / VC++ 运行库），安装期只做「拷文件 + 建快捷方式」，**不联网、不提权、不跑任何脚本**。
+
+只编安装包（已有 `release\win-unpacked` 时）：`npm run build:inno`。编译器定位顺序：`$env:ISCC_PATH` → PATH 里的 `iscc` → 注册表卸载项 → 常见安装目录；找不到会直接给出安装命令（`winget install --id JRSoftware.InnoSetup`）。
+
+> 2026-12 决策：**不再提供 NSIS 安装包，也不再上架 Microsoft Store（appx/MSIX）**。
+> 旧 NSIS 钩子在依赖安装失败时会 `Abort` 整个安装（用户彻底装不上），Store 包则必须剔除 `uv` / 依赖安装脚本，与自包含口径冲突 —— 两条链路已连同对应脚本一并删除。
+
+> **默认自包含**：安装包内置 Python 运行时、全部 Python 依赖与 FFmpeg，安装阶段**不联网**。
+> 需要小体积包时可显式构建薄包（仅用于自有机器/内测）：`npm run prep-bundle:thin` + `electron-builder --win dir`。
+> 薄包依赖首次启动时联网获取，失败不再中断安装，应用内会提示重试或降级。
 
 ### 打包前预检（强烈建议）
 
@@ -350,24 +354,23 @@ npm run verify-bundle    # 缺 python/uv/numpy/ffmpeg 直接失败，避免产�
 > 「不含嵌入式运行时的安装包」——用户侧表现为安装阶段报错、装不上。预检把这类问题
 > 提前到构建期。守卫测试：`tests/test_installer_pipeline_guards.py`。
 
-### GitHub 安装包（NSIS）
-
-```powershell
-cd lsc-electron
-.\build-installer.ps1
-```
-
-流程：嵌入式 Python + FFmpeg → `npm install` → `tsc --noEmit` → `vite build` → `electron-builder`（NSIS）。
-
-产物位于 `lsc-electron/release/`：`LSC 直播切片系统 Setup x.y.z.exe`。
-
-> **默认自包含**：安装包内置 Python 运行时、全部 Python 依赖与 FFmpeg，安装阶段**不联网**。
-> 需要小体积包时可显式构建薄包：`npm run prep-bundle:thin` + `build-installer.ps1 -Thin`
-> （此时依赖在首次启动/安装阶段联网获取，失败不再中断安装，应用内会提示重试或降级）。
-
 ---
 
 ## 📜 版本历史
+
+### v1.5.3（2026-12-14）
+
+- **打包体系切换为 Inno Setup 6 全离线安装包**：下线 NSIS 与 Microsoft Store（AppX/MSIX），内置嵌入式 Python 3.12、全部核心与 AI/OCR 依赖、FFmpeg/FFprobe 与 VC++ 运行库，安装期不联网、不提权、自动关闭运行中的旧实例
+- **依赖链深度修复**：消除 `opencv-python` 与 `opencv-python-headless` 双版本覆盖污染（包体显著瘦身）、修复简体中文 Windows PowerShell 5.1 无 BOM 解析报错、解决运行时 FFmpeg 哈希死锁与 `uv` 临时目录权限冲突、新增打包后隔离产物验收 `verify-artifact.mjs`
+- **最后一公里体验与稳定性补完**：启动页自包含降级入口完善、设置页新增国内镜像切换与依赖修复入口、后端退出即时通知（`backend-exited`）与启动错误主动拉取、加房校验 15s 超时防锁死、`openPath` 失败显式提示、200 切片截断提醒、未知 WS action 即时错误帧，以及剪映草稿与前端 `refining` 定稿门禁对齐
+
+### v1.5.2（2026-12-10）
+
+- CI 全矩阵修绿（Linux/Windows × Python 3.10–3.12 + 前端三线），修复无 D3D11 设备导出失败、导出启动失败悬挂、FFmpeg 9 `-thread_queue_size` 兼容与 DNS 抖动误判
+
+### v1.5.1（2026-12-10）
+
+- 推出自包含安装包与打包前预检（`verify-bundle`）、预览直通 `-c:v copy`、`crypt32` DPAPI Cookie 加密、抖音短链解析与平台自检修复
 
 ### v1.0.17（2026-09-16）
 
@@ -411,7 +414,7 @@ cd lsc-electron
 - **录制回看**：时间线拖出直播 MSE 缓冲后自动切换到本地录制文件回放，支持按需 seek
 - **时间线**：1x 视图最左端恒定 00:00，不再因拖拽/精修右移
 - **持续分析**：OCR 边界精修、回合合并保护、收尾扫描锚定优化
-- **Microsoft Store**：添加商店徽章与自包含 AppX 构建说明
+- **Microsoft Store**：添加商店徽章与自包含 AppX 构建说明（历史记录：该渠道已于 2026-12 下线，安装包统一改由 Inno Setup 自包含 `.exe` 交付）
 
 ### 旧版 v3.0.22（已降级存档，不再作为当前版本号）
 
@@ -440,7 +443,7 @@ cd lsc-electron
 ## ❓ 常见问题
 
 **Q：安装后首次启动需要联网吗？**
-Microsoft Store 版不需要——所有运行组件已内置在 MSIX 包中。GitHub NSIS 安装包同样内置全部运行组件（一次装完）；录制 / 分析本身仅需能访问直播间。
+不需要——所有运行组件（Python / 依赖 / FFmpeg / VC++ 运行库）已内置在 Inno Setup 自包含安装包里，一次装完；录制 / 分析本身仅需能访问直播间。
 
 **Q：虚拟机 / 无 GPU 机器能用 AI 分析吗？**
 可以。DirectML 不可用时自动降级 CPU，仅分析速度变慢，录制功能不受影响。
@@ -452,7 +455,7 @@ Microsoft Store 版不需要——所有运行组件已内置在 MSIX 包中。G
 确认已执行「一键对齐」（多房场景）；单房场景墙钟映射自动补偿预览延迟，若仍偏移可检查录制是否发生过重连（重连会生成新的录制段）。
 
 **Q：数据存哪里？会上传吗？**
-所有数据本地存储，无遥测、无上报。Store 版网络仅用于：拉取直播流、手动检查更新；GitHub NSIS 版同样不下载运行依赖（已内置）；若使用薄包构建，则只在安装/首次启动时联网一次。
+所有数据本地存储，无遥测、无上报。网络仅用于：拉取直播流、手动检查更新；自包含安装包不下载运行依赖（已内置）；若使用薄包构建，则只在首次启动时联网一次。
 
 ---
 

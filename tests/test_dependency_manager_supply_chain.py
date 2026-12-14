@@ -24,7 +24,9 @@ ELECTRON_PRELOAD = ROOT / "lsc-electron/electron/preload.ts"
 def dm(monkeypatch):
     monkeypatch.delenv("LSC_FFMPEG_ALLOW_MIRRORS", raising=False)
     monkeypatch.delenv("LSC_FFMPEG_SHA256", raising=False)
+    monkeypatch.delenv("LSC_FFMPEG_SHA256_FILE", raising=False)
     monkeypatch.delenv("LSC_ALLOW_UNVERIFIED_FFMPEG", raising=False)
+    monkeypatch.delenv("LSC_BUNDLED_FFMPEG_DIR", raising=False)
     monkeypatch.delenv("LSC_PIP_INDEX_URL", raising=False)
     mod = importlib.import_module("dependency_manager")
     importlib.reload(mod)
@@ -124,6 +126,200 @@ def test_download_ffmpeg_blocks_zip_slip(dm, monkeypatch, tmp_path) -> None:
 
 
 # ──────────────────────────────────────────────────────────────────────
+# P0-2：FFmpeg 钉死哈希的读文件回退（旧实现只认环境变量 ⇒ 永远拒绝下载）
+# ──────────────────────────────────────────────────────────────────────
+
+
+def _ffmpeg_zip_payload() -> bytes:
+    """一个结构完整的 FFmpeg 压缩包（含 bin/ffmpeg.exe / ffprobe.exe / 一个 DLL）。"""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        prefix = "ffmpeg-master-latest-win64-gpl-shared"
+        zf.writestr(f"{prefix}/bin/ffmpeg.exe", b"MZffmpeg")
+        zf.writestr(f"{prefix}/bin/ffprobe.exe", b"MZffprobe")
+        zf.writestr(f"{prefix}/bin/avcodec-63.dll", b"MZdll")
+        zf.writestr(f"{prefix}/LICENSE.txt", "GPL")
+        zf.writestr("pad.bin", "A" * (1024 * 1024))
+    return buf.getvalue()
+
+
+def _patch_ffmpeg_download(dm, monkeypatch, tmp_path, payload: bytes, tag: str) -> list[str]:
+    """把下载/解压/落地目录全部重定向到 tmp_path，返回错误收集列表。"""
+    errors: list[str] = []
+    monkeypatch.setattr(dm, "check_ffmpeg_ok", lambda: False)
+    monkeypatch.setattr(
+        dm.urllib.request,
+        "urlretrieve",
+        lambda url, filename, reporthook=None: Path(filename).write_bytes(payload),
+    )
+
+    def _mkdtemp(**kwargs):
+        d = tmp_path / tag
+        d.mkdir(parents=True, exist_ok=True)
+        return str(d)
+
+    target = tmp_path / f"{tag}-out"
+    monkeypatch.setattr(dm.tempfile, "mkdtemp", _mkdtemp)
+    monkeypatch.setattr(dm, "_FFMPEG_DIR", target)
+    monkeypatch.setattr(dm, "_FFMPEG_EXE", target / "ffmpeg.exe")
+    monkeypatch.setattr(dm, "_FFPROBE_EXE", target / "ffprobe.exe")
+    monkeypatch.setattr(dm, "_emit", lambda *a, **k: None)
+    monkeypatch.setattr(dm, "_emit_progress", lambda *a, **k: None)
+    monkeypatch.setattr(dm, "_emit_done", lambda *a, **k: None)
+    monkeypatch.setattr(dm, "_emit_error", lambda phase, msg: errors.append(str(msg)))
+    return errors
+
+
+def test_download_ffmpeg_reads_pinned_hash_file(dm, monkeypatch, tmp_path) -> None:
+    """LSC_FFMPEG_SHA256 未设时必须读 LSC_FFMPEG_SHA256_FILE，而不是直接拒绝下载。"""
+    payload = _ffmpeg_zip_payload()
+    digest = hashlib.sha256(payload).hexdigest()
+    pinned = tmp_path / "ffmpeg.sha256"
+    # 故意写**大写** + 换行：脚本写入的是小写，读时必须归一。
+    pinned.write_text(digest.upper() + "\n", encoding="utf-8")
+    monkeypatch.setenv("LSC_FFMPEG_SHA256_FILE", str(pinned))
+
+    errors = _patch_ffmpeg_download(dm, monkeypatch, tmp_path, payload, "pin")
+
+    assert dm.download_ffmpeg() is True, errors
+    assert (tmp_path / "pin-out" / "ffmpeg.exe").exists()
+    assert (tmp_path / "pin-out" / "ffprobe.exe").exists()
+    assert errors == []
+
+
+def test_download_ffmpeg_rejects_pinned_hash_mismatch(dm, monkeypatch, tmp_path) -> None:
+    """钉死文件里的哈希不匹配时仍必须拒绝（不能变成“有文件就放行”）。"""
+    payload = _ffmpeg_zip_payload()
+    pinned = tmp_path / "ffmpeg.sha256"
+    pinned.write_text("0" * 64, encoding="utf-8")
+    monkeypatch.setenv("LSC_FFMPEG_SHA256_FILE", str(pinned))
+
+    errors = _patch_ffmpeg_download(dm, monkeypatch, tmp_path, payload, "bad")
+
+    assert dm.download_ffmpeg() is False
+    assert any("SHA-256" in e or "校验失败" in e for e in errors)
+
+
+def test_download_ffmpeg_ignores_invalid_pinned_file(dm, monkeypatch, tmp_path) -> None:
+    """钉死文件内容不是 64 位十六进制时不得当成“已验证”。"""
+    pinned = tmp_path / "ffmpeg.sha256"
+    pinned.write_text("oops, not a hash\n", encoding="utf-8")
+    monkeypatch.setenv("LSC_FFMPEG_SHA256_FILE", str(pinned))
+
+    errors = _patch_ffmpeg_download(dm, monkeypatch, tmp_path, _ffmpeg_zip_payload(), "junk")
+
+    assert dm.download_ffmpeg() is False
+    assert any("LSC_FFMPEG_SHA256" in e for e in errors)
+
+
+# ──────────────────────────────────────────────────────────────────────
+# P1-4：CPU 降级路径不得写死 pypi.org
+# ──────────────────────────────────────────────────────────────────────
+
+
+class _FakeCompleted:
+    """伪 pip 子进程结果：返回码故意非 0，逼 DirectML 进降级分支。"""
+
+    def __init__(self, returncode: int = 42) -> None:
+        self.returncode = returncode
+        self.stdout = ""
+        self.stderr = ""
+
+
+def _drive_directml_to_cpu_fallback(dm, monkeypatch, tmp_path) -> list[list[str]]:
+    recorded: list[list[str]] = []
+
+    def _fake_run(cmd, **kwargs):  # noqa: ANN001, ANN003
+        recorded.append(list(cmd))
+        return _FakeCompleted()
+
+    # 必须把安装目标重定向到 tmp：`_remove_onnxruntime()` 会真的 rmtree
+    # `_SITE_PACKAGES/onnxruntime`，默认值可能是用户 %APPDATA% 里真实的运行时。
+    monkeypatch.setattr(dm, "_SITE_PACKAGES", tmp_path / "site-packages")
+    monkeypatch.setattr(dm.sys, "platform", "win32")
+    monkeypatch.setattr(dm, "_hidden_subprocess_kwargs", lambda **extra: dict(extra))
+    monkeypatch.setattr(dm, "_ensure_pip", lambda phase: True)
+    monkeypatch.setattr(dm.subprocess, "run", _fake_run)
+    monkeypatch.setattr(dm, "_emit", lambda *a, **k: None)
+    monkeypatch.setattr(dm, "_emit_progress", lambda *a, **k: None)
+    monkeypatch.setattr(dm, "_emit_done", lambda *a, **k: None)
+    monkeypatch.setattr(dm, "_emit_error", lambda *a, **k: None)
+
+    assert dm._install_windows_directml("python_ai") is True
+    return recorded
+
+
+def test_directml_cpu_fallback_does_not_hardcode_pypi(dm, monkeypatch, tmp_path) -> None:
+    """P1-4：旧实现写死 `--index-url https://pypi.org/simple`，把用户镜像/代理盖掉。"""
+    recorded = _drive_directml_to_cpu_fallback(dm, monkeypatch, tmp_path)
+
+    assert recorded, "应至少调用一次 pip"
+    cpu_cmd = recorded[-1]
+    assert "onnxruntime>=1.18,<2" in cpu_cmd, cpu_cmd
+    assert "--index-url" not in cpu_cmd, f"CPU 降级路径又写死了索引：{cpu_cmd}"
+    assert not any(dm._OFFICIAL_PYPI_URL in part for part in cpu_cmd), cpu_cmd
+
+
+def test_directml_cpu_fallback_honours_configured_mirror(monkeypatch, tmp_path) -> None:
+    """用户配了镜像时，降级路径必须把同一个镜像传给 pip。"""
+    monkeypatch.setenv("LSC_PIP_INDEX_URL", "tsinghua")
+    mod = importlib.import_module("dependency_manager")
+    importlib.reload(mod)
+
+    recorded = _drive_directml_to_cpu_fallback(mod, monkeypatch, tmp_path)
+
+    cpu_cmd = recorded[-1]
+    assert "onnxruntime>=1.18,<2" in cpu_cmd, cpu_cmd
+    assert cpu_cmd[cpu_cmd.index("--index-url") + 1] == (
+        "https://pypi.tuna.tsinghua.edu.cn/simple"
+    )
+
+
+# ──────────────────────────────────────────────────────────────────────
+# 内置依赖目录只读（装在 Program Files）时不得硬撞 PermissionError
+# ──────────────────────────────────────────────────────────────────────
+
+
+def test_read_only_bundled_packages_switch_to_writable_user_dir(dm, monkeypatch, tmp_path) -> None:
+    """P1-1 附带场景：resources/python-packages 不可写时必须换到 %APPDATA%。"""
+    bundled = tmp_path / "resources" / "python-packages"
+    (bundled / "numpy").mkdir(parents=True)
+    user_dir = tmp_path / "appdata" / "python-packages"
+    requirements_ai = tmp_path / "requirements-ai.txt"
+    requirements_ai.write_text("Pillow>=10.0,<12\n", encoding="utf-8")
+
+    present = {"numpy", "websockets", "psutil"}  # 核心就绪，OCR/AI 缺失
+    monkeypatch.setattr(dm, "_BUNDLED_PACKAGES_DIR", bundled)
+    monkeypatch.setattr(dm, "_SITE_PACKAGES", bundled)
+    monkeypatch.setattr(dm, "_REQUIREMENTS_AI_PATH", requirements_ai)
+    monkeypatch.setattr(dm, "_is_package_importable", lambda name: name in present)
+    monkeypatch.setattr(dm, "_is_writable_dir", lambda path: Path(path) == user_dir)
+    monkeypatch.setattr(dm, "_default_user_packages_dir", lambda: user_dir)
+    monkeypatch.setattr(dm, "_has_windows_onnx_accel", lambda: True)
+    installed: list[Path] = []
+    monkeypatch.setattr(
+        dm, "_pip_install_requirements",
+        lambda path, phase: installed.append(Path(path)) or True,
+    )
+    monkeypatch.setattr(dm, "_emit", lambda *a, **k: None)
+    monkeypatch.setattr(dm, "_emit_progress", lambda *a, **k: None)
+    monkeypatch.setattr(dm, "_emit_done", lambda *a, **k: None)
+    errors: list[str] = []
+    monkeypatch.setattr(dm, "_emit_error", lambda phase, msg: errors.append(str(msg)))
+
+    try:
+        assert dm.install_python_deps(include_ai=True) is True, errors
+        # 安装目标必须已切到可写目录（否则 pip --target 会 PermissionError）。
+        assert user_dir == dm._SITE_PACKAGES
+        assert str(user_dir) in dm.sys.path
+    finally:
+        while str(user_dir) in dm.sys.path:
+            dm.sys.path.remove(str(user_dir))
+
+    assert installed == [requirements_ai], "AI 依赖仍应真装一次"
+
+
+# ──────────────────────────────────────────────────────────────────────
 # S-01：torch / faster-whisper / open-clip-torch 彻底离开依赖面
 # ──────────────────────────────────────────────────────────────────────
 
@@ -170,6 +366,20 @@ def test_runtime_code_has_zero_removed_imports() -> None:
                 if pattern.match(line):
                     offenders.append(f"{path.relative_to(ROOT)}:{lineno}: {line.strip()}")
     assert offenders == [], offenders
+
+
+def test_requirements_ai_pins_onnxruntime_explicitly() -> None:
+    """P1-1：onnxruntime 不再只是 rapidocr 的间接依赖（版本会随上游飘）。"""
+    text = (ROOT / "requirements-ai.txt").read_text(encoding="utf-8")
+    active = [
+        line.strip()
+        for line in text.splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    ]
+    normalized = [line.replace(" ", "").lower() for line in active]
+    assert "onnxruntime>=1.18,<2" in normalized, normalized
+    # headless 与 <5 上界必须保留（同时装 opencv-python 会撞烂 cv2/）。
+    assert any(line.startswith("opencv-python-headless>=4.8,<5") for line in normalized), normalized
 
 
 # ──────────────────────────────────────────────────────────────────────

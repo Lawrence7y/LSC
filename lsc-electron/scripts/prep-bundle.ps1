@@ -1,14 +1,15 @@
-# LSC Live Stream Clipper - Bundle Resources Preparation
+﻿# LSC Live Stream Clipper - Bundle Resources Preparation
 # Downloads embedded Python + uv dependency installer, and (by default) bundles
 # ALL Python dependencies and FFmpeg so the installer is **self-contained**:
 # works on a clean machine with no Python, no FFmpeg, no network.
 #
 # 为什么默认自包含（2026-12-10 事故）：
-#   「薄包 + 安装阶段联网 pip/GitHub」在用户机器上不可靠：安装器
+#   「薄包 + 安装阶段联网 pip/GitHub」在用户机器上不可靠：当时的 NSIS 安装器
 #   (build/installer.nsh) 在 customInstall 里跑 PowerShell 下载依赖，失败就
 #   Abort 整个安装 —— 用户看到的就是「安装阶段报错、装不上」。开发机因为
 #   .bundle 里有历史残留依赖而一切正常，正好是「严重依赖本机环境」。
-#   因此默认改为自包含；薄包需要显式 -Thin，且仅用于自有机器/内测。
+#   因此默认改为自包含（NSIS 已于 2026-12 被 Inno Setup 6 取代，
+#   build/installer.nsh 同时删除）；薄包需要显式 -Thin，且仅用于自有机器/内测。
 #
 # Output:
 #   .bundle/python            - embedded Python (consumed by electron-builder)
@@ -66,7 +67,9 @@ if ($env:LSC_PIP_INDEX_URL) {
 $PipIndexArgs = @()
 if ($PipIndexUrl) { $PipIndexArgs = @('--index-url', $PipIndexUrl) }
 $FfmpegUrls = @(
-    "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl-shared.zip",
+    # 只留**一个**官方源：旧实现把同一条 URL 写了两遍，所谓「回退链」实为单点
+    # （第一个失败就等于全失败），却让人误以为有兜底。真要加源须换域名，
+    # 不得再写重复项（守卫：tests/test_installer_pipeline_guards.py）。
     "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl-shared.zip"
 )
 $VcRedistUrl = "https://aka.ms/vs/17/release/vc_redist.x64.exe"
@@ -124,8 +127,52 @@ function Expand-Zip($zipPath, $destPath) {
     [System.IO.Compression.ZipFile]::ExtractToDirectory($zipPath, $destPath)
 }
 
+# 写 opencv 覆盖文件（P1-1）并返回其路径。
+#
+# 事故：rapidocr-onnxruntime 依赖 opencv-python(5.x)，与 requirements-ai.txt 的
+# opencv-python-headless>=4.8,<5 在 `--target` 安装里同时落盘 —— 两个发行版写入
+# **同一个** cv2/ 目录，同名 .pyd/.dll 互相覆盖，最终 cv2/ 长成 165MB 混合体，
+# import cv2 随机崩。
+#
+# uv 0.12 的 `--overrides` 支持带 marker 的需求行，`opencv-python; python_version < '0'`
+# 等于「任何解释器都不会满足它」→ 解析阶段直接剔除，opencv-python 根本不下载。
+# （实测：本地 .bundle/uv/uv.exe 0.12.0 解析后仅落 opencv_python_headless dist-info。）
+# 若 uv 版本不支持该旗标，退路见下方 `--overrides` 失败的 install 分支：清掉
+# opencv 产物后用 --reinstall-package opencv-python-headless 重装一次。
+function Write-OpenCvOverrideFile($path) {
+    $content = @(
+        "# 禁止 opencv-python 进入解析结果：与 opencv-python-headless 的 cv2/ 撞车。",
+        "opencv-python; python_version < '0'"
+    )
+    # 用 UTF8 无 BOM + LF：uv 的 requirements 解析器对 BOM 敏感。
+    $utf8NoBom = New-Object System.Text.UTF8Encoding $false
+    [System.IO.File]::WriteAllText($path, (($content -join "`n") + "`n"), $utf8NoBom)
+    return $path
+}
+
+# 清理 cv2 双发行版残留，只留下 opencv-python-headless。
+# 返回移除的 dist-info 个数。
+function Remove-DuplicateOpenCv($packagesDir) {
+    $removed = 0
+    Get-ChildItem -LiteralPath $packagesDir -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -like "opencv[_-]python*.dist-info" } |
+        Where-Object { $_.Name -notlike "*headless*" } |
+        ForEach-Object {
+            Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue
+            $removed++
+        }
+    return $removed
+}
+
+# 校验 python-packages 里 opencv dist-info 数量（必须 <= 1）。返回计数。
+function Get-OpenCvDistInfoCount($packagesDir) {
+    if (-not (Test-Path $packagesDir)) { return 0 }
+    return @(Get-ChildItem -LiteralPath $packagesDir -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -like "opencv[_-]python*.dist-info" }).Count
+}
+
 # ----- Main -----
-$mode = if ($WithDeps) { "with bundled dependencies (offline Store build)" } else { "runtime-download build" }
+$mode = if ($WithDeps) { "with bundled dependencies (offline self-contained build)" } else { "runtime-download build" }
 Write-Step "LSC Bundle Prep - Python $PythonVersion ($mode)"
 
 foreach ($d in @($BundleDir, $PythonDir, $UvDir, $TempDir)) {
@@ -217,7 +264,10 @@ if ($WithDeps) {
     # 旧实现每次构建都 Remove-Item + 重装 1GB 依赖（5~10 分钟），于是「构建很慢」
     # 反过来诱导大家去用薄包；这里让它几秒完成，自包含就不再是成本问题。
     $DepsFingerprintFile = Join-Path $BundleDir ".deps-fingerprint"
-    $DepsFingerprintTag = "bundle-deps-v2"
+    # v3：P1-1 修了 cv2 双发行版污染（opencv-python + opencv-python-headless）。
+    # 已有 .bundle 里的 cv2/ 是损坏的混合体，**必须**靠 tag 变更强制重建，
+    # 否则指纹看起来没变，坏目录会被继续打进安装包。
+    $DepsFingerprintTag = "bundle-deps-v3"
     $hashBuilder = [System.Text.StringBuilder]::new()
     [void]$hashBuilder.AppendLine($DepsFingerprintTag)
     foreach ($reqFile in @($Requirements, $RequirementsAi)) {
@@ -256,13 +306,55 @@ if ($WithDeps) {
         New-Item -ItemType Directory -Path $PackagesDir -Force | Out-Null
 
         Write-Host "  Installing Python packages (core + OCR/AI) to $PackagesDir" -ForegroundColor Gray
+        # 隔离 uv 缓存与临时目录（同盘自有目录）：避免宿主 %LOCALAPPDATA%\uv\cache 或 %TEMP% 因跨盘硬链/权限/杀软报 os error 5
+        $env:UV_LINK_MODE = "copy"
+        if (-not $env:UV_CACHE_DIR) {
+            $env:UV_CACHE_DIR = Join-Path $BundleDir ".uv-cache"
+        }
+        $uvTmpDir = Join-Path $TempDir "uv-tmp"
+        New-Item -ItemType Directory -Path $uvTmpDir -Force | Out-Null
+        $env:TEMP = $uvTmpDir
+        $env:TMP = $uvTmpDir
         $uvBaseArgs = @("--system-certs", "--no-python-downloads", "--python", $PythonExe, "--target", $PackagesDir)
         if ($PipIndexArgs.Count -gt 0) { $uvBaseArgs += $PipIndexArgs }
-        & $UvExe pip install @uvBaseArgs --requirements $Requirements --requirements $RequirementsAi
+        # P1-1：用 --overrides 把 opencv-python 从解析结果里剔掉，只留 headless。
+        # 旗标名以 `--overrides` 为准（uv 0.12 实测）；`--override` 是 clap 的
+        # 无歧义前缀缩写，两者等价。
+        $openCvOverrideFile = Write-OpenCvOverrideFile (Join-Path $TempDir "opencv-override.txt")
+        & $UvExe pip install @uvBaseArgs --overrides $openCvOverrideFile --requirements $Requirements --requirements $RequirementsAi
         if ($LASTEXITCODE -ne 0) {
-            Write-Err "uv pip install failed (exit $LASTEXITCODE)"
+            # 退路：uv 版本不支持 --overrides 时，先做一次普通安装，再把
+            # opencv-python 的 dist-info 清掉、用 --reinstall-package 重建 headless。
+            Write-Host "  uv install with --overrides failed (exit $LASTEXITCODE); retrying with post-install cleanup" -ForegroundColor Yellow
+            & $UvExe pip install @uvBaseArgs --requirements $Requirements --requirements $RequirementsAi
+            if ($LASTEXITCODE -ne 0) {
+                Write-Err "uv pip install failed (exit $LASTEXITCODE)"
+                exit 1
+            }
+            $removedCv = Remove-DuplicateOpenCv $PackagesDir
+            Write-Host "  Removed $removedCv duplicate opencv dist-info entries" -ForegroundColor Gray
+            # 连同 cv2/ 一起删：只删 dist-info 会留下 opencv-python 5.x 独有的
+            # .pyd/.dll，headless 重装不会清理它们（同名文件外的残留照样炸 import）。
+            if (Test-Path (Join-Path $PackagesDir "cv2")) {
+                Remove-Item -LiteralPath (Join-Path $PackagesDir "cv2") -Recurse -Force -ErrorAction SilentlyContinue
+            }
+            & $UvExe pip install @uvBaseArgs --reinstall-package opencv-python-headless "opencv-python-headless>=4.8,<5"
+            if ($LASTEXITCODE -ne 0) {
+                Write-Err "opencv-python-headless reinstall failed (exit $LASTEXITCODE)"
+                exit 1
+            }
+            Remove-DuplicateOpenCv $PackagesDir | Out-Null
+        }
+
+        # 硬校验：cv2 只能有一个发行版。两个 dist-info 同时存在意味着 cv2/ 已被
+        # 覆盖成混合体，装到用户机器上会 import 崩 —— 必须在打包机上拦住。
+        $cvDistCount = Get-OpenCvDistInfoCount $PackagesDir
+        if ($cvDistCount -gt 1) {
+            Write-Err "Detected $cvDistCount opencv dist-info entries in python-packages (cv2/ would be corrupted)"
+            Write-Err "Expected only opencv-python-headless; delete .bundle/python/python-packages and rerun"
             exit 1
         }
+        Write-OK "opencv distribution is unique ($cvDistCount dist-info)"
 
         # DirectML：用 onnxruntime-directml 替换 rapidocr 拉取的 CPU onnxruntime
         # （离线可用，DML 为 Windows 系统组件，无需额外安装）
@@ -300,11 +392,14 @@ if ($WithDeps) {
     # ── import 预检：只查目录存在发现不了 VC++ 运行库缺失 / 半截解压 ──────
     # 必须用**打包后的布局**跑：python.exe 旁没有 python-packages，依赖在
     # resources/python-packages（由 ._pth 的 ../python-packages 指过去）。
-    $importProbe = "import numpy, websockets, psutil; print('imports-ok')"
+    # 清单覆盖启动门禁（numpy/websockets/psutil）+ 全部 OCR/AI 运行时（含 cv2、
+    # onnxruntime、pyJianYingDraft）：漏检一个就是用户机器上「功能未安装」。
+    $importModules = "numpy, websockets, psutil, pyJianYingDraft, PIL, cv2, rapidocr_onnxruntime, onnxruntime"
+    $importProbe = "import $importModules; print('imports-ok')"
     $importOutput = & $PythonExe -c $importProbe 2>&1
     $importOutput | ForEach-Object { Write-Host "  $_" -ForegroundColor Gray }
     if ($LASTEXITCODE -ne 0 -or (($importOutput -join " ") -notmatch "imports-ok")) {
-        Write-Err "Bundled dependencies are not importable by the embedded Python (numpy/websockets/psutil)"
+        Write-Err "Bundled dependencies are not importable by the embedded Python ($importModules)"
         Write-Err "Delete .bundle/python/python-packages and rerun this script"
         exit 1
     }
@@ -376,6 +471,32 @@ if ($WithDeps) {
         Get-ChildItem -LiteralPath $binDir.FullName -File | ForEach-Object {
             Copy-Item -LiteralPath $_.FullName -Destination $FfmpegDir -Force
         }
+
+        # 钉死下载产物的 SHA-256（P0-2）。
+        # 运行时 dependency_manager.download_ffmpeg() 在 LSC_FFMPEG_SHA256 未设时
+        # 会读这个文件 —— 没有它就只能「拒绝安装」，安装阶段的白名单/内网环境
+        # 永远装不上 FFmpeg。
+        # 必须用 .NET 直接算，**不能用 `Get-FileHash`**：从 pwsh 7 里启动的
+        # powershell(5.1) 会话会继承被改写的 PSModulePath，
+        # Microsoft.PowerShell.Utility 的命令加载不出来（实测 GitHub runner 报
+        # "The term 'Get-FileHash' is not recognized"）。.NET API 不依赖模块路径。
+        Add-Type -AssemblyName System.Security
+        $ffHasher = [System.Security.Cryptography.SHA256]::Create()
+        try {
+            $ffStream = [System.IO.File]::OpenRead($ffmpegZip)
+            try {
+                $ffBytes = $ffHasher.ComputeHash($ffStream)
+            } finally {
+                $ffStream.Dispose()
+            }
+        } finally {
+            $ffHasher.Dispose()
+        }
+        # 小写十六进制：与 python-backend/dependency_manager.py 的比较口径一致
+        # （那边是 hashlib.hexdigest().lower()），大小写不一致会误判为校验失败。
+        $ffSha = ($ffBytes | ForEach-Object { $_.ToString("x2") }) -join ""
+        Set-Content -LiteralPath (Join-Path $FfmpegDir "ffmpeg.sha256") -Value $ffSha -NoNewline
+        Write-OK "Recorded FFmpeg archive SHA-256: $ffSha"
         Write-OK "FFmpeg bundled to $FfmpegDir"
     } else {
         Write-OK "FFmpeg already bundled, skip"
@@ -383,9 +504,10 @@ if ($WithDeps) {
 
     # ---- VC++ 2015-2022 runtime DLLs ----
     # numpy/onnxruntime/opencv 的 C 扩展依赖 msvcp140/vcruntime140 等 DLL。
-    # MSIX 应用无法提权安装系统级 vc_redist（medium IL），且 10.2.5 禁止运行时
-    # 下载安装——因此把 DLL 直接放到 python.exe 旁边（Windows DLL 搜索顺序
-    # 优先 exe 目录），不依赖目标机系统组件安装。
+    # 安装器以最低权限（Inno Setup PrivilegesRequired=lowest，无 UAC 提权）跑，
+    # 装不了系统级 vc_redist；安装阶段也不联网下载任何东西——因此把 DLL 直接
+    # 放到 python.exe 旁边（Windows DLL 搜索顺序优先 exe 目录），不依赖目标机
+    # 已安装系统组件。
     # 必需：onnxruntime/opencv 加载所依赖；可选：OpenMP 扩展（vcomp140_1/2）。
     $vcRequiredDllNames = @(
         'msvcp140.dll', 'msvcp140_1.dll', 'msvcp140_2.dll',
@@ -480,7 +602,7 @@ if ($WithDeps) {
     Write-Host "  Bundled packages: $PackagesDir ($pkgSize MB)" -ForegroundColor White
     $ffSize = [math]::Round((Get-ChildItem $FfmpegDir -Recurse | Measure-Object -Property Length -Sum).Sum / 1MB, 1)
     Write-Host "  Bundled FFmpeg: $FfmpegDir ($ffSize MB)" -ForegroundColor White
-    Write-Host "  Build mode: self-contained (offline, Store-compliant)" -ForegroundColor Green
+    Write-Host "  Build mode: self-contained (offline, no network at install time)" -ForegroundColor Green
 } else {
     Write-Host "  Note: Python packages and FFmpeg will be downloaded at first run" -ForegroundColor White
 }
@@ -490,7 +612,7 @@ if (Test-Path $TempDir) { Remove-Item $TempDir -Recurse -Force -ErrorAction Sile
 
 Write-Host ""
 if ($WithDeps) {
-    Write-Host "  Next: run build-installer.ps1 or build-msix.ps1 to trigger packaging" -ForegroundColor Yellow
+    Write-Host "  Next: run build-installer.ps1 (or npm run build:inno) to trigger Inno Setup packaging" -ForegroundColor Yellow
 } else {
     Write-Host "  Next: run build-installer.ps1 to trigger electron-builder packaging" -ForegroundColor Yellow
 }

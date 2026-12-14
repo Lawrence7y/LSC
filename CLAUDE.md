@@ -319,15 +319,20 @@ cd lsc-electron && npm run dev           # Electron 开发模式
 ### 9.2 打包
 
 ```powershell
-cd lsc-electron && .\build-installer.ps1          # 自包含安装包（默认，离线可用）
-cd lsc-electron && .\build-installer.ps1 -Thin   # 薄包：安装/首次启动时联网装依赖（易失败）
-npm run prep-bundle                              # 只准备 .bundle（默认自包含）
-npm run verify-bundle                            # 打包前预检（缺件硬失败）
-# 或：node scripts/verify-bundle.mjs && npx tsc --noEmit && npx vite build && npx electron-builder
+cd lsc-electron && .\build-installer.ps1           # 自包含安装包（推荐，离线可用）
+cd lsc-electron && .\build-installer.ps1 -SkipPrep  # 复用已有 .bundle（仍做打包前预检）
+cd lsc-electron && .\build-installer.ps1 -NoPause   # 无人值守（CI / 自动化，结束不等回车）
+npm run prep-bundle                               # 只准备 .bundle（默认自包含）
+npm run verify-bundle                             # 打包前预检（缺件硬失败）
+npm run build:inno                                # 只编 Inno Setup 安装包（需已有 release/win-unpacked）
 ```
 
+链路：`prep-bundle.ps1` → `verify-bundle.mjs` → `tsc --noEmit`（renderer + Electron 主进程）→ `vite build` → `electron-builder --win dir` → `verify-artifact.mjs` → `build-inno.ps1`。
+
+**安装包 = Inno Setup 6 自包含离线包**（`build/installer.iss` + `scripts/build-inno.ps1`）：electron-builder 只产 `release/win-unpacked`，安装器载荷只有这一份目录（已含全部运行时），安装期不联网、不提权（`PrivilegesRequired=lowest`，默认用户级 Program Files）、不跑任何脚本；`CloseApplications=yes` 让占着 exe/dll 的旧实例先退出（否则就是「文件被占用，装不上」）。版本号只在 `package.json` 写一次（`/DMyAppVersion` 注入）。**没有 NSIS、没有 Microsoft Store（appx/MSIX）**（2026-12 决策）：旧 `installer.nsh` 在依赖安装失败时 `Abort` 整个安装，Store 包则与自包含口径冲突——两条链路连同 `build-msix.ps1`/`gen-appx-icons.*` 已删除，守卫拦住复活。
+
 打包资源：`lsc/`/`python-backend/`/`scripts/` 入 `extraResources`；`.bundle/{python,uv,ffmpeg}` 与 `python-packages` 同样入包。其中 `scripts/` 是**显式白名单**（只含 `douyin_record.py`，抖音运行时兜底），其余开发脚本不进包；守卫 `tests/test_packaged_resources_guards.py`。
-**默认必须自包含**：electron-builder 对缺失的 `extraResources` 源目录只打警告就继续，所以「忘了 prep-bundle」会静默产出不含 Python/依赖的安装包，用户侧安装阶段直接失败。`npm run build|electron:build|release` 已内建 `verify-bundle` 前置；CI 的 `release` job 也显式跑 `prep-bundle` + `verify-bundle`。守卫：`tests/test_installer_pipeline_guards.py`。
+**默认必须自包含**：electron-builder 对缺失的 `extraResources` 源目录只打警告就继续，所以「忘了 prep-bundle」会静默产出不含 Python/依赖的安装包，用户侧装完直接起不来。`npm run build|electron:build|release` 已内建 `verify-bundle` / `verify-artifact` / `build:inno`；CI 的 `release` job 同样跑全套再用 `gh release` 上传。守卫：`tests/test_installer_pipeline_guards.py`。
 
 ### 9.3 测试与检查
 

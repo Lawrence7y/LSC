@@ -69,20 +69,17 @@ export function sanitizeLogTail(text: string, lines: number = LOG_TAIL_LINES): s
 export interface DiagnosticManifest {
   version: string
   platform: string
-  windowsStore: boolean
   generatedAt: string
 }
 
 export function buildManifest(meta: {
   version: string
   platform: string
-  windowsStore: boolean
   generatedAt?: string
 }): DiagnosticManifest {
   return {
     version: meta.version,
     platform: meta.platform,
-    windowsStore: !!meta.windowsStore,
     generatedAt: meta.generatedAt ?? new Date().toISOString(),
   }
 }

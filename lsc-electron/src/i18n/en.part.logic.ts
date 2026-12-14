@@ -76,6 +76,13 @@ export const enPartLogic: Record<string, string> = {
   '磁盘空间不足': 'Not enough disk space',
   '录制已停止': 'Recording stopped',
   '后端启动失败': 'Backend failed to start',
+  '后端启动失败：{error}': 'Backend failed to start: {error}',
+  '后端进程已意外退出，正在自动重连…': 'The backend process exited unexpectedly. Reconnecting automatically…',
+  '后端进程已意外退出（{reason}），正在自动重连…':
+    'The backend process exited unexpectedly ({reason}). Reconnecting automatically…',
+
+  // useAddRoom.ts（校验超时逃生锁）
+  '验证超时，请检查连接后重试': 'Validation timed out. Please check the connection and try again',
 
   // clipNaming.ts
   '未知': 'Unknown',

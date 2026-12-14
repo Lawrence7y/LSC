@@ -11,4 +11,11 @@ Pillow>=10.0,<12
 #   pip uninstall onnxruntime -y && pip install onnxruntime-directml
 # NVIDIA 可选：onnxruntime-gpu（与 directml 互斥，勿同时装）
 rapidocr-onnxruntime>=1.3,<2
+# 显式钉住 CPU 推理内核（P1-1）：此前它只是 rapidocr-onnxruntime 的**间接**依赖，
+# 版本随上游飘。Windows 构建（prep-bundle.ps1 / install-runtime-dependencies.ps1）
+# 装完本文件后会用 onnxruntime-directml 覆盖掉它，见这两个脚本里的 DirectML 段。
+onnxruntime>=1.18,<2
+# 必须 headless 且 <5：rapidocr-onnxruntime 会拉 opencv-python(5.x)，两者同时落盘
+# 会把 cv2/ 覆盖成 165MB 混合体（同名 .pyd 互相覆盖，import cv2 随机崩）。
+# 打包脚本用 uv --overrides 把 opencv-python 从解析结果里剔掉，见 prep-bundle.ps1。
 opencv-python-headless>=4.8,<5

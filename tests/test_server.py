@@ -515,6 +515,28 @@ class TestMessageOrdering:
         # 'second' must not start before 'first' finishes
         assert order == ['first-start', 'first-end', 'second-start', 'second-end']
 
+    def test_unknown_action_returns_immediate_error_frame_with_request_id(self):
+        srv = LSCWebSocketServer()
+        request_id = "unknown-action-123"
+        ws = _MockWebSocket(
+            [json.dumps({"type": "missing_action", "request_id": request_id, "data": {}})],
+            origin='http://localhost:5173',
+        )
+        loop = asyncio.new_event_loop()
+        try:
+            loop.run_until_complete(srv.handle_client(ws))
+        finally:
+            loop.close()
+
+        assert len(ws.sent) == 1
+        response = json.loads(ws.sent[0])
+        assert response == {
+            "type": "missing_action_response",
+            "request_id": request_id,
+            "success": False,
+            "error": "Unknown action: missing_action",
+        }
+
     def test_disconnect_does_not_block_on_slow_pending(self):
         """Disconnect cleanup must time out rather than hang on stuck tasks (#15).
 

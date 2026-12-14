@@ -52,6 +52,16 @@ export interface SplashScreenProps {
   initialResult?: DepCheckResult
   initialStatus?: 'checking' | 'installing' | 'ready' | 'error'
   initialError?: string
+  /**
+   * 自包含离线包（包内已带 Python 依赖 + FFmpeg）：永远装不上依赖，
+   * 所以不能给用户一个「重试（联网安装）」按钮——那是一条死路。
+   */
+  initialBundled?: boolean
+  /**
+   * 自包含包的核心运行时（核心模块 + FFmpeg）是否到位。
+   * 为 false 时连「跳过（降级启动）」都没意义（后端根本起不来），只能重装。
+   */
+  initialCoreRuntimeReady?: boolean
 }
 
 export default function SplashScreen({
@@ -60,6 +70,8 @@ export default function SplashScreen({
   initialResult,
   initialStatus = 'checking',
   initialError = '',
+  initialBundled = false,
+  initialCoreRuntimeReady = true,
 }: SplashScreenProps) {
   const { t } = useI18n()
 
@@ -120,6 +132,9 @@ export default function SplashScreen({
   const viewStatus = status === 'installing' && needsOptionalChoice ? 'error' : status
   const viewErrorMessage = errorMsg
     || (needsOptionalChoice ? '核心依赖已就绪，OCR / AI 分析等可选依赖尚未安装' : '')
+  // 自包含离线包里核心运行时（核心模块 + FFmpeg）缺失时，降级启动也起不来：
+  // 此时只给「重装」指引，不给一个注定失败的开机按钮。
+  const canDegradedSkip = !initialBundled || initialCoreRuntimeReady !== false
 
   useEffect(() => {
     setStatus(initialStatus === 'ready' ? 'done' : initialStatus)
@@ -133,11 +148,14 @@ export default function SplashScreen({
     )
   }, [])
 
-  // 计算总进度
-  const recalcOverall = useCallback((currentPhases: InstallPhase[]) => {
-    const total = currentPhases.reduce((sum, p) => sum + p.percent, 0)
-    setOverallPercent(Math.round(total / currentPhases.length))
-  }, [])
+  // 总进度 = 各阶段均值。必须是**副作用**而不是 setState updater 里的副作用：
+  // 旧写法在 setPhases(updater) 里调 setOverallPercent（updater 会在渲染期被调，
+  // React 严格模式下还会双调），属于「在 updater 里做副作用」的反模式。
+  useEffect(() => {
+    if (phases.length === 0) return
+    const total = phases.reduce((sum, p) => sum + p.percent, 0)
+    setOverallPercent(Math.round(total / phases.length))
+  }, [phases])
 
   // 监听依赖进度事件
   useEffect(() => {
@@ -161,19 +179,11 @@ export default function SplashScreen({
               percent,
               detail: evt.detail ?? `${Math.round(percent)}%`,
             })
-            setPhases((prev) => {
-              recalcOverall(prev)
-              return prev
-            })
           }
           break
         case 'done':
           if (evt.phase && evt.phase !== 'all') {
             updatePhase(evt.phase, { status: 'done', percent: 100 })
-            setPhases((prev) => {
-              recalcOverall(prev)
-              return prev
-            })
           }
           if (evt.phase === 'all') {
             setStatus('done')
@@ -202,7 +212,7 @@ export default function SplashScreen({
     return () => {
       if (unsubProgress) unsubProgress()
     }
-  }, [updatePhase, recalcOverall, onReady])
+  }, [updatePhase, onReady])
 
   // 初始依赖检测
   useEffect(() => {
@@ -402,8 +412,19 @@ export default function SplashScreen({
                     </Text>
                   </div>
                 )}
+                {initialBundled && (
+                  <div className="error-version-hint" role="status" style={{ marginTop: 8 }}>
+                    <Text type="secondary">
+                      {canDegradedSkip
+                        ? t('当前安装包为自包含离线包，内置组件不完整时无法在本机联网补装。可重装完整安装包，或先以降级模式使用核心功能。')
+                        : t('当前安装包为自包含离线包，且核心运行组件缺失，无法在本机联网补装。请重新安装完整安装包。')}
+                    </Text>
+                  </div>
+                )}
                 {/* BUG-01：明示"跳过"之后到底哪些能用、哪些未安装，
-                    而不是让用户以为整个应用都不可用。 */}
+                    而不是让用户以为整个应用都不可用。核心组件都没了就不展示这份清单
+                    （否则会暗示「还有一部分能用」）。 */}
+                {canDegradedSkip && (
                 <div className="degraded-availability">
                   <Text type="secondary">{t('跳过（部分功能不可用）后仍可使用：')}</Text>
                   {availability.map((feature) => (
@@ -415,20 +436,28 @@ export default function SplashScreen({
                     </span>
                   ))}
                   <Text type="secondary">
-                    {t('缺少的 OCR / AI 分析依赖可稍后在设置中重试安装。')}
+                    {initialBundled
+                      ? t('自包含离线包无法在线补装，缺少的 OCR / AI 分析依赖需重新安装完整安装包。')
+                      : t('缺少的 OCR / AI 分析依赖可稍后在设置中重试安装。')}
                   </Text>
                 </div>
+                )}
                 <Space style={{ marginTop: 16 }}>
-                  <Button
-                    type="primary"
-                    icon={<ReloadOutlined />}
-                    onClick={handleRetry}
-                  >
-                    {t('重试')}
-                  </Button>
-                  <Button onClick={handleSkip}>
-                    {t('跳过（部分功能不可用）')}
-                  </Button>
+                  {/* 自包含包永远装不上依赖：留「重试」= 给用户一个永远失败的死按钮。 */}
+                  {!initialBundled && (
+                    <Button
+                      type="primary"
+                      icon={<ReloadOutlined />}
+                      onClick={handleRetry}
+                    >
+                      {t('重试')}
+                    </Button>
+                  )}
+                  {canDegradedSkip && (
+                    <Button type={initialBundled ? 'primary' : 'default'} onClick={handleSkip}>
+                      {initialBundled ? t('跳过（降级启动）') : t('跳过（部分功能不可用）')}
+                    </Button>
+                  )}
                 </Space>
               </div>
             )}

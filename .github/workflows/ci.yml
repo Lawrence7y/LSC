@@ -391,8 +391,51 @@ jobs:
         working-directory: lsc-electron
         run: npm run verify-bundle
 
-      - name: Build & Publish Electron app
+      - name: Build unpacked app (electron-builder --win dir)
+        # 2026-12 决策：安装包改由 Inno Setup 6 打（build-inno.ps1），不再产 NSIS
+        # 或 AppX/MSIX。这里只产 unpacked 目录 —— 它是安装包的唯一载荷来源。
+        # 注意：pwsh 的 `run: |` 只在**最后一条**命令的退出码上判失败，所以这里
+        # 用 `&&` 串联，保证中间任一步（含两个 tsc 工程）炸掉都会让 job 红。
         working-directory: lsc-electron
+        run: node scripts/verify-bundle.mjs && npx tsc --noEmit && npx tsc --noEmit --project tsconfig.electron.json && npx vite build && npx electron-builder --win dir
+
+      - name: Verify packaged artifact (isolated PATH)
+        # P1-6：verify-bundle 校验的是 `.bundle/`（输入），不是产物。
+        # extraResources 的 filter 写错 / python-packages 没打进去 / cv2 被两个
+        # opencv 发行版覆盖成混合体 —— 这些只有 unpacked 目录里能看见。
+        # 这里在**剥离 PATH** 的隔离环境里跑一次真 import + ffmpeg -version：
+        # runner 自带系统 Python / Chocolatey ffmpeg，不剥离就是假阳性。
+        # 必须排在 prep-bundle → verify-bundle → electron-builder 之后。
+        working-directory: lsc-electron
+        run: npm run verify-artifact
+
+      - name: Build Inno Setup installer
+        # windows-latest 预装 Inno Setup 6（C:\Program Files (x86)\Inno Setup 6\ISCC.exe）；
+        # scripts/build-inno.ps1 按 ISCC_PATH → PATH → 注册表 → 常见目录的顺序定位它，
+        # 找不到会硬失败并打印 winget 安装命令。产物：release\LSC 直播切片系统 Setup <ver>.exe
+        working-directory: lsc-electron
+        run: npm run build:inno
+
+      - name: Publish installer to GitHub Releases
+        # 安装包文件名含中文与空格，用 bash（Git Bash 在 windows-latest 上有）比 pwsh 稳。
+        # 幂等：release 已存在（重跑同一 tag 的 workflow）则覆盖资产，不重复建 release。
+        working-directory: lsc-electron
+        shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: node scripts/verify-bundle.mjs && npx vite build && npx electron-builder --publish always
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          VER="$(node -p "require('./package.json').version")"
+          ASSET="release/LSC 直播切片系统 Setup ${VER}.exe"
+          if [ ! -f "$ASSET" ]; then
+            echo "::error::installer not found: $ASSET"
+            ls -la release || true
+            exit 1
+          fi
+          echo "installer: $ASSET"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$ASSET" --clobber
+          else
+            gh release create "$TAG" "$ASSET" --generate-notes --title "LSC 直播切片系统 ${TAG}"
+          fi

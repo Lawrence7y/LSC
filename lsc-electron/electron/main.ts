@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, dialog, shell, Tray, Menu, nativeImage, Notification, session } from 'electron'
+import { app, BrowserWindow, ipcMain, dialog, shell, Tray, Menu, nativeImage, Notification, session, type MenuItemConstructorOptions } from 'electron'
 import path from 'path'
 import fs from 'fs'
 import https from 'https'
@@ -21,8 +21,15 @@ process.on('uncaughtException', (err: NodeJS.ErrnoException) => {
     // 管道已关闭（如父进程退出），静默忽略后续写入
     return
   }
-  // 非 EPIPE 异常仍走默认行为（打印 + 退出）
+  // 非 EPIPE 异常仍走默认行为（打印 + 退出）。
+  // 退出前必须先收掉后端子进程：主进程崩溃时 Node 不会连带杀掉 Python，
+  // 留下的孤儿进程继续占 WS 端口、继续写录制文件，下一次启动会撞端口。
   console.error('Uncaught Exception:', err)
+  try {
+    killBackend()
+  } catch (killErr) {
+    console.error('[uncaughtException] 终止后端失败:', killErr)
+  }
   process.exit(1)
 })
 
@@ -149,6 +156,9 @@ const backendWsToken = randomBytes(32).toString('base64url')
 // 依赖安装进程（用于前端取消或监控）
 let depInstallProcess: ChildProcess | null = null
 let depInstallCancelled = false
+// 主动重启后端（restart-backend）期间为 true：旧进程退出属于预期行为，
+// 不得向前端发 `backend-exited`（否则「重新连接」会自己弹一个后端崩溃告警）。
+let backendRestartInProgress = false
 
 type StartupDependencyPhase = 'checking' | 'installing' | 'ready' | 'error'
 
@@ -160,6 +170,14 @@ interface StartupDependencyState {
   degraded?: boolean
   /** 降级模式下缺失的可选模块（UI 显示「未安装」）。 */
   missingOptionalModules?: string[]
+  /**
+   * 是否为自包含离线包（包内已带 Python 依赖 + FFmpeg）。
+   * 启动页据此把「重试（联网安装）」换成「重装安装包」指引 ——
+   * 自包含包永远装不上依赖，留一个重试按钮等于给用户一条死路。
+   */
+  bundled?: boolean
+  /** 自包含包的核心运行时（核心模块 + FFmpeg）是否到位；false 时连降级启动都没有意义。 */
+  coreRuntimeReady?: boolean
 }
 
 let startupDependencyState: StartupDependencyState = { phase: 'checking' }
@@ -171,19 +189,9 @@ function updateStartupDependencyState(state: StartupDependencyState): void {
   }
 }
 
-/** 是否运行在 Microsoft Store / MSIX 容器中。
- *  Store 版必须零联网安装：所有 Python 依赖与 FFmpeg 都在 MSIX 包内，
- *  否则违反 10.2.5（Store 应用不得是其他应用的安装器）。
- */
-function isStoreBuild(): boolean {
-  return app.isPackaged && process.windowsStore === true
-}
-
 /**
  * 是否为自包含构建：包内已内置全部 Python 依赖与 FFmpeg。
- * Store 版必然自包含；自包含的 NSIS 版同样不应在运行时联网安装依赖
- * （否则会被判定为“其他应用的安装器”，政策 10.2.5）。
- * 注意：是否自包含只用于“依赖安装”相关逻辑，不影响更新来源判断（更新仍按 isStoreBuild）。
+ * 自包含安装包不应在运行时下载依赖；缺失组件时引导用户重新安装完整包。
  */
 function hasBundledRuntime(): boolean {
   if (!app.isPackaged) return false
@@ -201,12 +209,31 @@ interface AppSettings {
   minimizeToTray: boolean
   /** 渲染层 UI 语言偏好（'zh-CN' | 'en-US' | ''=未上报，默认中文） */
   locale: string
+  /**
+   * 依赖安装镜像（pip 源）。空串 = 交给 pip 自己解析（官方 PyPI / 系统 pip.conf）。
+   * 只影响依赖安装子进程：主进程把它转成 `LSC_PIP_INDEX_URL` 环境变量，
+   * dependency_manager 支持 tsinghua / aliyun / ustc 三个别名。
+   */
+  pipIndex: PipIndexPreset
+}
+
+/** 依赖安装镜像预设（'' = 自动）。合法值表同 CLAUDE.md §3.2 的口径：只允许白名单。 */
+type PipIndexPreset = '' | 'tsinghua' | 'aliyun' | 'ustc'
+
+const PIP_INDEX_PRESETS: readonly PipIndexPreset[] = ['', 'tsinghua', 'aliyun', 'ustc']
+
+/** 把任意输入收敛成合法预设；非法值一律回落自动（不允许把任意 URL 塞进环境变量）。 */
+function normalizePipIndex(raw: unknown): PipIndexPreset {
+  return typeof raw === 'string' && (PIP_INDEX_PRESETS as readonly string[]).includes(raw)
+    ? raw as PipIndexPreset
+    : ''
 }
 
 let settingsCache: AppSettings = {
   autoLaunch: false,
   minimizeToTray: false,
   locale: '',
+  pipIndex: '',
 }
 
 // ===== 设置持久化 =====
@@ -226,12 +253,13 @@ function loadSettings(): AppSettings {
         autoLaunch: !!parsed.autoLaunch,
         minimizeToTray: !!parsed.minimizeToTray,
         locale: typeof parsed.locale === 'string' ? parsed.locale : '',
+        pipIndex: normalizePipIndex(parsed.pipIndex),
       }
     }
   } catch (err) {
     appLog('ERROR', 'Settings', `读取设置失败: ${err}`)
   }
-  return { autoLaunch: false, minimizeToTray: false, locale: '' }
+  return { autoLaunch: false, minimizeToTray: false, locale: '', pipIndex: '' }
 }
 
 function saveSettings(settings: AppSettings): void {
@@ -447,8 +475,7 @@ function getFfmpegBundleDir(): string {
 
 /** 依赖安装目录。必须位于用户数据目录，不能写入受保护的安装目录。 */
 function getRuntimePackagesDir(): string {
-  // 打包内置的 Python 依赖（Store / 内置依赖版安装包）：直接使用包内目录，
-  // 无需复制到 userData，也不做任何联网安装（政策 10.2.5）。
+  // 打包内置的 Python 依赖：直接使用包内目录，无需复制到 userData。
   if (app.isPackaged) {
     const bundled = path.join(process.resourcesPath, 'python-packages')
     if (fs.existsSync(path.join(bundled, 'numpy'))) return bundled
@@ -574,18 +601,29 @@ function writeDependencyMarker(): void {
 
 function getDependencyEnv(): NodeJS.ProcessEnv {
   const packageDir = getRuntimePackagesDir()
-  const pythonPath = [packageDir, process.env.PYTHONPATH].filter(Boolean).join(path.delimiter)
-  return {
+  const env: NodeJS.ProcessEnv = {
     ...process.env,
     PYTHONUNBUFFERED: '1',
     LSC_RUNTIME_DIR: path.join(app.getPath('userData'), 'runtime'),
     LSC_PYTHON_PACKAGES: packageDir,
     LSC_REQUIREMENTS_DIR: getRequirementsDir(),
     LSC_BUNDLED_FFMPEG_DIR: app.isPackaged ? path.join(process.resourcesPath, 'ffmpeg') : '',
-    PYTHONPATH: pythonPath,
     // 与 spawnBackend 的 safeEnv 保持一致：安装器/子进程都要能区分打包版。
     LSC_PACKAGED: app.isPackaged ? '1' : '0',
   }
+  // 宿主 PYTHONPATH / PYTHONHOME 一律不继承：
+  // ① 嵌入式 Python 一旦有 `._pth` 就进 isolated 模式，这两个变量本来就被忽略；
+  // ② CLAUDE.md §10 #19 明令禁止把宿主 PYTHONPATH 透传给子进程
+  //    （相当于开放「靠环境变量注入 Python 模块」的通道）。
+  // 运行时包目录由 dependency_manager 自己 `sys.path.insert`，不依赖这两个变量。
+  delete env.PYTHONPATH
+  delete env.PYTHONHOME
+  // 依赖安装镜像：仅当用户显式选了预设且宿主未强行覆盖时注入。
+  // 宿主 `LSC_PIP_INDEX_URL` 优先级更高，便于现场排障时临时验证某个源。
+  if (settingsCache.pipIndex && !process.env.LSC_PIP_INDEX_URL) {
+    env.LSC_PIP_INDEX_URL = settingsCache.pipIndex
+  }
+  return env
 }
 
 /**
@@ -788,6 +826,10 @@ function spawnBackend(): void {
     appLog('INFO', 'Backend', '后端已在运行，跳过重复启动')
     return
   }
+  // 每次启动都重新判定：上一次的启动失败原因不得残留。
+  // 否则「重新连接」重启成功后，`getBackendError` 仍返回旧错误，
+  // 前端会一遍遍报「后端启动失败」。
+  pythonDetectError = null
   const backendDir = getBackendDir()
   const backendEntry = path.join(backendDir, 'main.py')
   const interpreter = detectPython()
@@ -890,12 +932,27 @@ function spawnBackend(): void {
     LSC_PARENT_PID: String(process.pid),
     LSC_WS_TOKEN: backendWsToken,
     LSC_WS_TOKEN_REQUIRED: '1',
-    // 仅注入打包 runtime packages 目录；严禁透传父进程 PYTHONPATH
-    // （CLAUDE.md §11.2：防止通过环境变量注入恶意 Python 模块路径）
-    PYTHONPATH: getRuntimePackagesDir(),
   }
+  // 标准 Windows 系统变量：缺了 WINDIR / SystemDrive 等，某些三方工具（crt
+  // 初始化、Tempfile 目录解析、CPU 数探测）会回退到错误默认值甚至直接报错。
+  // 只在宿主确实定义时透传，不做任何构造。
+  for (const name of [
+    'WINDIR',
+    'SystemDrive',
+    'ProgramData',
+    'USERNAME',
+    'HOMEDRIVE',
+    'HOMEPATH',
+    'NUMBER_OF_PROCESSORS',
+  ] as const) {
+    if (process.env[name]) safeEnv[name] = process.env[name]
+  }
+  // 不再向子进程传 PYTHONPATH：
+  // ① `python-backend/main.py` 与 dependency_manager 都已显式 `sys.path.insert`
+  //    `LSC_PYTHON_PACKAGES`（嵌入式 Python 有 `._pth` 时 PYTHONPATH 本来就被忽略）；
+  // ② CLAUDE.md §10 #19 禁止把宿主 PYTHONPATH 透传给后端子进程。
   // 赛事/视觉专项开关白名单：只显式透传与 Valorant 分析相关的开关，其余环境变量
-  // 一律不进后端（见上方 PYTHONPATH 注释与 CLAUDE.md §11.2 的环境变量注入防御）。
+  // 一律不进后端（见上方 PYTHONPATH 说明与 CLAUDE.md §11.2 的环境变量注入防御）。
   for (const key of [
     'LSC_VALORANT_MODEL_DIR',
     'LSC_VALORANT_VISION_SHADOW',
@@ -948,7 +1005,7 @@ function spawnBackend(): void {
 
   // 子进程意外退出 / spawn 失败时统一清理（幂等，可被 exit 与 error 双调）
   const goneProc = backendProcess
-  const handleBackendGone = (label: string) => {
+  const handleBackendGone = (label: string, info?: { code?: number | null; signal?: string | null }) => {
     // 身份守卫：若这期间又 spawn 了新后端（restart-backend 竞态），
     // 旧进程的迟到事件不得把新句柄清掉。
     if (backendProcess !== goneProc) return
@@ -971,6 +1028,16 @@ function spawnBackend(): void {
     } catch {
       // 状态文件可能已由下一实例接管。
     }
+    // 立即把「后端进程没了」推给前端：只靠 WS 侧判心跳超时要等 3.5 分钟，
+    // 期间用户看到的还是一切正常。主动重启（restart-backend）与退出流程除外，
+    // 那两种情况下这条事件只是噪声。
+    if (!isQuitting && !backendRestartInProgress && mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('backend-exited', {
+        code: info?.code ?? null,
+        signal: info?.signal ?? null,
+        error: pythonDetectError,
+      })
+    }
   }
 
   // 捕获 stdout/stderr 写入日志
@@ -984,7 +1051,7 @@ function spawnBackend(): void {
   // 子进程意外退出时记录退出码
   backendProcess.on('exit', (code, signal) => {
     writeLog(`[backend-exit] code=${code} signal=${signal}\n`)
-    handleBackendGone(`exit code=${code} signal=${signal}`)
+    handleBackendGone(`exit code=${code} signal=${signal}`, { code, signal })
   })
 
   backendProcess.on('error', (err) => {
@@ -1114,6 +1181,46 @@ function killBackend(): void {
 
 // ===== 托盘 =====
 
+function trayTooltip(): string {
+  return isEnglishUI() ? 'Live Stream Clipper' : 'LSC 直播切片系统'
+}
+
+/** 托盘右键菜单模板（按当前语言生成）。语言切换后必须重建，否则菜单永远停在启动语言。 */
+function buildTrayMenuTemplate(): MenuItemConstructorOptions[] {
+  return [
+    {
+      label: isEnglishUI() ? 'Show' : '显示',
+      click: () => {
+        if (mainWindow) {
+          mainWindow.show()
+          mainWindow.focus()
+        }
+      },
+    },
+    {
+      label: isEnglishUI() ? 'Quit' : '退出',
+      click: () => {
+        if (tray) {
+          tray.destroy()
+          tray = null
+        }
+        app.quit()
+      },
+    },
+  ]
+}
+
+/** 重建托盘菜单与 tooltip（语言切换时调用）。 */
+function refreshTrayMenu(): void {
+  if (!tray) return
+  try {
+    tray.setToolTip(trayTooltip())
+    tray.setContextMenu(Menu.buildFromTemplate(buildTrayMenuTemplate()))
+  } catch (err) {
+    appLog('WARN', 'Tray', `重建托盘菜单失败: ${err}`)
+  }
+}
+
 function createTray(): void {
   let image = nativeImage.createEmpty()
 
@@ -1140,30 +1247,8 @@ function createTray(): void {
 
   try {
     tray = new Tray(image)
-    tray.setToolTip(isEnglishUI() ? 'Live Stream Clipper' : 'LSC 直播切片系统')
-
-    const menu = Menu.buildFromTemplate([
-      {
-        label: isEnglishUI() ? 'Show' : '显示',
-        click: () => {
-          if (mainWindow) {
-            mainWindow.show()
-            mainWindow.focus()
-          }
-        },
-      },
-      {
-        label: isEnglishUI() ? 'Quit' : '退出',
-        click: () => {
-          if (tray) {
-            tray.destroy()
-            tray = null
-          }
-          app.quit()
-        },
-      },
-    ])
-    tray.setContextMenu(menu)
+    tray.setToolTip(trayTooltip())
+    tray.setContextMenu(Menu.buildFromTemplate(buildTrayMenuTemplate()))
 
     // 单击托盘图标显示窗口
     tray.on('click', () => {
@@ -1709,15 +1794,6 @@ function registerWindowIpc(): void {
   ipcMain.handle('check-for-update', async () => {
     appLog('INFO', 'Update', '用户触发检查更新')
 
-    // Store 版由 Microsoft Store 统一管理更新，不查询 GitHub 安装器。
-    if (isStoreBuild()) {
-      const statusPayload = { type: 'not-available', version: app.getVersion(), storeManaged: true }
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send('update-status', statusPayload)
-      }
-      return { success: true, storeManaged: true }
-    }
-
     // 通知前端：正在检查
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send('update-status', { type: 'checking' })
@@ -1775,9 +1851,6 @@ function registerWindowIpc(): void {
 
   // 打开 GitHub Release 页面（浏览器下载）
   ipcMain.handle('download-update', async () => {
-    if (isStoreBuild()) {
-      return { success: false, error: '请通过 Microsoft Store 更新' }
-    }
     appLog('INFO', 'Update', '用户点击下载更新，跳转到 GitHub Release 页面')
     // 使用缓存的 releaseUrl，否则直接跳转仓库 releases 页
     const releaseUrl =
@@ -1799,10 +1872,6 @@ function registerWindowIpc(): void {
 
   // 安装更新（保留接口兼容性，提示用户手动安装）
   ipcMain.handle('install-update', () => {
-    if (isStoreBuild()) {
-      appLog('INFO', 'Update', 'Store 版本更新由 Microsoft Store 管理')
-      return { success: false, error: '请通过 Microsoft Store 更新' }
-    }
     appLog('INFO', 'Update', 'install-update called（手动下载模式，跳转 GitHub）')
     shell.openExternal('https://github.com/Lawrence7y/LSC/releases/latest').catch(() => {})
   })
@@ -1861,27 +1930,28 @@ function registerWindowIpc(): void {
   // 时调用本接口，使按钮具备真正的后端恢复能力，无需重启整个应用。
   ipcMain.handle('restart-backend', async () => {
     appLog('INFO', 'IPC', '用户触发后端重启')
+    // 清掉上一次的解释器/启动失败记录：否则重启成功后，界面仍会拿旧错误
+    // 一遍遍报「后端启动失败」（getBackendError 读的就是这个字段）。
+    pythonDetectError = null
+    backendRestartInProgress = true
     try {
       await killBackendAndWait(8000)
     } catch (err) {
       appLog('WARN', 'Backend', `重启前终止后端异常: ${err}`)
+    } finally {
+      backendRestartInProgress = false
     }
     spawnBackend()
     return { success: true }
   })
 
-  // 渲染层上报 UI 语言偏好：持久化并刷新托盘文案
+  // 渲染层上报 UI 语言偏好：持久化并刷新托盘文案与右键菜单
   ipcMain.on('app:set-locale', (_event, locale: string) => {
     if (locale !== 'zh-CN' && locale !== 'en-US') return
     settingsCache.locale = locale
     saveSettings(settingsCache)
-    if (tray) {
-      try {
-        tray.setToolTip(isEnglishUI() ? 'Live Stream Clipper' : 'LSC 直播切片系统')
-      } catch {
-        // ignore
-      }
-    }
+    // 只改 tooltip 不改菜单，会让右键菜单永远停在启动语言（中英混排）。
+    refreshTrayMenu()
   })
 
   // backend-error 前端监听桥接
@@ -1926,7 +1996,7 @@ function registerWindowIpc(): void {
     }
   })
 
-  // 导出诊断包：脱敏日志尾部 + 版本/platform/windowsStore + settings 脱敏快照（禁 Cookie/Token）
+  // 导出诊断包：脱敏日志尾部 + 版本/platform + settings 脱敏快照（禁 Cookie/Token）
   ipcMain.handle('export-diagnostic-pack', async () => {
     try {
       const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
@@ -1976,7 +2046,6 @@ function registerWindowIpc(): void {
         manifest: buildManifest({
           version: app.getVersion(),
           platform: process.platform,
-          windowsStore: process.windowsStore === true,
         }),
         settingsSnapshot,
         logs,
@@ -2231,6 +2300,25 @@ function registerAppSettingsIpc(): void {
   ipcMain.handle('app:get-minimize-to-tray', () => {
     return settingsCache.minimizeToTray;
   });
+
+  // 完整的应用设置快照（渲染层用于读取 pipIndex 这类只能在主进程生效的配置）
+  ipcMain.handle('app:get-settings', () => settingsCache);
+
+  // 局部更新：只接受 pipIndex。autoLaunch / minimizeToTray 必须走各自的专用
+  // 通道（它们带系统副作用 app.setLoginItemSettings），locale 走 app:set-locale
+  // （需要重建托盘菜单），这里不提供旁路。
+  ipcMain.handle('app:update-settings', (_event, patch: Partial<AppSettings> | null | undefined) => {
+    if (patch && typeof patch === 'object' && 'pipIndex' in patch) {
+      const next = normalizePipIndex(patch.pipIndex);
+      if (next !== settingsCache.pipIndex) {
+        settingsCache.pipIndex = next;
+        appLog('INFO', 'IPC', `依赖安装镜像已设为: ${next || '自动'}`);
+        saveSettings(settingsCache);
+        pushSettingsToRenderer();
+      }
+    }
+    return settingsCache;
+  });
 }
 
 // ===== 生命周期 =====
@@ -2321,6 +2409,8 @@ async function finishGracefulAppQuit(reason: string): Promise<void> {
       degraded: true,
       missingOptionalModules: missing,
       result: startupDependencyState.result,
+      bundled: startupDependencyState.bundled,
+      coreRuntimeReady: hasCoreRuntimeFiles(),
     })
     spawnBackend()
   }
@@ -2335,25 +2425,33 @@ async function finishGracefulAppQuit(reason: string): Promise<void> {
 
     // 前端点「跳过（部分功能不可用）」：核心功能照常，缺 OCR/AI 时显示「未安装」。
     // 关键：跳过之后**必须**把后端拉起来（BUG-01 现场是「点跳过后所有功能都不可用」）。
-    // 必须注册在下面的 Store 早返回之前，否则自包含包里这个按钮是死按钮。
+    // 必须注册在下面的自包含包早返回之前，否则该启动按钮无法降级启动。
     ipcMain.handle('skip-dependency-install', () => {
       appLog('WARN', 'IPC', '用户选择跳过依赖安装，以降级模式启动后端')
       startBackendInDegradedMode()
       return { success: true, degraded: true, missingOptionalModules: missingOptionalModules() }
     })
 
-    // Store / 自包含包：禁止运行时安装/下载依赖（政策 10.2.5）。
-    // 不再注册 install/cancel 相关 IPC，避免被判定为“其他应用的安装器”。
+    // 自包含离线包不运行时安装/下载依赖。
+    // 仍然要注册 install/cancel 两个通道：不注册的话前端拿到的是
+    // “No handler registered for 'install-dependencies'” 这种不可读的死错误，
+    // 用户只能看着一个永远装不上的按钮。这里只回一条可操作的本地化说明。
     if (app.isPackaged && hasBundledRuntime()) {
+      ipcMain.handle('install-dependencies', async () => {
+        appLog('WARN', 'IPC', '自包含包禁止运行时安装依赖，已拒绝')
+        const error = '当前为自包含离线安装包，请重新安装完整安装包或点击跳过以降级模式启动'
+        return { success: false, error }
+      })
+      ipcMain.handle('cancel-dependencies', () => {
+        // 自包含包里不可能有正在跑的安装：仍然给一个幂等成功，
+        // 避免前端取消按钮拿到 rejection 卡在「正在取消」。
+        return { success: true }
+      })
       return
     }
 
     // 前端触发依赖安装
     ipcMain.handle('install-dependencies', async (_event, options?: { includeAi?: boolean }) => {
-      // Store 版禁止运行时安装/下载依赖（政策 10.2.5）。
-      if (isStoreBuild()) {
-        return { success: false, error: 'Microsoft Store 版本已内置全部运行组件，无需安装依赖。' }
-      }
       const includeAi = options?.includeAi !== false
       appLog('INFO', 'IPC', `前端触发依赖安装 (includeAi=${includeAi})`)
       if (depInstallProcess) {
@@ -2361,15 +2459,21 @@ async function finishGracefulAppQuit(reason: string): Promise<void> {
       }
       updateStartupDependencyState({ phase: 'installing', result: startupDependencyState.result })
       const success = await installDependencies(includeAi)
-      if (success && includeAi) {
+      if (success) {
+        // 关键：不管 includeAi 与否都要落到 ready + spawnBackend。
+        // 旧实现写成 `success && includeAi`，于是选择「只装核心依赖」时既不改状态
+        // 也不启动后端，前端就永远停在「安装中」—— 一个没有出口的挂起。
+        const missing = includeAi ? [] : missingOptionalModules()
+        // 标记只在核心运行时真的到位时才有意义；hasValidDependencyMarker 会
+        // 重新校验核心模块 + FFmpeg，所以这里直接写不会造成假通过。
         writeDependencyMarker()
-        updateStartupDependencyState({ phase: 'ready' })
+        updateStartupDependencyState({ phase: 'ready', missingOptionalModules: missing })
         spawnBackend()
-      } else if (!success) {
+      } else {
         updateStartupDependencyState({
           phase: 'error',
           result: startupDependencyState.result,
-          error: '运行依赖安装失败，请检查网络后重试',
+          error: lastDependencyFailure?.message || '运行依赖安装失败，请检查网络后重试',
         })
       }
       return { success }
@@ -2389,20 +2493,49 @@ async function finishGracefulAppQuit(reason: string): Promise<void> {
    * 如果依赖已就绪则直接启动后端。
    */
   async function ensureDependenciesThenStartBackend(): Promise<void> {
-    // Microsoft Store / 自包含（MSIX 或内置依赖版）构建：所有运行依赖必须在包内。
+    // 先把「这个包是不是自包含」「核心运行时在不在地」记录到状态里（不推送）：
+    // 启动页需要这两个字段才能把「重试」换成正确的指引。
+    startupDependencyState = {
+      ...startupDependencyState,
+      bundled: app.isPackaged && hasBundledRuntime(),
+      coreRuntimeReady: hasCoreRuntimeFiles(),
+    }
+    // 自包含构建：运行依赖来自包内，不运行时下载依赖。
     // 这里不调用 checkDependencies / installDependencies，也不会显示
-    // “下载依赖”安装界面，完全符合 10.2.5 的要求。
+    // “下载依赖”安装界面。
     if (app.isPackaged && hasBundledRuntime()) {
       if (hasValidDependencyMarker() || hasRequiredRuntimeFiles()) {
         appLog('INFO', 'App', '内置依赖已就绪，直接启动后端')
         writeDependencyMarker()
-        updateStartupDependencyState({ phase: 'ready' })
+        updateStartupDependencyState({ phase: 'ready', bundled: true, coreRuntimeReady: true })
         spawnBackend()
+      } else if (hasCoreRuntimeFiles()) {
+        // 核心模块 + FFmpeg 都在，只缺 Windows 推理加速发行版（DirectML/GPU）与
+        // OCR/AI 包：这是一个**可以在能力上降级运行**的包，不是一个坏包。
+        // 核心功能仍可用，允许用户跳过可选组件并以降级模式启动。
+        const missing = missingOptionalModules()
+        const msg = '内置组件不完整：缺少 GPU 推理加速或 OCR / AI 分析组件（核心录制、预览、对齐、切片、导出不受影响）。可点击「跳过（降级启动）」直接使用核心功能，或重新安装完整安装包补齐。'
+        appLog('WARN', 'App', msg)
+        updateStartupDependencyState({
+          phase: 'error',
+          error: msg,
+          bundled: true,
+          coreRuntimeReady: true,
+          missingOptionalModules: missing,
+        })
+        // 不尝试联网安装（自包含包不允许），但降级启动通道（skip-dependency-install）
+        // 仍然可用，由用户显式选择。
       } else {
-        const msg = 'This build is missing bundled runtime components. Please reinstall the app from Microsoft Store.'
+        // 连核心模块/FFmpeg 都没有：这个包彻底用不了，只能重装。
+        const msg = '安装包不完整：缺少内置 Python 依赖或 FFmpeg，无法启动后端。请重新安装完整安装包（如需自建包，请先运行 npm run prep-bundle 再打包）。'
         pythonDetectError = msg
         appLog('ERROR', 'App', msg)
-        updateStartupDependencyState({ phase: 'error', error: msg })
+        updateStartupDependencyState({
+          phase: 'error',
+          error: msg,
+          bundled: true,
+          coreRuntimeReady: false,
+        })
         // 不尝试联网安装，也不启动后端。
       }
       return
@@ -2454,7 +2587,7 @@ async function finishGracefulAppQuit(reason: string): Promise<void> {
       return
     }
 
-    // 有缺失依赖，通知前端显示安装界面（仅非 Store 的 NSIS/开发模式）
+    // 有缺失依赖，通知前端显示安装界面。
     appLog('WARN', 'App', `依赖缺失: core=${depResult.core_ok}, ai=${depResult.ai_ok}, ffmpeg=${depResult.ffmpeg_ok}`)
     updateStartupDependencyState({ phase: 'installing', result: depResult })
     if (mainWindow && !mainWindow.isDestroyed()) {

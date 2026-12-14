@@ -13,6 +13,7 @@ import importlib.util
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -59,6 +60,11 @@ _RUNTIME_DIR = Path(os.environ.get("LSC_RUNTIME_DIR", _APPDATA_DIR / "runtime"))
 _BUNDLED_PACKAGES_DIR = _HERE.parent / "python-packages"
 
 
+def _default_user_packages_dir() -> Path:
+    """联网安装版写入的依赖目录（用户数据目录，永远可写）。"""
+    return Path(os.environ.get("LSC_PYTHON_PACKAGES", _RUNTIME_DIR / "python-packages"))
+
+
 def _resolve_site_packages() -> Path:
     """优先使用打包内置的 Python 依赖目录（Store 版无需联网安装）。
 
@@ -70,7 +76,7 @@ def _resolve_site_packages() -> Path:
             return _BUNDLED_PACKAGES_DIR
     except OSError:
         pass
-    return Path(os.environ.get("LSC_PYTHON_PACKAGES", _RUNTIME_DIR / "python-packages"))
+    return _default_user_packages_dir()
 
 
 _SITE_PACKAGES = _resolve_site_packages()
@@ -80,19 +86,70 @@ _FFPROBE_EXE = _FFMPEG_DIR / "ffprobe.exe"
 _BUNDLED_FFMPEG_DIR = Path(os.environ.get("LSC_BUNDLED_FFMPEG_DIR", ""))
 _INSTALL_LOG_PATH = _APPDATA_DIR / "logs" / "dependency-install.log"
 
+
+def _is_writable_dir(path: Path) -> bool:
+    """目录是否可写（在 Windows 上 `os.access` 不靠谱，直接探写一次）。"""
+    probe = path / ".lsc-write-probe"
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+        probe.write_text("probe", encoding="utf-8")
+    except OSError:
+        return False
+    finally:
+        try:
+            probe.unlink(missing_ok=True)
+        except OSError:
+            _log.debug("无法清理写入探针: %s", probe)
+    return True
+
+
+def _switch_to_writable_site_packages() -> bool:
+    r"""内置依赖目录只读时，把安装目标切到用户数据目录。
+
+    场景：用户把应用装到了 `Program Files`，`resources/python-packages` 对
+    当前用户只读 —— 在那里 `pip install` 只会得到 PermissionError，用户看到
+    的就是「依赖装不上」。内置目录只负责「可运行」，写入一律退回可写的
+    `%APPDATA%\lsc-electron\runtime\python-packages`。
+
+    返回 True 表示已切到可写目录。
+    """
+    global _SITE_PACKAGES
+    if _SITE_PACKAGES != _BUNDLED_PACKAGES_DIR:
+        return True
+    if _is_writable_dir(_BUNDLED_PACKAGES_DIR):
+        return True
+    fallback = _default_user_packages_dir()
+    if not _is_writable_dir(fallback):
+        _log.warning("内置依赖目录与用户目录均不可写: %s / %s", _BUNDLED_PACKAGES_DIR, fallback)
+        return False
+    _log.warning(
+        "内置依赖目录只读（%s），安装目标改为可写目录: %s", _BUNDLED_PACKAGES_DIR, fallback
+    )
+    _SITE_PACKAGES = fallback
+    fallback_text = str(fallback)
+    if fallback_text not in sys.path:
+        sys.path.insert(0, fallback_text)
+    return True
+
+
 # NSIS 安装阶段直接执行本脚本，不会由 Electron 注入 PYTHONPATH。
 # 让嵌入式 Python 与其启动的 pip 子进程都能发现用户目录中的运行时包。
+#
+# 这里**只能**用 `sys.path.insert`，不能靠 `os.environ["PYTHONPATH"]`：
+# 嵌入式 Python 只要存在 `pythonXY._pth` 就进入 **isolated 模式**，该模式下
+# `PYTHONPATH`（以及注册表/pth 之外的一切路径来源）都被忽略 —— 旧实现那行
+# `os.environ["PYTHONPATH"] = ...` 是彻底无效的死代码，会让人误以为子进程
+# 已经能看见运行时包。真正需要生效的路径一律显式插进 `sys.path`（子进程则
+# 在 `-c` 引导串里自己 insert）。
 _site_packages_text = str(_SITE_PACKAGES)
 if _site_packages_text not in sys.path:
     sys.path.insert(0, _site_packages_text)
-_existing_pythonpath = os.environ.get("PYTHONPATH", "")
-os.environ["PYTHONPATH"] = os.pathsep.join(
-    part for part in (_site_packages_text, _existing_pythonpath) if part
-)
 
 # FFmpeg 下载源：默认只走 GitHub 官方 BtbN 构建。
 # 第三方加速代理（ghfast / gh-proxy）仅在显式设置 LSC_FFMPEG_ALLOW_MIRRORS=1 时启用，
 # 且仍强制 SHA-256 钉死（LSC_FFMPEG_SHA256），禁止默认信任加速链。
+_PINNED_SHA256_FILENAME = "ffmpeg.sha256"
+_SHA256_HEX_RE = re.compile(r"\b[0-9a-fA-F]{64}\b")
 _FFMPEG_OFFICIAL_URL = (
     "https://github.com/BtbN/FFmpeg-Builds/releases/download/"
     "latest/ffmpeg-master-latest-win64-gpl-shared.zip"
@@ -111,6 +168,52 @@ def _ffmpeg_download_urls() -> list[str]:
     if os.environ.get("LSC_FFMPEG_ALLOW_MIRRORS", "").strip().lower() in ("1", "true", "yes"):
         urls.extend(_FFMPEG_MIRROR_URLS)
     return urls
+
+
+def _pinned_sha256_file_candidates() -> list[Path]:
+    """钉死哈希文件的候选路径（按优先级）。
+
+    不要直接用 `_BUNDLED_FFMPEG_DIR`：它在未设环境变量时是 `Path("")`，
+    追加文件名会得到一个**相对当前工作目录**的路径，等于把 cwd 里的同名
+    文件当成信任根。因此这里只看环境变量的原始值。
+    """
+    candidates: list[Path] = []
+    explicit = os.environ.get("LSC_FFMPEG_SHA256_FILE", "").strip()
+    if explicit:
+        candidates.append(Path(explicit))
+    bundled_raw = os.environ.get("LSC_BUNDLED_FFMPEG_DIR", "").strip()
+    if bundled_raw:
+        candidates.append(Path(bundled_raw) / _PINNED_SHA256_FILENAME)
+    # resources_root：本脚本位于 resources/python-backend/
+    candidates.append(_HERE.parent / _PINNED_SHA256_FILENAME)
+    return candidates
+
+
+def _read_pinned_ffmpeg_sha256() -> str:
+    """读取钉死的 FFmpeg zip SHA-256（P0-2 死锁修复）。
+
+    旧实现只认 `LSC_FFMPEG_SHA256` 环境变量：没人设它就永远拒绝下载，
+    「拒绝安装未钉死哈希的 FFmpeg」于是把一个安全策略变成了功能死锁。
+    现在额外支持随包/随仓库下发的 `ffmpeg.sha256`（prep-bundle 下载完
+    就会把它写到 `.bundle/ffmpeg/ffmpeg.sha256`）。环境变量仍保持最高
+    优先级，其次 `LSC_FFMPEG_SHA256_FILE`，最后两个内置位置。
+
+    找不到、或文件里没有合法的 64 位十六进制时返回空字符串，调用方
+    继续走「拒绝未验证下载」的旧口径。
+    """
+    for path in _pinned_sha256_file_candidates():
+        try:
+            if not path.is_file():
+                continue
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError as exc:
+            _log.debug("读取 FFmpeg 钉死哈希失败 %s: %s", path, exc)
+            continue
+        match = _SHA256_HEX_RE.search(text)
+        if match:
+            return match.group(0).lower()
+        _log.warning("忽略无效的 FFmpeg 钉死哈希文件（无 64 位十六进制）: %s", path)
+    return ""
 
 
 # 兼容旧引用（单 URL）
@@ -675,7 +778,10 @@ def _install_windows_directml(phase_name: str) -> bool:
         _get_python_exe(), "-c", pip_runner, "install",
         "--no-warn-script-location",
         "--use-feature=truststore",
-        "--index-url", _PIP_INDEX_URL,
+        # ENG-04：不得硬编码 pypi.org —— 必须与主安装路径同口径，尊重用户的
+        # PIP_INDEX_URL / pip.conf / LSC_PIP_INDEX_URL。旧实现写死官方源，
+        # 让「国内镜像」设置在这条降级路径上失效（直连 pypi.org 直接超时）。
+        *_pip_index_args(),
         "--target", str(_SITE_PACKAGES),
         "onnxruntime>=1.18,<2",
     ]
@@ -722,6 +828,14 @@ def install_python_deps(include_ai: bool = True) -> bool:
                     _log.warning("打包内置 onnxruntime 未启用 DirectML/CUDA，分析将运行在 CPU")
                 return True
             _log.warning("打包内置目录缺少 AI 依赖，回退到联网安装路径")
+            # 内置目录可能是只读的（装在 Program Files）：不切目标就会在
+            # resources/python-packages 上 pip install 到 PermissionError。
+            if not _switch_to_writable_site_packages():
+                _emit_error(
+                    "python_ai",
+                    f"内置依赖目录与用户目录均不可写，无法安装 OCR/AI 依赖: {_SITE_PACKAGES}",
+                )
+                return False
         else:
             return True
 
@@ -806,14 +920,18 @@ def download_ffmpeg() -> bool:
         else:
             raise RuntimeError(f"全部下载源失败: {last_error}")
 
-        # 计算并校验 SHA-256 摘要（默认强制；LSC_FFMPEG_SHA256 钉死具体产物）
+        # 计算并校验 SHA-256 摘要（默认强制）：LSC_FFMPEG_SHA256 环境变量最高
+        # 优先级，其次随包下发的 ffmpeg.sha256 钉死文件。
         import hashlib
         hasher = hashlib.sha256()
         with open(zip_path, "rb") as f:
             while chunk := f.read(65536):
                 hasher.update(chunk)
         calc_sha256 = hasher.hexdigest()
-        expected_sha256 = os.environ.get("LSC_FFMPEG_SHA256", "").strip().lower()
+        expected_sha256 = (
+            os.environ.get("LSC_FFMPEG_SHA256", "").strip().lower()
+            or _read_pinned_ffmpeg_sha256()
+        )
         allow_unverified = os.environ.get("LSC_ALLOW_UNVERIFIED_FFMPEG", "").strip().lower() in (
             "1",
             "true",

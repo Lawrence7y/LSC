@@ -9,6 +9,12 @@ type SendFn = (type: string, data?: any) => boolean
 /** 单次添加房间的最大链接数 */
 const MAX_ROOM_URLS_PER_ADD = 12
 
+/**
+ * 校验超时（毫秒）。后端在该 request_id 上彻底没回音（进程卡死 / WS 假死）时，
+ * 输入栏必须自己解锁；否则 loading 永远为 true，用户再也发不出第二个链接。
+ */
+const VALIDATION_TIMEOUT_MS = 15_000
+
 /** 模块级操作计数器，确保 validate request_id 唯一 */
 let _addRoomOpCounter = 0
 
@@ -102,6 +108,15 @@ export function useAddRoom(opts: {
   const pendingAddUrlRef = useRef('')
   const pendingAddHadErrorRef = useRef(false)
   const pendingValidationRequestRef = useRef('')
+  const validationTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  /** 清掉校验超时定时器（收到响应 / 被新请求覆盖 / 卸载时都要清） */
+  const clearValidationTimer = () => {
+    if (validationTimerRef.current) {
+      clearTimeout(validationTimerRef.current)
+      validationTimerRef.current = null
+    }
+  }
 
   useEffect(() => {
     const unsubs: (() => void)[] = []
@@ -115,6 +130,7 @@ export function useAddRoom(opts: {
     }) => {
       if (data?.request_id && data.request_id !== pendingValidationRequestRef.current) return
       pendingValidationRequestRef.current = ''
+      clearValidationTimer()
 
       const results = Array.isArray(data?.results) ? data.results : []
       const invalidResults = results.filter(result => !result.valid)
@@ -203,7 +219,10 @@ export function useAddRoom(opts: {
       }
     }))
 
-    return () => unsubs.forEach(u => u())
+    return () => {
+      clearValidationTimer()
+      unsubs.forEach(u => u())
+    }
   }, [on, send, pendingRoomSavesRef])
 
   const handleAddRoom = async () => {
@@ -251,7 +270,20 @@ export function useAddRoom(opts: {
       pendingValidationRequestRef.current = ''
       setLoading(false)
       setRoomUrlValidation({ status: 'error', message: t('后端未连接，无法验证直播间链接') })
+      return
     }
+    // 发送成功不等于一定会有回音：定时器是输入栏的逃生锁。
+    clearValidationTimer()
+    validationTimerRef.current = setTimeout(() => {
+      validationTimerRef.current = null
+      pendingValidationRequestRef.current = ''
+      pendingAddUrlRef.current = ''
+      pendingAddCountRef.current = 0
+      setLoading(false)
+      const timeoutError = t('验证超时，请检查连接后重试')
+      setRoomUrlValidation({ status: 'error', message: timeoutError })
+      message.error(timeoutError)
+    }, VALIDATION_TIMEOUT_MS)
   }
 
   return {

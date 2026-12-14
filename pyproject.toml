@@ -1,6 +1,6 @@
 [project]
 name = "lsc"
-version = "1.5.2"
+version = "1.5.3"
 description = "Live Stream Clipper - 多直播间切片系统"
 # D-05（ENG-03）：加版本上限。rapidocr-onnxruntime（OCR 依赖）目前没有 3.13
 # 发行版，3.13 上首次启动必然失败且旧提示会误导成「请检查网络」。
@@ -9,7 +9,8 @@ requires-python = ">=3.10,<3.13"
 # 开发仍推荐 `pip install -r requirements.txt`
 dependencies = [
     "numpy>=1.24,<3",
-    "websockets>=12.0",
+    # 上界 <13 与 requirements.txt 同口径：websockets 13+ 的顶层 API 有变更。
+    "websockets>=12.0,<13",
     "psutil>=5.9,<7",
     "pyJianYingDraft>=0.3.0",
 ]

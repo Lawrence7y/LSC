@@ -400,7 +400,6 @@ export interface UpdateStatusPayload {
 export interface ElectronAPI {
   getAppVersion: () => Promise<string>
   getPlatform: () => string
-  isStoreBuild?: () => boolean
   getBackendWsUrl: () => Promise<string | null>
   getBackendWsToken?: () => Promise<string | null>
   onBackendReady?: (callback: (payload: { url: string }) => void) => () => void
@@ -423,6 +422,15 @@ export interface ElectronAPI {
   getBackendError?: () => Promise<string | null>
   /** 注册后端错误监听，返回单条注销函数（只注销本次注册，不影响其他模块） */
   onBackendError?: (callback: (error: string) => void) => (() => void) | void
+  /**
+   * 后端进程异常退出事件（主进程在 handleBackendGone 里立即推送）。
+   * 没有它就只能等 WS 心跳超时（约 3.5 分钟），期间界面仍显示「已连接」。
+   */
+  onBackendExited?: (callback: (payload: BackendExitedPayload) => void) => (() => void) | void
+  /** 启动依赖状态（含自包含包标记，供启动页决定展示重试还是重装指引） */
+  getStartupDependencyState?: () => Promise<StartupDependencyState | null>
+  /** 触发依赖安装（自包含离线包会直接返回 success:false + 本地化说明） */
+  installDependencies?: (options?: { includeAi?: boolean }) => Promise<{ success: boolean; error?: string }>
   removeBackendErrorListeners?: () => void
   readLogFile?: (opts: { file: string; lines?: number }) => Promise<{ success: boolean; content: string; path?: string; error?: string; size?: number }>
   openLogFolder?: () => Promise<{ success: boolean; error?: string }>
@@ -493,6 +501,46 @@ export interface AppSettings {
   workbenchViewMode?: 'compact' | 'standard'
   autoAlignOnLive?: boolean
   defaultMuteAll?: boolean
+  /**
+   * 依赖安装镜像（pip 源）：'' = 自动（官方 PyPI / 系统 pip.conf）。
+   * 这项配置由**主进程**持久化并在安装子进程环境变量里生效，
+   * 读写走 `window.app.getAppSettings / updateAppSettings`。
+   */
+  pipIndex?: PipIndexPreset
+}
+
+/** 依赖安装镜像预设：与 electron/main.ts 的 `PipIndexPreset` 逐字对齐。 */
+export type PipIndexPreset = '' | 'tsinghua' | 'aliyun' | 'ustc'
+
+/** 后端进程退出事件负载（主进程 → 渲染进程） */
+export interface BackendExitedPayload {
+  code?: number | null
+  signal?: string | null
+  /** 主进程已知的启动失败原因（如缺少内置 Python） */
+  error?: string | null
+}
+
+/** 启动依赖状态（与 electron/main.ts 的 `StartupDependencyState` 同构） */
+export interface StartupDependencyState {
+  phase: 'checking' | 'installing' | 'ready' | 'error'
+  result?: {
+    python: Record<string, boolean>
+    core_ok: boolean
+    ai_ok: boolean
+    ffmpeg_ok: boolean
+    all_ok: boolean
+    /** 「装齐过」标记，与 `all_ok` 独立（见 SplashScreen.DepCheckResult）。 */
+    deps_complete?: boolean
+    python_version_ok?: boolean
+    python_version?: string
+  }
+  error?: string
+  degraded?: boolean
+  missingOptionalModules?: string[]
+  /** 是否为自包含离线包：为 true 时不应再暗示「联网重试安装」能成功。 */
+  bundled?: boolean
+  /** 自包含包的核心运行时（核心模块 + FFmpeg）是否到位；false 时连降级启动都没意义。 */
+  coreRuntimeReady?: boolean
 }
 
 export interface RoomTimeSnapshot {
@@ -705,6 +753,20 @@ export interface AppAPI {
   getAutoLaunch(): Promise<boolean>
   setMinimizeToTray(enabled: boolean): Promise<void>
   getMinimizeToTray(): Promise<boolean>
+  /** 主进程持久化的完整应用设置（含 pipIndex） */
+  getAppSettings?(): Promise<{
+    autoLaunch: boolean
+    minimizeToTray: boolean
+    locale: string
+    pipIndex: PipIndexPreset
+  }>
+  /** 局部更新（当前只接受 pipIndex） */
+  updateAppSettings?(patch: { pipIndex?: PipIndexPreset }): Promise<{
+    autoLaunch: boolean
+    minimizeToTray: boolean
+    locale: string
+    pipIndex: PipIndexPreset
+  }>
   onAppSettingsChange(callback: (settings: { autoLaunch: boolean; minimizeToTray: boolean }) => void): void
 }
 

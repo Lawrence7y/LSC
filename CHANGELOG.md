@@ -1,4 +1,27 @@
 # LSC 直播切片系统 — 更新说明
+## v1.5.3（2026-12-14）
+
+> 面向终端用户交付的**最后一公里补完与安装包全面重构版**：彻底下线 NSIS 与 Microsoft Store（AppX/MSIX），切换为 **Inno Setup 6 全离线自包含安装包**，所有 Python 运行时、核心与 AI/OCR 依赖（单版 OpenCV + DirectML）、FFmpeg/FFprobe 及 VC++ 运行库一次性打入安装包，安装期零联网、免管理员权限。
+
+### 安装包与依赖链路
+
+- **全面切换为 Inno Setup 6 离线安装包**：新增 `lsc-electron/build/installer.iss` 与 `scripts/build-inno.ps1`，默认按当前用户安装（`PrivilegesRequired=lowest`，支持向导与命令行切换），支持简体中文向导、升级自动关闭旧实例；移除 NSIS（`installer.nsh`）与 Microsoft Store（`appx` / `build-msix.ps1` / 商店专属限制）。
+- **彻底解决 `cv2` 双版本覆盖污染**：在 `prep-bundle.ps1` 与 `install-runtime-dependencies.ps1` 中通过 `uv --overrides` 屏蔽 `rapidocr-onnxruntime` 拉取的 `opencv-python 5.x`，仅保留唯一 `opencv-python-headless==4.14.0.94`，消除混合目录隐患并缩减包体。
+- **修复简体中文 Windows PowerShell 5.1 脚本解析崩溃**：所有 `.ps1` 安装/打包脚本统一保留 UTF-8 BOM 并新增守卫测试；隔离 `UV_CACHE_DIR` / `TEMP` / `TMP` 并强制 `UV_LINK_MODE=copy`。
+- **补齐运行时依赖安装与国内镜像链路**：`dependency_manager.py` 支持通过 `LSC_FFMPEG_SHA256_FILE` 读取内置哈希、CPU 回退改用 `_pip_index_args()` 不再硬编码 `pypi.org`、只读包目录自动切回用户可写目录；设置页正式接入国内镜像（自动 / 清华 / 阿里云 / 中科大）与依赖修复入口。
+- **新增打包后产物级隔离验收**：新增 `scripts/verify-artifact.mjs`，在剥离 `PATH` 的隔离环境中对 `release/win-unpacked` 真实导入全部 8 个三方包 + `lsc` + `server` + FFmpeg，接入本地构建与 CI `release` 发布门禁。
+
+### 前后端稳定性与体验补完
+
+- **启动与崩溃可观测**：自包含构建注册完整依赖 IPC 并提供清晰的降级模式启动入口；修复 `install-dependencies` 在 `success && !includeAi` 路径下挂起；主进程在后端异常退出时立即发送 `backend-exited` 事件，渲染层挂载主动拉取 `getBackendError()`。
+- **消除界面死锁与静默失败**：加房 URL 校验与 Cookie 保存均补齐 15s 超时兜底；WS 断连发送失败即时回滚乐观状态；导出文件/文件夹/剪映草稿目录打开失败时给出错误提示；切片列表超 200 条淘汰时弹出一次性提醒；切换语言同步重建托盘右键菜单；诊断包导出补全异常提示。
+- **后端协议与跨语言门禁对齐**：未知 WS action 立即返回带 `request_id` 的错误帧；剪映草稿门禁 `_broadcast_gate_passed` 对齐前端 `canExportClip`（放行已定稿 `refining` 切片）；`LSC_BUNDLED_FFMPEG_DIR` 缺可执行文件时正确回退 `PATH`；`pyproject.toml` 同步约束 `websockets>=12.0,<13`。
+
+### 验证
+
+- `pytest`：**2587 passed / 0 failed**；`ruff` 与 `mypy`（105 文件）0 错误；`tsc`（渲染层 + Electron 主进程）0 错误；`vitest`：**55 文件 / 667 passed**（新增 `localMedia`、`backendUrl`、`useAddRoom` 与打包/后端守卫测试）。
+- 独立隔离环境全链路实测通过（剥离宿主机 Python/FFmpeg/uv 的 `PATH` + 中文空格路径）：录制、MSE 预览、8s 双房音频对齐、copy / 9:16 竖屏导出、剪映草稿、RapidOCR 与 DirectML ONNX 推理全绿。
+
 ## v1.5.2（2026-12-10）
 
 > 这一版主要在把 **CI 修绿、恢复「tag 即发布」**：v1.5.1 是本地构建+本地验证的产物，

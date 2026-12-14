@@ -11,22 +11,7 @@ import { useWebSocket } from '@/hooks/useWebSocket'
 import { useNotifications } from '@/hooks/useNotifications'
 import { useAppStore } from '@/store/appStore'
 import { useI18n } from '@/i18n'
-
-interface StartupDependencyState {
-  phase: 'checking' | 'installing' | 'ready' | 'error'
-  result?: {
-    python: Record<string, boolean>
-    core_ok: boolean
-    ai_ok: boolean
-    ffmpeg_ok: boolean
-    all_ok: boolean
-    /** 「装齐过」标记，与 `all_ok` 独立（见 SplashScreen.DepCheckResult）。 */
-    deps_complete?: boolean
-    python_version_ok?: boolean
-    python_version?: string
-  }
-  error?: string
-}
+import type { StartupDependencyState } from '@/types'
 
 function AppContent() {
   useWebSocket()
@@ -34,7 +19,6 @@ function AppContent() {
 
   const [dependencyState, setDependencyState] = useState<StartupDependencyState | null>(null)
   const [dependencyOverlayDismissed, setDependencyOverlayDismissed] = useState(false)
-  const [isStoreBuild] = useState(() => window.electronAPI?.isStoreBuild?.() ?? false)
 
   useEffect(() => {
     const api = (window as any).electronAPI
@@ -61,8 +45,8 @@ function AppContent() {
     setDependencyOverlayDismissed(true)
   }, [])
 
-  // Microsoft Store 版本已内置全部依赖，不显示“下载依赖/安装依赖”启动页。
-  const showDependencyOverlay = !isStoreBuild && !dependencyOverlayDismissed &&
+  // 自包含包直接进入主界面；运行时依赖已就绪时也不显示启动页。
+  const showDependencyOverlay = dependencyState?.bundled !== true && !dependencyOverlayDismissed &&
     (dependencyState?.phase === 'installing' || dependencyState?.phase === 'error')
 
   return (
@@ -83,6 +67,8 @@ function AppContent() {
             initialResult={dependencyState?.result}
             initialStatus={dependencyState?.phase}
             initialError={dependencyState?.error}
+            initialBundled={dependencyState?.bundled === true}
+            initialCoreRuntimeReady={dependencyState?.coreRuntimeReady !== false}
           />
         </div>
       )}

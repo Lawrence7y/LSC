@@ -72,4 +72,13 @@ export const enPartMisc: Record<string, string> = {
 
   // RecordingSpecSelector 音频
   '音频': 'Audio',
+
+  // SplashScreen：自包含离线包错误态（不允许再给「重试在线安装」的死按钮）
+  '跳过（降级启动）': 'Skip (start in degraded mode)',
+  '当前安装包为自包含离线包，内置组件不完整时无法在本机联网补装。可重装完整安装包，或先以降级模式使用核心功能。':
+    'This is a self-contained offline build, so incomplete components cannot be installed online. Reinstall the full package, or start in degraded mode to use the core features first.',
+  '当前安装包为自包含离线包，且核心运行组件缺失，无法在本机联网补装。请重新安装完整安装包。':
+    'This is a self-contained offline build and the core runtime components are missing, so they cannot be installed online. Please reinstall the full package.',
+  '自包含离线包无法在线补装，缺少的 OCR / AI 分析依赖需重新安装完整安装包。':
+    'A self-contained offline build cannot install packages online. Reinstall the full package to get the missing OCR / AI analysis dependencies.',
 }

@@ -75,7 +75,11 @@ export function useRoomActions(opts: {
       }),
       onOk: () => {
         useAppStore.getState().updateRoom(roomId, { is_recording_starting: true, last_error: '' })
-        send('start_recording', { room_id: roomId, recording_spec: selectedSpec })
+        // 断连时 send 返回 false（消息直接丢弃）：乐观态必须立即回滚，
+        // 否则卡片会永远停在「启动中」——那个 spinner 没有任何超时会自己消失。
+        if (!send('start_recording', { room_id: roomId, recording_spec: selectedSpec })) {
+          useAppStore.getState().updateRoom(roomId, { is_recording_starting: false })
+        }
       },
     })
   }, [send, modal])
@@ -182,7 +186,10 @@ export function useRoomActions(opts: {
 
   const handleConnect = useCallback((roomId: string) => {
     useAppStore.getState().updateRoom(roomId, { is_connecting: true, last_error: '' })
-    send('connect_room', { room_id: roomId })
+    // 同上：消息没发出去就不能留着乐观的「连接中」状态。
+    if (!send('connect_room', { room_id: roomId })) {
+      useAppStore.getState().updateRoom(roomId, { is_connecting: false })
+    }
   }, [send])
 
   const handleDisconnect = useCallback((roomId: string) => {

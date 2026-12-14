@@ -124,6 +124,7 @@ def _broadcast_gate_passed(
     """赛事（broadcast）草稿失败关闭门禁。
 
     - 人工确认（user_confirmed）可绕过审计缺失（用户已复核）；
+    - 出点已定稿时 pending/refining/vision_confirmed 可直接进入草稿；
     - 手动勾选「包含待确认切片」（include_pending=True）时允许 pending/refining
       以暂定出点入草稿；
     - 除此之外，broadcast 切片必须 vision_confirmed + broadcast_audit==passed
@@ -151,7 +152,7 @@ def _broadcast_gate_passed(
     # 赛事切片的出点已由视觉审计定稿时，允许带着
     # coarse 但合法的 OCR 入点进入自动草稿；不再因一个
     # 聚合的 broadcast_review_required 把整条切片删掉。
-    if status in ("pending", "vision_confirmed") and end_is_authoritative:
+    if status in ("pending", "refining", "vision_confirmed") and end_is_authoritative:
         return True
     if status in ("pending", "refining") and include_pending:
         return not duration_anomaly

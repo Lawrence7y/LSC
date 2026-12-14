@@ -26,8 +26,30 @@ const isThin = process.argv.includes('--thin')
 
 /** 自包含构建必须内置的运行时模块（与 main.ts 的 REQUIRED_RUNTIME_MODULES 同源）。 */
 const REQUIRED_MODULES = ['numpy', 'websockets', 'psutil']
+/**
+ * 自包含构建还必须**能 import** 的可选依赖（OCR / AI / 草稿）。
+ *
+ * 这些不在启动门禁里（缺失时后端降级启动），但自包含包承诺「装完即用」：
+ * 它们进不了包就是用户侧「功能显示未安装」。旧版预检只看目录存在 + 前面三个
+ * 模块，于是 cv2 被 opencv-python/headless 双发行版覆盖成 165MB 混合体、
+ * onnxruntime 只有 CPU 发行版这些事故全都拦不住。
+ */
+const BUNDLED_OPTIONAL_MODULES = [
+  'PIL',
+  'cv2',
+  'rapidocr_onnxruntime',
+  'onnxruntime',
+  'pyJianYingDraft',
+]
 /** Windows 推理加速发行版：缺它 main.ts 的 hasRequiredRuntimeFiles() 会硬失败。 */
 const INFERENCE_PROVIDER_RE = /^onnxruntime_(directml|gpu)-.+\.dist-info$/i
+/**
+ * opencv 的两个发行版写的是**同一个** cv2/ 目录：opencv-python(5.x，由
+ * rapidocr-onnxruntime 拉进来) 与 opencv-python-headless(<5)。同时存在就可以
+ * 断定 cv2/ 是混合体，import 随机崩。
+ */
+const OPENCV_DIST_INFO_RE = /^opencv[_-]python.*\.dist-info$/i
+const NVIDIA_DIRTY_RE = /^nvidia corporation$/i
 const DEPS_FINGERPRINT_FILE = '.deps-fingerprint'
 const FIX_HINT = 'npm run prep-bundle   # 或 .\\scripts\\prep-bundle.ps1'
 
@@ -90,6 +112,35 @@ if (ffmpegExe) {
   }
 }
 
+// NVIDIA 驱动跑 ffmpeg 时会在 cwd 留下 `NVIDIA Corporation/` 脏目录（含 umdlogs）。
+// 它会被 bundled 进安装包：体积白增，且在部分环境里触发驱动日志狂写。
+// 只告警不硬失败 —— 打包机上没装 NVIDIA 驱动时本来就查不到。
+if (fs.existsSync(bundleDir)) {
+  let dirtyEntries = []
+  try {
+    dirtyEntries = fs.readdirSync(bundleDir).filter((name) => NVIDIA_DIRTY_RE.test(name))
+  } catch {
+    dirtyEntries = []
+  }
+  const nestedDirty = []
+  const ffmpegDirForScan = path.join(bundleDir, 'ffmpeg')
+  if (fs.existsSync(ffmpegDirForScan)) {
+    try {
+      for (const name of fs.readdirSync(ffmpegDirForScan)) {
+        if (NVIDIA_DIRTY_RE.test(name)) nestedDirty.push(path.join('ffmpeg', name))
+      }
+    } catch {
+      // 目录不可读时上面 mustExist 已经报过
+    }
+  }
+  for (const dirty of [...dirtyEntries, ...nestedDirty]) {
+    warn(
+      `检测到 NVIDIA 驱动脏目录 .bundle/${dirty}（多由在 .bundle 里跑过 ffmpeg 造成）：` +
+        '它会被打进安装包。清理：Remove-Item -Recurse -Force .bundle/ffmpeg/"NVIDIA Corporation"',
+    )
+  }
+}
+
 // ── 2. 运行时依赖包（自包含构建硬要求）────────────────────────────────
 const packagesDir = path.join(bundleDir, 'python', 'python-packages')
 
@@ -137,16 +188,36 @@ if (isThin) {
       )
     }
 
+    // cv2 只能有一个发行版（P1-1）。两个 dist-info 同时存在 = cv2/ 被
+    // opencv-python 与 opencv-python-headless 互相覆盖成混合体，import 会随机崩。
+    let opencvDistInfos = []
+    try {
+      opencvDistInfos = fs.readdirSync(packagesDir).filter((name) => OPENCV_DIST_INFO_RE.test(name))
+    } catch {
+      opencvDistInfos = []
+    }
+    if (opencvDistInfos.length === 0) {
+      fail('内置依赖缺少 opencv 发行版（cv2 不可导入，OCR 会显示未安装）', FIX_HINT)
+    } else if (opencvDistInfos.length > 1) {
+      fail(
+        `内置依赖存在 ${opencvDistInfos.length} 个 opencv 发行版（${opencvDistInfos.join(', ')}）：` +
+          '它们写入同一个 cv2/ 目录，会互相覆盖成损坏的混合体。' +
+          '只允许 opencv-python-headless 存在。',
+        FIX_HINT,
+      )
+    }
+
     // 真正 import 一次：只查目录存在无法发现「VC++ 运行库缺失 / 轮子架构不符 / 半截解压」。
     if (pythonExe) {
+      const importNames = [...REQUIRED_MODULES, ...BUNDLED_OPTIONAL_MODULES]
       const probe = run(
         pythonExe,
-        ['-c', `import ${REQUIRED_MODULES.join(', ')}; print('imports-ok')`],
+        ['-c', `import ${importNames.join(', ')}; print('imports-ok')`],
         { cwd: path.dirname(pythonExe) },
       )
       if (!probe.ok || !probe.output.includes('imports-ok')) {
         fail(
-          `内置依赖无法导入（${REQUIRED_MODULES.join('/')}）：${probe.output || probe.error}`,
+          `内置依赖无法导入（${importNames.join('/')}）：${probe.output || probe.error}`,
           '删除 .bundle 后重新跑 prep-bundle（打包机需能访问 PyPI）',
         )
       }

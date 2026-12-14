@@ -340,6 +340,26 @@ class LSCWebSocketServer:
                 handler = self.handlers.get(msg_type)
                 if handler is None:
                     _log.warning("Unknown message type: %s", msg_type)
+                    if isinstance(msg_type, str) and msg_type:
+                        error_payload: dict[str, Any] = {
+                            "type": f"{msg_type}_response",
+                            "success": False,
+                            "error": f"Unknown action: {msg_type}",
+                        }
+                        unknown_data = data.get('data')
+                        unknown_request_id = data.get('request_id')
+                        if unknown_request_id is None and isinstance(unknown_data, dict):
+                            unknown_request_id = unknown_data.get('request_id')
+                        if unknown_request_id is not None:
+                            error_payload["request_id"] = unknown_request_id
+                        try:
+                            await websocket.send(_json_dumps(error_payload))
+                        except websockets.ConnectionClosed as send_exc:
+                            _log.debug(
+                                "Client disconnected before unknown-action response for %s: %s",
+                                msg_type,
+                                redact_text(str(send_exc)),
+                            )
                     return
                 request_id = msg_data.pop('request_id', None) if isinstance(msg_data, dict) else None
                 result = await handler(msg_data)

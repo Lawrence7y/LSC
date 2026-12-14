@@ -3,6 +3,9 @@ import { RoomSession, ClipSegment, RecordSettings, AppSettings, DependencyStatus
 
 export type ConnectionStatus = 'connected' | 'connecting' | 'disconnected' | 'reconnect_failed'
 
+/** 前端切片列表上限（与 ClipList 的虚拟列表口径一致）；超出则挤掉最旧一条。 */
+const CLIP_LIST_LIMIT = 200
+
 export interface PreviewDegradationInfo {
   width: number
   height: number
@@ -55,6 +58,11 @@ interface AppState {
   continuousAnalysisStatus: ContinuousAnalysisStatus | null
   settingsDrawerOpen: boolean
   previewDegradationBanner: PreviewDegradationBanner | null
+  /**
+   * 切片列表上限挤出计数：addClip 超过上限时会把最旧的切片从列表移除。
+   * 不记录的话切片会在用户眼皮底下安静消失（列表只是变短）。
+   */
+  evictedClipCount: number
   uiState: Record<string, RoomUIState>  // 前端 UI 状态，按 room_id 索引
   // P2-4: 房间分组功能
   roomGroups: Record<string, string[]>  // groupName -> roomIds
@@ -72,6 +80,8 @@ interface AppActions {
   setSelectedRoomId: (roomId: string | null) => void
   setClips: (clips: ClipSegment[]) => void
   addClip: (clip: ClipSegment) => void
+  /** 清零「已被上限挤掉的切片数」（Workbench 弹过一次提示后调用） */
+  clearEvictedClipCount: () => void
   setSettings: (settings: Partial<RecordSettings>) => void
   setAppSettings: (s: Partial<AppSettings>) => void
   setConnectionStatus: (status: ConnectionStatus) => void
@@ -115,7 +125,7 @@ const defaultSettings: RecordSettings = {
   preview_quality: '高清',
   timeline_replay_seconds: 300,
   preset: 'medium',
-  ocr_accel: 'auto',
+  ocr_accel: 'dml',
   export_max_concurrent: 2,
   jianying_draft_dir: '',
 }
@@ -182,6 +192,7 @@ export const useAppStore = create<AppState & AppActions>((set) => ({
   continuousAnalysisStatus: null,
   settingsDrawerOpen: false,
   previewDegradationBanner: null,
+  evictedClipCount: 0,
   roomGroups: {},  // P2-4: 房间分组
   roomGroupOrder: [],  // P2-4: 分组顺序
 
@@ -394,9 +405,18 @@ export const useAppStore = create<AppState & AppActions>((set) => ({
       if (import.meta.env.DEV) {
         console.log(`[store] addClip(${clip.clip_id})`, clip.label)
       }
-      // 上限 200 条，超出移除最旧
-      return { clips: [...state.clips, clip].slice(-200) }
+      // 上限 200 条，超出移除最旧；被挤掉的条数累加，由 Workbench 弹一次提示，
+      // 否则切片会无声消失（用户只看到列表变短，会当成 bug 或丢数据）。
+      const next = [...state.clips, clip]
+      const overflow = Math.max(0, next.length - CLIP_LIST_LIMIT)
+      return {
+        clips: overflow > 0 ? next.slice(-CLIP_LIST_LIMIT) : next,
+        evictedClipCount: state.evictedClipCount + overflow,
+      }
     }),
+
+  clearEvictedClipCount: () =>
+    set((state) => (state.evictedClipCount === 0 ? state : { evictedClipCount: 0 })),
 
   setSettings: (settings) =>
     set((state) => ({

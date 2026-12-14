@@ -314,7 +314,7 @@ def _find_executable(name: str) -> str:
     查找优先级:
       1. LSC_BUNDLED_FFMPEG_DIR 环境变量(Electron 打包模式注入)
       2. 系统 PATH(shutil.which)
-    返回找到的绝对路径,找不到返回空字符串。
+    未找到时返回空字符串，与 LscConfig 缺省契约一致。
     """
     # 1. 打包内 FFmpeg 目录(Electron 通过环境变量注入)
     bundled_dir = os.environ.get("LSC_BUNDLED_FFMPEG_DIR", "")

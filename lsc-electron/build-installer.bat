@@ -9,7 +9,7 @@ rem  prep-bundle 这一步 —— electron-builder 对缺失的 extraResources �
 rem  不报错，于是产出的安装包不含嵌入式 Python/依赖，用户侧安装阶段直接
 rem  报错装不上。两份逻辑同步靠人记，已在这里收口成一份。
 rem
-rem  Usage:  build-installer.bat [-Thin] [-SkipPrep]
+rem  Usage:  build-installer.bat [-SkipPrep] [-NoPause]
 rem ============================================================
 setlocal
 cd /d "%~dp0"

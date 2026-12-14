@@ -171,7 +171,6 @@ export const enPartSettings: Record<string, string> = {
   '前往下载': 'Download',
   '更新失败': 'Update failed',
   '检查更新': 'Check for updates',
-  '请通过 Microsoft Store 更新': 'Please update via Microsoft Store',
   '诊断包': 'Diagnostic pack',
   '导出脱敏日志与设置快照（不含 Cookie/Token）': 'Export sanitized log tails and settings snapshot (no Cookie/Token)',
   '导出诊断包': 'Export diagnostic pack',
@@ -303,4 +302,24 @@ export const enPartSettings: Record<string, string> = {
   'Live Stream Clipper 多人协作版': 'Live Stream Clipper, multi-room edition',
   '在线更新': 'Updates',
   '查看与导出客户端与后端的实时运行日志': 'View and export live client and backend logs',
+
+  // 依赖安装：镜像选择 + 手动重装 OCR / AI 依赖
+  '依赖安装镜像': 'Dependency install mirror',
+  '安装 Python 依赖时使用的软件源，国内网络可改用镜像加速': 'Package source used when installing Python dependencies; a domestic mirror speeds things up',
+  '自动（官方/系统配置）': 'Automatic (official / system config)',
+  '清华镜像': 'Tsinghua mirror',
+  '阿里云镜像': 'Aliyun mirror',
+  '中科大镜像': 'USTC mirror',
+  'OCR / AI 分析依赖': 'OCR / AI analysis dependencies',
+  '启动页提示可稍后在设置中重试安装的就是这两类可选组件': 'The optional components the splash screen says you can retry installing later from Settings',
+  '自包含离线安装包已内置全部运行组件，无需在此安装': 'This self-contained offline build already bundles every runtime component; nothing to install here',
+  '重新安装可选的 OCR 文字识别与 AI 分析组件': 'Reinstall the optional OCR text-recognition and AI analysis components',
+  '安装 / 修复 OCR·AI 依赖': 'Install / repair OCR·AI dependencies',
+  '依赖安装镜像保存失败': 'Failed to save the dependency install mirror',
+  '请在 Electron 桌面版中安装依赖': 'Please install dependencies in the Electron desktop app',
+  'OCR / AI 依赖已安装，请重新连接直播间后生效': 'OCR / AI dependencies installed. Reconnect the rooms to take effect',
+  '依赖安装失败，请检查网络后重试': 'Dependency installation failed. Please check your network and try again',
+  '依赖安装失败: {error}': 'Dependency installation failed: {error}',
+  // Cookie 保存超时兜底（WS 掉线时不会有任何 *_response）
+  '保存 Cookie 超时，请检查后端连接后重试': 'Saving the cookie timed out. Please check the backend connection and try again',
 }

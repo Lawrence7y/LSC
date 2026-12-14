@@ -374,4 +374,12 @@ export const enPartWorkbench: Record<string, string> = {
   '纯第一视角画面，纯 OCR 极速检测，适合主播天梯排位': 'Pure first-person POV, ultra-fast OCR detection, ideal for ranked streams',
   '带视觉模型深度审计，严格截断慢动作回放与暂停，适合官方比赛与二路转播': 'Deep visual audit with strict replay and pause cuts, ideal for tournaments and co-streams',
   '根据直播间标题和主播信息自动适配策略（可手动强制指定）': 'Automatically selects strategy based on stream info (can be manually overridden)',
+
+  // 导出/草稿目录操作失败反馈（openPath / showItemInFolder 返回值）
+  '打开文件失败：{error}': 'Failed to open the file: {error}',
+  '打开文件夹失败：{error}': 'Failed to open the folder: {error}',
+  '打开草稿目录失败：{error}': 'Failed to open the draft folder: {error}',
+  // 切片列表 200 条上限挤出提示（不能默默丢）
+  '切片列表上限 200 条，最早的 {count} 条已从列表移除（录制文件仍在磁盘上）':
+    'The clip list holds at most 200 entries. The oldest {count} clip(s) were removed from the list (the recorded files are still on disk).',
 }

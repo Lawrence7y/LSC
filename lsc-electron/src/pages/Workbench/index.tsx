@@ -348,6 +348,20 @@ export default function Workbench() {
     return undefined
   }, [connectionStatus])
   const clips = useAppStore((state) => state.clips)
+  const evictedClipCount = useAppStore((state) => state.evictedClipCount)
+  const clearEvictedClipCount = useAppStore((state) => state.clearEvictedClipCount)
+  // 切片上限（200）挤出必须让用户看见一次：列表只是默默变短会被当成丢数据。
+  // 计数器由 appStore.addClip 累加，弹完立即清零（只提示一次）。
+  useEffect(() => {
+    if (evictedClipCount <= 0) return
+    message.warning(
+      t('切片列表上限 200 条，最早的 {count} 条已从列表移除（录制文件仍在磁盘上）', {
+        count: evictedClipCount,
+      }),
+      6,
+    )
+    clearEvictedClipCount()
+  }, [evictedClipCount, clearEvictedClipCount, t])
   const continuousAnalysisStatus = useAppStore((state) => state.continuousAnalysisStatus)
   const timelineReplaySeconds = useAppStore((state) => state.settings.timeline_replay_seconds)
   const setSelectedRoomId = useAppStore((state) => state.setSelectedRoomId)
@@ -3131,10 +3145,19 @@ export default function Workbench() {
 
   // 打开导出的文件
   const handleOpenExportFile = (outputPath: string) => {
-    // 打开导出文件
-    if (window.electronAPI) {
-      window.electronAPI.openPath(outputPath)
-    }
+    if (!window.electronAPI) return
+    // openPath 的返回值自带 { success, error }：不等于「调了就成」——
+    // 白名单拒绝、文件被移走、无默认播放器都会失败。不看返回值时
+    // 用户点了没任何反馈，只能以为按钮坏了。
+    window.electronAPI.openPath(outputPath)
+      .then((res) => {
+        if (res && res.success === false) {
+          message.error(t('打开文件失败：{error}', { error: res.error || '' }))
+        }
+      })
+      .catch((err: unknown) => {
+        message.error(t('打开文件失败：{error}', { error: String(err) }))
+      })
   }
 
   const handleConfirmExport = () => {
@@ -4053,16 +4076,22 @@ export default function Workbench() {
 
   // ── 导出文件操作 ──
   const handleOpenExportFolder = (outputPath: string) => {
-    // 打开导出文件夹
-    if (window.electronAPI) {
-      // 优先用 showItemInFolder 在资源管理器中高亮定位文件，
-      // 避免 openPath 用默认播放器打开 .mp4（与"打开文件夹"按钮语义不符）。
-      if (window.electronAPI.showItemInFolder) {
-        window.electronAPI.showItemInFolder(outputPath)
-      } else {
-        window.electronAPI.openPath(outputPath)
-      }
-    }
+    const api = window.electronAPI
+    if (!api) return
+    // 优先用 showItemInFolder 在资源管理器中高亮定位文件，
+    // 避免 openPath 用默认播放器打开 .mp4（与"打开文件夹"按钮语义不符）。
+    const pending = api.showItemInFolder
+      ? api.showItemInFolder(outputPath)
+      : api.openPath(outputPath)
+    pending
+      .then((res) => {
+        if (res && res.success === false) {
+          message.error(t('打开文件夹失败：{error}', { error: res.error || '' }))
+        }
+      })
+      .catch((err: unknown) => {
+        message.error(t('打开文件夹失败：{error}', { error: String(err) }))
+      })
   }
 
   // 点击切片：选中房间并跳转到入点
@@ -5067,7 +5096,15 @@ export default function Workbench() {
             onClick={() => {
               const dir = jianyingResult?.draft_dir
               if (dir && window.electronAPI?.showItemInFolder) {
-                void window.electronAPI.showItemInFolder(dir)
+                window.electronAPI.showItemInFolder(dir)
+                  .then((res) => {
+                    if (res && res.success === false) {
+                      message.error(t('打开草稿目录失败：{error}', { error: res.error || '' }))
+                    }
+                  })
+                  .catch((err: unknown) => {
+                    message.error(t('打开草稿目录失败：{error}', { error: String(err) }))
+                  })
               }
               setJianyingResult(null)
             }}

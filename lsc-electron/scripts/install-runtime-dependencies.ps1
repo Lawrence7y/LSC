@@ -1,4 +1,4 @@
-param(
+﻿param(
     [Parameter(Mandatory = $true)]
     [string]$UvExe,
     [Parameter(Mandatory = $true)]
@@ -9,7 +9,14 @@ param(
     [string]$RequirementsAi,
     # 可选：pip 索引（预设别名 tsinghua/aliyun/ustc 或完整 URL）。默认留空 =
     # 交给 pip 解析用户的 PIP_INDEX_URL / pip.conf / 官方 PyPI（ENG-04）。
-    [string]$PipIndexUrl = ''
+    [string]$PipIndexUrl = '',
+    # 可选：运行时根目录（其下建 python-packages / ffmpeg）。
+    # 后端首次启动（以及手动调用）会显式传入 `$APPDATA\lsc-electron\runtime`，
+    # 因为调用方的 $APPDATA 与 [Environment]::GetFolderPath 可能指向不同目录
+    # （历史上 perMachine NSIS 安装 + SetShellVarContext 默认 all 时 $APPDATA 是 AllUsers）。
+    # 自包含安装包（Inno Setup）**不再**在安装阶段调用本脚本：依赖已在包内。
+    # 留空则沿用原有推导（首次启动/手动调用）。
+    [string]$RuntimeDir = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -31,7 +38,7 @@ foreach ($requiredExe in @($UvExe, $PythonExe)) {
 }
 
 # ── 内置依赖检测 ──────────────────────────────────────────────────────
-# 若安装包内置了完整 Python 依赖（Store/内置构建，resources/python-packages），
+# 若安装包内置了完整 Python 依赖（自包含构建，resources/python-packages），
 # 则无需联网安装：直接返回成功（应用运行时使用包内目录，见 dependency_manager.py）。
 $bundledPackagesDir = Join-Path $PSScriptRoot 'python-packages'
 if (Test-Path (Join-Path $bundledPackagesDir 'numpy')) {
@@ -67,18 +74,65 @@ $FfmpegUrls = @(
 
 # Use the interactive user's Roaming AppData, matching Electron userData.
 $appData = [Environment]::GetFolderPath([Environment+SpecialFolder]::ApplicationData)
-$runtimeHome = Join-Path $appData 'lsc-electron'
-$runtimeDir = Join-Path $runtimeHome 'runtime'
+if ($RuntimeDir) {
+    # 调用方（NSIS 安装器）已经知道真正的用户 AppData：直接用它，
+    # 不再自己推导，避开 perMachine 安装下的 APPDATA 歧义（P1-5）。
+    $runtimeDir = $RuntimeDir
+    $runtimeHome = Split-Path -Path $runtimeDir -Parent
+} else {
+    $runtimeHome = Join-Path $appData 'lsc-electron'
+    $runtimeDir = Join-Path $runtimeHome 'runtime'
+}
 $packageDir = Join-Path $runtimeDir 'python-packages'
 $ffmpegDir = Join-Path $runtimeDir 'ffmpeg'
+$runtimeTmp = Join-Path $runtimeDir 'tmp'
 $logDir = Join-Path $runtimeHome 'logs'
 $logPath = Join-Path $logDir 'dependency-install.log'
-New-Item -ItemType Directory -Path $logDir,$packageDir,$ffmpegDir -Force | Out-Null
+New-Item -ItemType Directory -Path $logDir,$packageDir,$ffmpegDir,$runtimeTmp -Force | Out-Null
+
+# ── opencv 双发行版防护（P1-1）──────────────────────────────────────
+# rapidocr-onnxruntime 依赖 opencv-python(5.x)，与 requirements-ai.txt 的
+# opencv-python-headless>=4.8,<5 在 `--target` 安装里同时落盘 —— 两个发行版写
+# **同一个** cv2/ 目录，同名 .pyd/.dll 互相覆盖，最终 cv2/ 长成 165MB 混合体，
+# import cv2 随机崩。`opencv-python; python_version < '0'` 等于「任何解释器都不
+# 满足」，uv 解析阶段直接把 opencv-python 剔除。
+$openCvOverrideFile = Join-Path $runtimeTmp 'lsc-opencv-override.txt'
+$openCvOverrideLines = @(
+    "# keep opencv-python out: it overwrites opencv-python-headless' cv2/ directory",
+    "opencv-python; python_version < '0'"
+)
+$utf8NoBom = New-Object System.Text.UTF8Encoding $false
+[System.IO.File]::WriteAllText($openCvOverrideFile, (($openCvOverrideLines -join "`n") + "`n"), $utf8NoBom)
+
+function Get-OpenCvDistInfoCount {
+    param([string]$Dir)
+    if (-not (Test-Path $Dir)) { return 0 }
+    return @(Get-ChildItem -LiteralPath $Dir -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -like 'opencv[_-]python*.dist-info' }).Count
+}
+
+function Remove-DuplicateOpenCv {
+    param([string]$Dir)
+    $removed = 0
+    Get-ChildItem -LiteralPath $Dir -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -like 'opencv[_-]python*.dist-info' } |
+        Where-Object { $_.Name -notlike '*headless*' } |
+        ForEach-Object {
+            Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue
+            $removed++
+        }
+    return $removed
+}
 
 $env:APPDATA = $appData
 $env:UV_SYSTEM_CERTS = 'true'
 $env:UV_NO_PROGRESS = 'true'
 $env:UV_LINK_MODE = 'copy'
+$env:TEMP = $runtimeTmp
+$env:TMP = $runtimeTmp
+if (-not $env:UV_CACHE_DIR) {
+    $env:UV_CACHE_DIR = Join-Path $runtimeDir 'uv-cache'
+}
 "=== $(Get-Date -Format o) Runtime dependency installation started ===" | Out-File -FilePath $logPath -Encoding utf8 -Append
 "uv: $UvExe" | Out-File -FilePath $logPath -Encoding utf8 -Append
 "Python: $PythonExe" | Out-File -FilePath $logPath -Encoding utf8 -Append
@@ -154,6 +208,7 @@ try {
         --python $PythonExe `
         --target $packageDir `
         @PipIndexArgs `
+        --overrides $openCvOverrideFile `
         --requirements $Requirements `
         --requirements $RequirementsAi 2>&1 | ForEach-Object {
             $_ | Out-File -FilePath $logPath -Encoding utf8 -Append
@@ -162,7 +217,59 @@ try {
     $uvExitCode = $LASTEXITCODE
     $ErrorActionPreference = 'Stop'
     if ($uvExitCode -ne 0) {
-        exit $uvExitCode
+        # 退路：uv 版本不支持 --overrides 时先做普通安装，再清掉 opencv-python
+        # 的 dist-info 与 cv2/ 目录，用 --reinstall-package 重建 headless。
+        "uv install with --overrides failed (exit $uvExitCode); retrying with post-install cleanup" |
+            Out-File -FilePath $logPath -Encoding utf8 -Append
+        $ErrorActionPreference = 'Continue'
+        & $UvExe pip install `
+            --system-certs `
+            --no-python-downloads `
+            --python $PythonExe `
+            --target $packageDir `
+            @PipIndexArgs `
+            --requirements $Requirements `
+            --requirements $RequirementsAi 2>&1 | ForEach-Object {
+                $_ | Out-File -FilePath $logPath -Encoding utf8 -Append
+                Write-Host $_
+            }
+        $uvExitCode = $LASTEXITCODE
+        $ErrorActionPreference = 'Stop'
+        if ($uvExitCode -ne 0) {
+            exit $uvExitCode
+        }
+        $removedCv = Remove-DuplicateOpenCv -Dir $packageDir
+        "Removed $removedCv duplicate opencv dist-info entries" | Out-File -FilePath $logPath -Encoding utf8 -Append
+        if (Test-Path (Join-Path $packageDir 'cv2')) {
+            Remove-Item -LiteralPath (Join-Path $packageDir 'cv2') -Recurse -Force -ErrorAction SilentlyContinue
+        }
+        $ErrorActionPreference = 'Continue'
+        & $UvExe pip install `
+            --system-certs `
+            --no-python-downloads `
+            --python $PythonExe `
+            --target $packageDir `
+            @PipIndexArgs `
+            --reinstall-package opencv-python-headless `
+            'opencv-python-headless>=4.8,<5' 2>&1 | ForEach-Object {
+                $_ | Out-File -FilePath $logPath -Encoding utf8 -Append
+                Write-Host $_
+            }
+        $cvExitCode = $LASTEXITCODE
+        $ErrorActionPreference = 'Stop'
+        if ($cvExitCode -ne 0) {
+            exit $cvExitCode
+        }
+        Remove-DuplicateOpenCv -Dir $packageDir | Out-Null
+    }
+
+    # 硬校验：cv2 只能有一个发行版，否则 cv2/ 已被覆盖成混合体。
+    $cvDistCount = Get-OpenCvDistInfoCount -Dir $packageDir
+    "opencv dist-info count: $cvDistCount" | Out-File -FilePath $logPath -Encoding utf8 -Append
+    if ($cvDistCount -gt 1) {
+        "ERROR: $cvDistCount opencv distributions in $packageDir; cv2/ is corrupted" |
+            Out-File -FilePath $logPath -Encoding utf8 -Append
+        exit 1
     }
 
     # rapidocr-onnxruntime 会拉取仅 CPU 的 onnxruntime。Windows 持续分析需要

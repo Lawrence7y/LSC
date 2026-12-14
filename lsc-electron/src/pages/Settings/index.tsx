@@ -22,7 +22,7 @@ import { SHORTCUT_DOCS, MOUSE_DOCS } from '@/hooks/useKeyboardShortcuts'
 import { useAppStore } from '@/store/appStore'
 import LogViewer from '@/components/LogViewer'
 import { useI18n, LOCALES, type I18nT } from '@/i18n'
-import { RecordSettings, AppSettings } from '@/types'
+import { RecordSettings, AppSettings, PipIndexPreset } from '@/types'
 import { EXPORT_PRESETS } from '@/services/exportPresets'
 import { encoderId, encoderStatus, recordingEncoderOptions } from '@/utils/encoderStatus'
 import { SettingsSection } from './SettingsSection'
@@ -134,7 +134,11 @@ export default function Settings() {
   const [detectedJianyingDir, setDetectedJianyingDir] = useState('')
   const [activeSection, setActiveSection] = useState('general')
   const [exportingDiag, setExportingDiag] = useState(false)
-  const [isStoreBuild] = useState(() => window.electronAPI?.isStoreBuild?.() ?? false)
+  // 依赖安装镜像（主进程持久化，不在 settings.json 里）
+  const [pipIndex, setPipIndex] = useState<PipIndexPreset>('')
+  const [bundledRuntime, setBundledRuntime] = useState(false)
+  const [installingDeps, setInstallingDeps] = useState(false)
+  const cookieSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   useEffect(() => {
     window.electronAPI?.getAppVersion().then((v: string) => setAppVersion(v)).catch((e: unknown) => console.error('[Settings] getAppVersion failed:', e))
@@ -168,6 +172,7 @@ export default function Settings() {
         setDouyinCookieStatus(cookieStatusFrom(data))
       }),
       on('save_douyin_cookies_response', (data: CookieStatus & { success?: boolean; error?: string }) => {
+        clearCookieSaveTimeout()
         setSavingDouyinCookie(false)
         if (!data?.success) {
           message.error(data?.error || t('保存抖音 Cookie 失败'))
@@ -185,6 +190,7 @@ export default function Settings() {
         setBilibiliCookieStatus(cookieStatusFrom(data))
       }),
       on('save_bilibili_cookies_response', (data: CookieStatus & { success?: boolean; error?: string }) => {
+        clearCookieSaveTimeout()
         setSavingBilibiliCookie(false)
         if (!data?.success) {
           message.error(data?.error || t('保存 B站 Cookie 失败'))
@@ -202,6 +208,7 @@ export default function Settings() {
         setHuyaCookieStatus(cookieStatusFrom(data))
       }),
       on('save_huya_cookies_response', (data: CookieStatus & { success?: boolean; error?: string }) => {
+        clearCookieSaveTimeout()
         setSavingHuyaCookie(false)
         if (!data?.success) {
           message.error(data?.error || t('保存虎牙 Cookie 失败'))
@@ -252,6 +259,35 @@ export default function Settings() {
     window.app?.getMinimizeToTray().then((v) => setAppSettings({ minimizeToTray: v })).catch((e: unknown) => console.error('[Settings] getMinimizeToTray failed:', e))
   }, [setAppSettings])
 
+  // 依赖安装镜像 + 是否自包含离线包（两者都只能问主进程）
+  useEffect(() => {
+    window.app?.getAppSettings?.()
+      .then((s) => { if (s) setPipIndex((s.pipIndex || '') as PipIndexPreset) })
+      .catch((e: unknown) => console.error('[Settings] getAppSettings failed:', e))
+    window.electronAPI?.getStartupDependencyState?.()
+      .then((s) => { if (s) setBundledRuntime(s.bundled === true) })
+      .catch((e: unknown) => console.error('[Settings] getStartupDependencyState failed:', e))
+  }, [])
+
+  /** Cookie 保存的超时兜底：WS 掉了不会有任何 *_response，按钮会永远转圈 */
+  const armCookieSaveTimeout = () => {
+    if (cookieSaveTimerRef.current) clearTimeout(cookieSaveTimerRef.current)
+    cookieSaveTimerRef.current = setTimeout(() => {
+      cookieSaveTimerRef.current = null
+      setSavingDouyinCookie(false)
+      setSavingBilibiliCookie(false)
+      setSavingHuyaCookie(false)
+      message.error(t('保存 Cookie 超时，请检查后端连接后重试'))
+    }, 15_000)
+  }
+
+  const clearCookieSaveTimeout = () => {
+    if (cookieSaveTimerRef.current) {
+      clearTimeout(cookieSaveTimerRef.current)
+      cookieSaveTimerRef.current = null
+    }
+  }
+
   // 保存模型统一：变更立即落盘（300ms 防抖合并连续改动，如 CRF 拖动）
   // 底部保存状态栏：pending → 防抖中；saved → 已写入（2.5s 后回到 clean）
   const [saveState, setSaveState] = useState<'clean' | 'pending' | 'saved'>('clean')
@@ -276,6 +312,7 @@ export default function Settings() {
       if (saveTimerRef.current) clearTimeout(saveTimerRef.current)
       if (savedFlashTimerRef.current) clearTimeout(savedFlashTimerRef.current)
       if (depCheckTimerRef.current) clearTimeout(depCheckTimerRef.current)
+      if (cookieSaveTimerRef.current) clearTimeout(cookieSaveTimerRef.current)
     }
   }, [])
 
@@ -347,11 +384,6 @@ export default function Settings() {
   }
 
   const handleDownloadUpdate = async () => {
-    // Microsoft Store 版禁止 GitHub Setup 下载，统一走 Store 更新
-    if (isStoreBuild || window.electronAPI?.isStoreBuild?.()) {
-      message.info(t('请通过 Microsoft Store 更新'))
-      return
-    }
     const result = await window.electronAPI?.downloadUpdate()
     if (result && !result.success) {
       message.error(t('打开下载页失败: {error}', { error: result.error ?? '' }))
@@ -374,6 +406,10 @@ export default function Settings() {
       } else if (!result?.canceled) {
         message.error(t('导出诊断包失败: {error}', { error: result?.error ?? '' }))
       }
+    } catch (err) {
+      // IPC 本身抛错（主进程未响应 / 通道未注册）也必须给用户一个结果，
+      // 否则按钮停在 loading，用户不知道到底导没导出。
+      message.error(t('导出诊断包失败: {error}', { error: String(err) }))
     } finally {
       setExportingDiag(false)
     }
@@ -385,6 +421,7 @@ export default function Settings() {
       return
     }
     setSavingDouyinCookie(true)
+    armCookieSaveTimeout()
     send('save_douyin_cookies', { cookies: douyinCookieText })
   }
 
@@ -394,6 +431,7 @@ export default function Settings() {
       return
     }
     setSavingBilibiliCookie(true)
+    armCookieSaveTimeout()
     send('save_bilibili_cookies', { cookies: bilibiliCookieText })
   }
 
@@ -403,6 +441,7 @@ export default function Settings() {
       return
     }
     setSavingHuyaCookie(true)
+    armCookieSaveTimeout()
     send('save_huya_cookies', { cookies: huyaCookieText })
   }
 
@@ -414,6 +453,44 @@ export default function Settings() {
     const result = await window.electronAPI?.openLogFolder?.()
     if (result && !result.success) {
       message.error(result.error || t('无法打开日志目录'))
+    }
+  }
+
+  /**
+   * 依赖安装镜像：持久化在主进程（app-settings.json），因为只有主进程
+   * 能把它变成安装子进程的 `LSC_PIP_INDEX_URL`。
+   */
+  const handlePipIndexChange = (value: string) => {
+    const next = value as PipIndexPreset
+    setPipIndex(next)
+    window.app?.updateAppSettings?.({ pipIndex: next })
+      .then((s) => { if (s) setPipIndex((s.pipIndex || '') as PipIndexPreset) })
+      .catch((e: unknown) => {
+        console.error('[Settings] updateAppSettings failed:', e)
+        message.error(t('依赖安装镜像保存失败'))
+      })
+  }
+
+  // 启动页承诺「缺少的 OCR / AI 分析依赖可稍后在设置中重试安装」，这里是那个入口。
+  const handleInstallDependencies = async () => {
+    const api = window.electronAPI?.installDependencies
+    if (!api) {
+      message.info(t('请在 Electron 桌面版中安装依赖'))
+      return
+    }
+    setInstallingDeps(true)
+    try {
+      const result = await api({ includeAi: true })
+      if (result?.success) {
+        message.success(t('OCR / AI 依赖已安装，请重新连接直播间后生效'), 4)
+        send('check_dependencies', {})
+      } else {
+        message.error(result?.error || t('依赖安装失败，请检查网络后重试'))
+      }
+    } catch (err) {
+      message.error(t('依赖安装失败: {error}', { error: String(err) }))
+    } finally {
+      setInstallingDeps(false)
     }
   }
 
@@ -623,6 +700,43 @@ export default function Settings() {
                 version={dependencyStatus?.python.version}
                 path={dependencyStatus?.python.path}
               />
+            </SettingsRow>
+            <SettingsRow
+              label={t('依赖安装镜像')}
+              description={t('安装 Python 依赖时使用的软件源，国内网络可改用镜像加速')}
+            >
+              <Select
+                size="small"
+                style={SELECT_W}
+                value={pipIndex}
+                onChange={handlePipIndexChange}
+                options={[
+                  { value: '', label: t('自动（官方/系统配置）') },
+                  { value: 'tsinghua', label: t('清华镜像') },
+                  { value: 'aliyun', label: t('阿里云镜像') },
+                  { value: 'ustc', label: t('中科大镜像') },
+                ]}
+              />
+            </SettingsRow>
+            <SettingsRow
+              label={t('OCR / AI 分析依赖')}
+              description={t('启动页提示可稍后在设置中重试安装的就是这两类可选组件')}
+            >
+              <Tooltip
+                title={bundledRuntime
+                  ? t('自包含离线安装包已内置全部运行组件，无需在此安装')
+                  : t('重新安装可选的 OCR 文字识别与 AI 分析组件')}
+              >
+                <Button
+                  size="small"
+                  icon={<DownloadOutlined />}
+                  loading={installingDeps}
+                  disabled={bundledRuntime}
+                  onClick={handleInstallDependencies}
+                >
+                  {t('安装 / 修复 OCR·AI 依赖')}
+                </Button>
+              </Tooltip>
             </SettingsRow>
           </SettingsSection>
 
@@ -1038,19 +1152,7 @@ export default function Settings() {
             </SettingsRow>
             <SettingsRow label={t('在线更新')}>
               <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 6 }}>
-                {isStoreBuild ? (
-                  <>
-                    <span style={{ fontSize: 12, color: 'var(--text-tertiary)' }}>{t('请通过 Microsoft Store 更新')}</span>
-                    <Button
-                      size="small"
-                      disabled
-                      title={t('请通过 Microsoft Store 更新')}
-                    >
-                      {t('前往下载')}
-                    </Button>
-                  </>
-                ) : (
-                  <>
+                <>
                     {updateStatus?.type === 'checking' && (
                       <span style={{ fontSize: 12, color: 'var(--text-tertiary)' }}>{t('正在检查更新...')}</span>
                     )}
@@ -1094,8 +1196,7 @@ export default function Settings() {
                     <Button onClick={() => { void handleCheckUpdate() }} loading={updateStatus?.type === 'checking'}>
                       {t('检查更新')}
                     </Button>
-                  </>
-                )}
+                </>
               </div>
             </SettingsRow>
             <SettingsRow label={t('诊断包')} description={t('导出脱敏日志与设置快照（不含 Cookie/Token）')}>

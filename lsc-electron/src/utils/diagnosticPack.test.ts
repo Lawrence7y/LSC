@@ -70,11 +70,10 @@ describe('tailLines / sanitizeLogTail', () => {
 })
 
 describe('buildManifest', () => {
-  it('带上 version / platform / windowsStore', () => {
-    const m = buildManifest({ version: '1.0.17', platform: 'win32', windowsStore: true })
+  it('带上 version / platform', () => {
+    const m = buildManifest({ version: '1.0.17', platform: 'win32' })
     expect(m.version).toBe('1.0.17')
     expect(m.platform).toBe('win32')
-    expect(m.windowsStore).toBe(true)
     expect(m.generatedAt).toBeTruthy()
   })
 })
@@ -82,7 +81,7 @@ describe('buildManifest', () => {
 describe('buildZipStore / buildDiagnosticEntries', () => {
   it('zip 含 manifest、脱敏设置与日志尾部，且无 Cookie/Token 原文', () => {
     const entries = buildDiagnosticEntries({
-      manifest: buildManifest({ version: '1.0.17', platform: 'win32', windowsStore: true }),
+      manifest: buildManifest({ version: '1.0.17', platform: 'win32' }),
       settingsSnapshot: { cookie: 'SESSDATA=topsecret', theme: 'dark' },
       logs: [{ name: 'debug.log', content: 'ok\ntoken=bottomsecret' }],
     })
@@ -102,6 +101,6 @@ describe('buildZipStore / buildDiagnosticEntries', () => {
     expect(asText).not.toContain('topsecret')
     expect(asText).not.toContain('bottomsecret')
     expect(asText).toContain('manifest.json')
-    expect(asText).toContain('windowsStore')
+    expect(asText).not.toContain('windowsStore')
   })
 })

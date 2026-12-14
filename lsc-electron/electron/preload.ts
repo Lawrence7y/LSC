@@ -12,6 +12,20 @@ export interface AppAPI {
   getAutoLaunch(): Promise<boolean>
   setMinimizeToTray(enabled: boolean): Promise<void>
   getMinimizeToTray(): Promise<boolean>
+  /** 主进程持久化的完整应用设置（含 pipIndex 这类只能主进程生效的配置） */
+  getAppSettings(): Promise<{
+    autoLaunch: boolean
+    minimizeToTray: boolean
+    locale: string
+    pipIndex: '' | 'tsinghua' | 'aliyun' | 'ustc'
+  }>
+  /** 局部更新（目前只接受 pipIndex） */
+  updateAppSettings(patch: { pipIndex?: '' | 'tsinghua' | 'aliyun' | 'ustc' }): Promise<{
+    autoLaunch: boolean
+    minimizeToTray: boolean
+    locale: string
+    pipIndex: '' | 'tsinghua' | 'aliyun' | 'ustc'
+  }>
   // 设置变化时主进程通知前端（用于启动时从主进程读取持久化值）
   onAppSettingsChange(callback: (settings: { autoLaunch: boolean; minimizeToTray: boolean }) => void): void
 }
@@ -26,7 +40,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // 系统相关
   getAppVersion: () => ipcRenderer.invoke('get-app-version'),
   getPlatform: () => process.platform,
-  isStoreBuild: () => process.windowsStore === true,
   getBackendWsUrl: () => ipcRenderer.invoke('get-backend-ws-url'),
   getBackendWsToken: () => ipcRenderer.invoke('get-backend-ws-token'),
   onBackendReady: (callback: (payload: { url: string }) => void) => {
@@ -114,6 +127,17 @@ contextBridge.exposeInMainWorld('electronAPI', {
     }
     _backendErrorWrappers.clear()
   },
+  // 后端进程意外退出（主进程在 handleBackendGone 里立即推送）：
+  // 只靠 WS 心跳超时要等约 3.5 分钟，期间 UI 仍显示「已连接」。
+  onBackendExited: (callback: (payload: {
+    code?: number | null
+    signal?: string | null
+    error?: string | null
+  }) => void) => {
+    const wrapper = (_event: any, payload: any) => callback(payload || {})
+    ipcRenderer.on('backend-exited', wrapper)
+    return () => ipcRenderer.removeListener('backend-exited', wrapper)
+  },
 
   // 日志查看
   readLogFile: (opts: { file: string; lines?: number }) =>
@@ -184,6 +208,9 @@ contextBridge.exposeInMainWorld('app', {
     await ipcRenderer.invoke('app:set-minimize-to-tray', enabled)
   },
   getMinimizeToTray: () => ipcRenderer.invoke('app:get-minimize-to-tray'),
+  getAppSettings: () => ipcRenderer.invoke('app:get-settings'),
+  updateAppSettings: (patch: { pipIndex?: '' | 'tsinghua' | 'aliyun' | 'ustc' }) =>
+    ipcRenderer.invoke('app:update-settings', patch),
   removeAppSettingsChangeListeners: () => {
     if (_appSettingsWrapper) {
       ipcRenderer.removeListener('app:settings-changed', _appSettingsWrapper)
