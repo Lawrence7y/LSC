@@ -10,7 +10,7 @@
 
 面向电竞 / 多视角直播场景：支持 **12 路并发录制**、**4 路并发预览**、墙钟精确切片、音频互相关多视角对齐，以及无畏契约（Valorant）等场景的 **AI 持续高光分析**，可一键生成剪映草稿继续精剪。
 
-📦 下载安装包：[GitHub Releases](https://github.com/Lawrence7y/LSC/releases) · 📖 隐私说明：[PRIVACY.md](./PRIVACY.md)
+📦 下载安装包：[GitHub Releases](https://github.com/Lawrence7y/LSC/releases) · 🪶 已有录像回放？试试轻量版 [LSC Lite](https://github.com/Lawrence7y/lsc-lite) · 📖 隐私说明：[PRIVACY.md](./PRIVACY.md)
 
 <details>
 <summary>📑 目录</summary>
@@ -18,6 +18,7 @@
 - [界面预览](#-界面预览)
 - [项目状态](#-项目状态2026-12-14)
 - [特性总览](#-特性总览)
+- [轻量分支：LSC Lite（录像回放专用）](#-轻量分支lsc-lite录像回放专用)
 - [系统要求](#-系统要求)
 - [快速开始](#-快速开始)
 - [使用指南](#-使用指南)
@@ -103,6 +104,23 @@
 | 📱 **竖屏导出** | 9:16 letterbox 等比缩放 + 补黑边，保留完整画面 |
 | 🌐 **多平台支持** | 抖音 / B站 / 虎牙 / 斗鱼 / 快手 / 小红书 / 微博 / 直链 / 通用页面 |
 | 🔐 **本地优先** | 无账户、无遥测，所有数据本地存储，敏感信息自动脱敏 |
+
+---
+
+## 🪶 轻量分支：LSC Lite（录像回放专用）
+
+如果你的素材是**已经录制好的本地直播回放视频**，不需要直播拉流、实时录制与多路预览，可以直接使用本项目抽离出的轻量分支 —— **[LSC Lite (`Lawrence7y/lsc-lite`)](https://github.com/Lawrence7y/lsc-lite)**：
+
+- **只保留录像后处理核心**：多视角音频互相关对齐（`align`）+ 视觉分段跳变修正（`probe-lag`）、Valorant AI 高光分析（`analyze`）与 `REPLAY` 回放自动扣除（`trim`）、多视角同步切片导出（`export`），以及一键生成**剪映多轨同步草稿**（`draft`）。
+- **无 Electron、更轻更快**：提供 **PySide6 桌面界面**、**本地 Web UI** 与 **CLI** 三种形态；同样提供 Inno Setup 6 全离线自包含安装包（~210 MB，零联网、免管理员权限）。
+
+| 对比维度 | LSC 完整版（本仓库） | [LSC Lite](https://github.com/Lawrence7y/lsc-lite) |
+| :--- | :--- | :--- |
+| 适用场景 | **直播中**多路实时录制 + 同步预览 + 边录边切 | **已有录像回放**的离线对齐 + 智能切片 + 剪映草稿 |
+| 界面形态 | Electron + React 多房间工作台 | PySide6 桌面界面 + 本地 Web UI + CLI |
+| 离线安装包 | ~293 MB（[Releases](https://github.com/Lawrence7y/LSC/releases)） | ~210 MB（[Releases](https://github.com/Lawrence7y/lsc-lite/releases)） |
+| 直播拉流 / 录制 / MSE 预览 | ✅ 支持（最多 12 路录 / 4 路看） | ❌ 不包含（纯本地文件处理） |
+| 多视角对齐 / Valorant AI / 同步导出 / 剪映草稿 | ✅ 支持 | ✅ 支持 |
 
 ---
 
