@@ -1,10 +1,34 @@
-# Live Stream Clipper（LSC）
+<div align="center">
 
-在 Windows 上同时录制多路直播，选中一段精彩回合，就能从各个视角导出对应的片段。
+# 🎬 Live Stream Clipper（LSC 直播切片）
 
-[**从 Microsoft Store 安装**](https://apps.microsoft.com/detail/9NQWM5KPRWF1) · [下载离线安装包](https://github.com/Lawrence7y/LSC/releases/latest) · [操作指南](#-使用指南) · [隐私说明](./PRIVACY.md)
+**在 Windows 上同时录制多路直播，自动对齐跨视角时间差，选中精彩回合即可从各视角批量导出切片或剪映草稿。**
 
-适用于 Windows 10 / 11 x64。最多同时录制 **12 路**、预览 **4 路**，实际负载取决于码率、编码方式和硬件。
+<br>
+
+<a href="https://apps.microsoft.com/detail/9NQWM5KPRWF1?mode=direct">
+  <img src="https://get.microsoft.com/images/zh-cn%20dark.svg" width="200" alt="从 Microsoft Store 下载 Live Stream Clipper"/>
+</a>
+
+<br>
+
+[![CI](https://github.com/Lawrence7y/LSC/actions/workflows/ci.yml/badge.svg)](https://github.com/Lawrence7y/LSC/actions/workflows/ci.yml)
+[![Core Guard](https://github.com/Lawrence7y/LSC/actions/workflows/core-guard.yml/badge.svg)](https://github.com/Lawrence7y/LSC/actions/workflows/core-guard.yml)
+[![Microsoft Store](https://img.shields.io/badge/Microsoft%20Store-5.0★%20·%20153%20Installs-0078D4?style=flat-square&logo=microsoft&logoColor=white)](https://apps.microsoft.com/detail/9NQWM5KPRWF1)
+[![Version](https://img.shields.io/badge/Version-v1.5.3-31B3AE?style=flat-square)](https://github.com/Lawrence7y/LSC/releases/latest)
+[![Platform](https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-0078D4?style=flat-square&logo=windows11&logoColor=white)](#-系统要求)
+[![Frontend](https://img.shields.io/badge/Frontend-Electron%20%2B%20React%20%2B%20TS-61DAFB?style=flat-square&logo=electron&logoColor=white)](#-技术架构)
+[![Backend](https://img.shields.io/badge/Backend-Python%20%2B%20FFmpeg-3776AB?style=flat-square&logo=python&logoColor=white)](#-技术架构)
+[![License](https://img.shields.io/badge/License-GPL%20v2-3B82F6?style=flat-square)](#-隐私与许可)
+[![Stars](https://img.shields.io/github/stars/Lawrence7y/LSC?style=flat-square&color=f5c518)](https://github.com/Lawrence7y/LSC/stargazers)
+
+[**从 Microsoft Store 安装**](https://apps.microsoft.com/detail/9NQWM5KPRWF1) · [下载离线安装包](https://github.com/Lawrence7y/LSC/releases/latest) · [产品取舍](#为什么这样设计产品取舍与分发验证) · [操作指南](#-使用指南) · [隐私说明](./PRIVACY.md)
+
+</div>
+
+---
+
+适用于 Windows 10 / 11 x64。最多同时录制 **12 路**、低延迟预览 **4 路**（实际负载取决于码率、编码方式与硬件）。
 
 ## 一个回合，四路视角
 
@@ -33,6 +57,14 @@
 4. **确认后导出**。自动识别的回合默认待确认。微调边界后，批量导出视频或生成剪映草稿继续剪辑。
 
 ![多房间工作台](./docs/images/lsc-v3-workbench.png)
+
+## 为什么这样设计（产品取舍与分发验证）
+
+- **架构重构**：早期 PySide6 原型在多路视频时间轴交互与视觉表达上受限，重构为 **Electron + React + TypeScript + Python** 三层分离架构，支撑 12 路录制与 4 路 MSE 低延迟预览。
+- **克制的 AI 落地路线**：放弃高延迟、高成本且易幻觉的“多模态大模型逐帧看直播找高光”方案，改用 **音频 FFT 互相关对齐（亚毫秒级） + 轻量 OCR 权威锚点 + 人工待确认队列（Human-in-the-loop）**，在普通消费级 PC 上即可稳定跑通并支持人工低成本纠错。
+- **分发转化闭环与商店表现**（2026-08-24 上架至 2026-12，Partner Center 后台实测）：
+  - 针对早期在线安装器受网络波动导致安装失败的痛点，v1.5.3 改版为 **Inno Setup 6 全离线自包含安装包**（零联网、免提权），并按微软商店 10.2.5 政策裁剪恢复商店渠道；
+  - Microsoft Store 累计获得 **21.5K** 页面曝光、**153** 次安装，覆盖美/印/中/英/俄等多国市场；近 30 天安装成功率由 **98.71% 提至 100%**，转化率由 **0.72% 提至 2.50%**（峰值周单周 90 次安装、转化率 **6.89%**），近 30 天 **0 挂起**、商店评分 **5.0**。
 
 <details>
 <summary>📑 目录</summary>
