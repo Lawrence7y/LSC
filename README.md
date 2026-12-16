@@ -1,16 +1,10 @@
-# 🎬 Live Stream Clipper (LSC 直播切片)
+# Live Stream Clipper（LSC）
 
-> 多直播间**录制 + 切片**一体化工具 —— 同时录制多视角直播，跨房间同步预览，一键标记、对齐、批量导出精彩片段。
+在 Windows 上同时录制多路直播，选中一段精彩回合，就能从各个视角导出对应的片段。
 
-![version](https://img.shields.io/badge/version-1.5.3-31B3AE)
-![platform](https://img.shields.io/badge/platform-Windows%2010%2F11-0078D6)
-![license](https://img.shields.io/badge/license-GPL%20v2-blue)
-![frontend](https://img.shields.io/badge/frontend-Electron%20%2B%20React%20%2B%20TypeScript-61DAFB)
-![backend](https://img.shields.io/badge/backend-Python%20%2B%20FFmpeg-3776AB)
+[**从 Microsoft Store 安装**](https://apps.microsoft.com/detail/9NQWM5KPRWF1) · [下载离线安装包](https://github.com/Lawrence7y/LSC/releases/latest) · [操作指南](#-使用指南) · [隐私说明](./PRIVACY.md)
 
-面向电竞 / 多视角直播场景：支持 **12 路并发录制**、**4 路并发预览**、墙钟精确切片、音频互相关多视角对齐，以及无畏契约（Valorant）等场景的 **AI 持续高光分析**，可一键生成剪映草稿继续精剪。
-
-📦 下载安装包：[GitHub Releases](https://github.com/Lawrence7y/LSC/releases) · 🏪 [Microsoft Store](https://apps.microsoft.com/detail/9NQWM5KPRWF1) · 🪶 已有录像回放？轻量版 **LSC Lite** 即将开源 · 📖 隐私说明：[PRIVACY.md](./PRIVACY.md)
+适用于 Windows 10 / 11 x64。最多同时录制 **12 路**、预览 **4 路**，实际负载取决于码率、编码方式和硬件。
 
 ## 一个回合，四路视角
 
@@ -31,6 +25,15 @@
 
 </details>
 
+## 第一次剪辑
+
+1. **添加直播间**。粘贴链接，选择画质，开启预览和录制。
+2. **对齐视角**。不同直播间往往有延迟。选择「一键对齐」，LSC 会比较约 8 秒的音频，估算时间差。各路音频差异较大时，请先核对画面。
+3. **选择片段**。按 `i` 和 `o` 标记起止点。《无畏契约》录像还可以通过 OCR 读取计分板和计时器，在主视角识别回合，再同步到其他视角。
+4. **确认后导出**。自动识别的回合默认待确认。微调边界后，批量导出视频或生成剪映草稿继续剪辑。
+
+![多房间工作台](./docs/images/lsc-v3-workbench.png)
+
 <details>
 <summary>📑 目录</summary>
 
@@ -44,7 +47,7 @@
 - [使用指南](#-使用指南)
 - [核心功能详解](#-核心功能详解)
 - [技术架构](#-技术架构)
-- [配置与数据](#️-配置与数据)
+- [配置与数据](#-配置与数据)
 - [构建打包](#-构建打包)
 - [版本历史](#-版本历史)
 - [常见问题](#-常见问题)
@@ -53,15 +56,10 @@
 
 </details>
 
----
+<details>
+<summary>录制、设置和全屏预览截图</summary>
 
 ## 📸 界面预览
-
-### 多房间工作台
-
-左侧房间列表（连接 / 录制 / 删除）、顶部批量操作（全选 / 一键对齐 / 批量录制）、右侧切片列表与添加直播间面板、底部同步时间线：
-
-![多房间工作台](./docs/images/lsc-v3-workbench.png)
 
 ### 录制中状态
 
@@ -81,7 +79,10 @@
 
 ![全屏预览](./docs/images/lsc-v3-preview.jpg)
 
----
+</details>
+
+<details>
+<summary>版本验证与测试环境</summary>
 
 ## 📊 项目状态（2026-12-14）
 
@@ -100,6 +101,8 @@
 - **安装包全面升级为 Inno Setup 6 全离线自包含版**：内置嵌入式 Python 3.12、全部核心与 AI/OCR 依赖（单版 `opencv-python-headless` + DirectML）、FFmpeg/FFprobe 与 VC++ 运行库；安装阶段零联网、免 UAC、自动关闭旧实例（NSIS 已下线）。同时**重新启用 Microsoft Store（MSIX/AppX）渠道**：商店版 1.5.3 与 `.exe` 同源于 `release\win-unpacked`，包内额外剔除 `uv` 与运行时依赖安装器以符合商店政策 10.2.5。
 - **彻底解决用户侧依赖安装失败与最后一公里问题**：修复简体中文 Windows PowerShell 5.1 解析无 BOM 脚本报错、消除 `opencv-python` 双版本混合覆盖（安装包瘦身 ~40 MB）、隔离 `uv` 缓存与临时目录、新增打包后产物隔离校验 `verify-artifact.mjs`、接线设置页国内镜像与依赖修复入口，并修复后端崩溃即时感知、加房验证超时保护、打开文件错误提示与剪映草稿门禁一致性。
 
+</details>
+
 ## 💻 系统要求
 
 | 项 | 要求 |
@@ -109,6 +112,9 @@
 | 源码开发 | Python 3.10–3.12、Node.js 18+、FFmpeg（PATH 中） |
 | 硬件 | 录制/预览为 CPU 或 GPU 编码均可；AI 分析推荐支持 DirectML 的 GPU（无则自动降级 CPU） |
 | 磁盘 | 按 12 路 `copy` 录制估算，每路约 0.5–2 GB/小时，请预留足够空间 |
+
+<details>
+<summary>功能对比与轻量版说明</summary>
 
 ## ✨ 特性总览
 
@@ -144,17 +150,22 @@
 
 ---
 
+</details>
+
 ## 🚀 快速开始
 
 ### 方式一：安装包（推荐）
 
-- **下载**：从 [Releases](https://github.com/Lawrence7y/LSC/releases) 下载 `LSC 直播切片系统 Setup x.y.z.exe`（Inno Setup 6 自包含安装包）。
+- **下载**：从 [Releases](https://github.com/Lawrence7y/LSC/releases) 下载对应版本的 EXE，例如 `LSC.Setup.1.5.3.exe`（Inno Setup 6 自包含安装包）。
 - **Microsoft Store**：[Live Stream Clipper](https://apps.microsoft.com/detail/9NQWM5KPRWF1) —— 商店版（MSIX）与 `.exe` 同一份自包含载荷，装完即用；包内不含 `uv` 与运行时依赖安装器（商店政策要求）。商店版本号跟随 Releases 发布，若商店显示版本较低，以 Releases 为准。
 - **侧载商店包**（不想走商店时）：下载 [`LiveStreamClipper-1.5.3.appx`](https://github.com/Lawrence7y/LSC/releases/download/v1.5.3/LiveStreamClipper-1.5.3.appx)（373 MB）与签名公钥 [`LSC-Store-SelfSigned.cer`](https://github.com/Lawrence7y/LSC/releases/download/v1.5.3/LSC-Store-SelfSigned.cer)，管理员 PowerShell 先 `Import-Certificate -FilePath .\LSC-Store-SelfSigned.cer -CertStoreLocation Cert:\LocalMachine\Root` 再 `Add-AppxPackage -Path .\LiveStreamClipper-1.5.3.appx`。
 - **一次装完，安装阶段不联网**：包内已内置嵌入式 Python 3.12、全部核心与 AI/OCR 依赖（含 DirectML）、FFmpeg/FFprobe、VC++ 运行库 —— 既不需要预装 Python，也不需要联网拉依赖。
 - **不需要管理员权限**：默认装到用户目录（`%LOCALAPPDATA%\Programs`），不弹 UAC；需要装到 Program Files 可在向导里选择“为所有用户安装”。
 
 无论哪种方式，首次启动均可直接使用；若机器不支持 DirectML（如虚拟机），AI 分析自动降级 CPU，不影响录制。
+
+<details>
+<summary>开发环境与测试命令</summary>
 
 ### 方式二：开发模式
 
@@ -194,6 +205,11 @@ cd lsc-electron && npx tsc --noEmit   # TypeScript 类型检查
 
 ---
 
+</details>
+
+<details>
+<summary>使用指南与快捷键</summary>
+
 ## 🧭 使用指南
 
 ### 新手四步（应用内有引导）
@@ -231,6 +247,11 @@ cd lsc-electron && npx tsc --noEmit   # TypeScript 类型检查
 ```
 
 ---
+
+</details>
+
+<details>
+<summary>录制、预览、对齐与识别原理</summary>
 
 ## 🛠 核心功能详解
 
@@ -289,6 +310,11 @@ cd lsc-electron && npx tsc --noEmit   # TypeScript 类型检查
 解析缓存：成功 30s / 失败 10s，防止高频轮询触发平台熔断。
 
 ---
+
+</details>
+
+<details>
+<summary>技术架构、配置和打包</summary>
 
 ## 🏗 技术架构
 
@@ -398,6 +424,11 @@ npm run verify-bundle    # 缺 python/uv/numpy/ffmpeg 直接失败，避免产�
 
 ---
 
+</details>
+
+<details>
+<summary>查看版本历史</summary>
+
 ## 📜 版本历史
 
 ### v1.5.3（2026-12-14）
@@ -481,6 +512,8 @@ npm run verify-bundle    # 缺 python/uv/numpy/ffmpeg 直接失败，避免产�
 完整更新说明见 [CHANGELOG.md](./CHANGELOG.md)。
 
 ---
+
+</details>
 
 ## ❓ 常见问题
 
