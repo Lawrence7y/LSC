@@ -18,9 +18,13 @@ from lsc.platforms.cookie_helper import (
     get_bilibili_cookie_status,
     get_douyin_cookie_status,
     get_huya_cookie_status,
+    get_kick_cookie_status,
+    get_twitch_cookie_status,
     save_bilibili_cookies_from_text,
     save_douyin_cookies_from_text,
     save_huya_cookies_from_text,
+    save_kick_cookies_from_text,
+    save_twitch_cookies_from_text,
 )
 from lsc.platforms.credentials import get_default_credential_provider
 from lsc.platforms.redaction import redact_text
@@ -51,8 +55,69 @@ def _credential_liveness(platform: str, log: logging.Logger) -> dict[str, Any]:
 
 
 def register_credential_handlers(server: Any, *, log: logging.Logger) -> None:
-    """注册 6 条平台凭证路由。`log` 由 room_handler 注入，日志归属与级别不变。"""
+    """注册平台凭证路由。`log` 由 room_handler 注入，日志归属与级别不变。"""
     _log = log
+
+    def _register_overseas_cookie_routes(
+        platform: str,
+        label: str,
+        get_status_fn: Any,
+        save_fn: Any,
+    ) -> None:
+        @server.on(f'get_{platform}_cookie_status')
+        async def handle_get_status(data: Any) -> dict[str, Any]:
+            try:
+                return {
+                    'success': True,
+                    **get_status_fn(),
+                    **_credential_liveness(platform, _log),
+                }
+            except Exception as exc:
+                _log.warning("get_%s_cookie_status failed: %s", platform, redact_text(exc))
+                return {'success': False, 'error': redact_text(exc), 'configured': False, 'count': 0}
+
+        @server.on(f'save_{platform}_cookies')
+        async def handle_save(data: Any) -> dict[str, Any]:
+            raw = ''
+            if isinstance(data, dict):
+                raw = str(data.get('cookies') or data.get('text') or '')
+            if not raw.strip():
+                return {'success': False, 'error': '请粘贴 Cookie 内容'}
+            _MAX_COOKIE_BYTES = 1 * 1024 * 1024  # 1 MB
+            if len(raw) > _MAX_COOKIE_BYTES:
+                _log.warning("%s Cookie 输入过大: %d bytes (limit %d)", label, len(raw), _MAX_COOKIE_BYTES)
+                return {'success': False, 'error': f'Cookie 内容过大（{len(raw)} 字节），请检查输入'}
+            try:
+                status = save_fn(raw)
+                _log.info("%s Cookie 已保存: count=%s", label, status.get('count'))
+                credential_status = ''
+                try:
+                    credential_status = get_default_credential_provider().refresh(
+                        platform
+                    ).status.value
+                except Exception as exc:
+                    _log.warning(
+                        "refresh %s credential state failed: %s",
+                        platform,
+                        redact_text(exc),
+                    )
+                return {
+                    'success': True,
+                    **status,
+                    'credential_status': credential_status or 'INVALID',
+                }
+            except (ValueError, json.JSONDecodeError) as exc:
+                return {'success': False, 'error': redact_text(exc)}
+            except OSError as exc:
+                _log.error("保存 %s Cookie 失败: %s", label, redact_text(exc))
+                return {'success': False, 'error': humanize_error(str(exc))}
+
+    _register_overseas_cookie_routes(
+        'twitch', 'Twitch', get_twitch_cookie_status, save_twitch_cookies_from_text
+    )
+    _register_overseas_cookie_routes(
+        'kick', 'Kick', get_kick_cookie_status, save_kick_cookies_from_text
+    )
 
     @server.on('get_douyin_cookie_status')
     async def handle_get_douyin_cookie_status(data: Any) -> dict[str, Any]:

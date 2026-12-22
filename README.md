@@ -15,7 +15,7 @@
 [![CI](https://github.com/Lawrence7y/LSC/actions/workflows/ci.yml/badge.svg)](https://github.com/Lawrence7y/LSC/actions/workflows/ci.yml)
 [![Core Guard](https://github.com/Lawrence7y/LSC/actions/workflows/core-guard.yml/badge.svg)](https://github.com/Lawrence7y/LSC/actions/workflows/core-guard.yml)
 [![Microsoft Store](https://img.shields.io/badge/Microsoft%20Store-5.0★%20·%20153%20Installs-0078D4?style=flat-square&logo=microsoft&logoColor=white)](https://apps.microsoft.com/detail/9NQWM5KPRWF1)
-[![Version](https://img.shields.io/badge/Version-v1.5.3-31B3AE?style=flat-square)](https://github.com/Lawrence7y/LSC/releases/latest)
+[![Version](https://img.shields.io/badge/Version-v1.6.0-31B3AE?style=flat-square)](https://github.com/Lawrence7y/LSC/releases/latest)
 [![Platform](https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-0078D4?style=flat-square&logo=windows11&logoColor=white)](#-系统要求)
 [![Frontend](https://img.shields.io/badge/Frontend-Electron%20%2B%20React%20%2B%20TS-61DAFB?style=flat-square&logo=electron&logoColor=white)](#-技术架构)
 [![Backend](https://img.shields.io/badge/Backend-Python%20%2B%20FFmpeg-3776AB?style=flat-square&logo=python&logoColor=white)](#-技术架构)
@@ -128,7 +128,11 @@
 | 静态检查（ruff / mypy） | 全通过 / 105 文件无错 |
 | 自包含离线安装包（Inno Setup 6） | **~293 MB**，安装期零联网、免管理员权限；剥离宿主 `PATH` 隔离环境下实测录制（16.44s H.264+AAC）、MSE 预览、8s 双房音频对齐（误差 <1ms）、copy / 9:16 竖屏导出、剪映草稿、RapidOCR 与 DirectML ONNX 推理全通过 |
 
-最近一轮升级（v1.5.3）：
+最近一轮升级（v1.6.0）：
+
+- **新增海外平台支持：Twitch、Kick**（直播链接直接解析与预览/录制/切片；设置页置顶新增 Twitch / Kick Cookie 入口）；同步更新首次使用引导（可随时从「设置 › 关于与更新 › 查看新手引导」重看），并统一全应用图标（窗口 / 系统托盘 / 托盘菜单 / 商店磁贴 / 任务栏为同一标识）。
+
+上一轮升级（v1.5.3）：
 
 - **安装包全面升级为 Inno Setup 6 全离线自包含版**：内置嵌入式 Python 3.12、全部核心与 AI/OCR 依赖（单版 `opencv-python-headless` + DirectML）、FFmpeg/FFprobe 与 VC++ 运行库；安装阶段零联网、免 UAC、自动关闭旧实例（NSIS 已下线）。同时**重新启用 Microsoft Store（MSIX/AppX）渠道**：商店版 1.5.3 与 `.exe` 同源于 `release\win-unpacked`，包内额外剔除 `uv` 与运行时依赖安装器以符合商店政策 10.2.5。
 - **彻底解决用户侧依赖安装失败与最后一公里问题**：修复简体中文 Windows PowerShell 5.1 解析无 BOM 脚本报错、消除 `opencv-python` 双版本混合覆盖（安装包瘦身 ~40 MB）、隔离 `uv` 缓存与临时目录、新增打包后产物隔离校验 `verify-artifact.mjs`、接线设置页国内镜像与依赖修复入口，并修复后端崩溃即时感知、加房验证超时保护、打开文件错误提示与剪映草稿门禁一致性。
@@ -160,7 +164,7 @@
 | 🤖 **AI 持续高光分析** | Valorant 回合自动切割（OCR 权威边界），副房时间映射，人工确认后导出 |
 | ✂️ **剪映衔接** | 一键生成剪映草稿（.draft），无缝继续精剪 |
 | 📱 **竖屏导出** | 9:16 letterbox 等比缩放 + 补黑边，保留完整画面 |
-| 🌐 **多平台支持** | 抖音 / B站 / 虎牙 / 斗鱼 / 快手 / 小红书 / 微博 / 直链 / 通用页面 |
+| 🌐 **多平台支持** | 抖音 / B站 / 虎牙 / 斗鱼 / 快手 / 小红书 / 微博 / **Twitch / Kick** / 直链 / 通用页面 |
 | 🔐 **本地优先** | 无账户、无遥测，所有数据本地存储，敏感信息自动脱敏 |
 
 ---
@@ -188,9 +192,9 @@
 
 ### 方式一：安装包（推荐）
 
-- **下载**：从 [Releases](https://github.com/Lawrence7y/LSC/releases) 下载对应版本的 EXE，例如 `LSC.Setup.1.5.3.exe`（Inno Setup 6 自包含安装包）。
+- **下载**：从 [Releases](https://github.com/Lawrence7y/LSC/releases) 下载对应版本的 EXE，例如 `LSC 直播切片系统 Setup 1.6.0.exe`（Inno Setup 6 自包含安装包）。
 - **Microsoft Store**：[Live Stream Clipper](https://apps.microsoft.com/detail/9NQWM5KPRWF1) —— 商店版（MSIX）与 `.exe` 同一份自包含载荷，装完即用；包内不含 `uv` 与运行时依赖安装器（商店政策要求）。商店版本号跟随 Releases 发布，若商店显示版本较低，以 Releases 为准。
-- **侧载商店包**（不想走商店时）：下载 [`LiveStreamClipper-1.5.3.appx`](https://github.com/Lawrence7y/LSC/releases/download/v1.5.3/LiveStreamClipper-1.5.3.appx)（373 MB）与签名公钥 [`LSC-Store-SelfSigned.cer`](https://github.com/Lawrence7y/LSC/releases/download/v1.5.3/LSC-Store-SelfSigned.cer)，管理员 PowerShell 先 `Import-Certificate -FilePath .\LSC-Store-SelfSigned.cer -CertStoreLocation Cert:\LocalMachine\Root` 再 `Add-AppxPackage -Path .\LiveStreamClipper-1.5.3.appx`。
+- **侧载商店包**（不想走商店时）：下载 [`LiveStreamClipper-1.6.0.appx`](https://github.com/Lawrence7y/LSC/releases/download/v1.6.0/LiveStreamClipper-1.6.0.appx) 与签名公钥 [`LSC-Store-SelfSigned.cer`](https://github.com/Lawrence7y/LSC/releases/download/v1.6.0/LSC-Store-SelfSigned.cer)，管理员 PowerShell 先 `Import-Certificate -FilePath .\LSC-Store-SelfSigned.cer -CertStoreLocation Cert:\LocalMachine\Root` 再 `Add-AppxPackage -Path .\LiveStreamClipper-1.6.0.appx`。。
 - **一次装完，安装阶段不联网**：包内已内置嵌入式 Python 3.12、全部核心与 AI/OCR 依赖（含 DirectML）、FFmpeg/FFprobe、VC++ 运行库 —— 既不需要预装 Python，也不需要联网拉依赖。
 - **不需要管理员权限**：默认装到用户目录（`%LOCALAPPDATA%\Programs`），不弹 UAC；需要装到 Program Files 可在向导里选择“为所有用户安装”。
 
@@ -336,6 +340,8 @@ cd lsc-electron && npx tsc --noEmit   # TypeScript 类型检查
 | B站 | API 解析 + Cookie / BiliSession 鉴权 |
 | 虎牙 | 原始 JS 签名函数匹配生成流地址 |
 | 斗鱼 / 快手 / 小红书 / 微博 | 平台 API / 页面解析 |
+| Twitch | 公共 GQL 获取播放令牌 + usher HLS 主播放列表（`twitch.tv/<频道>`、`player.twitch.tv/?channel=<频道>`），支持画质档位映射；可选 Cookie（`auth-token`）提升订阅/受限画质可用性 |
+| Kick | 频道 API 解析 `playback_url`（`kick.com/<频道>`）；可选 Cookie |
 | 直链 | 直接媒体 URL |
 | 通用页面 | HTML `<video>` 标签兜底 |
 
@@ -462,6 +468,12 @@ npm run verify-bundle    # 缺 python/uv/numpy/ffmpeg 直接失败，避免产�
 <summary>查看版本历史</summary>
 
 ## 📜 版本历史
+
+### v1.6.0（2026-12-22）
+
+- **新增海外平台支持：Twitch、Kick**（频道链接解析、画质映射、可选 Cookie）
+- **首次使用引导更新**，并新增设置页「查看新手引导」入口
+- **图标统一**：窗口、系统托盘、托盘菜单、任务栏、商店磁贴统一为同一应用图标
 
 ### v1.5.3（2026-12-14）
 

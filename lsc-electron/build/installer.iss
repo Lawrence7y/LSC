@@ -23,7 +23,7 @@
 ; ==========================================================================
 
 #ifndef MyAppVersion
-  #define MyAppVersion "1.5.3"
+  #define MyAppVersion "1.6.0"
 #endif
 
 ; 安装包/快捷方式统一引用的可执行文件名（electron-builder productName 派生）。

@@ -14,6 +14,8 @@ from .cookie_helper import (
     get_bilibili_cookies,
     get_douyin_cookies,
     get_huya_cookies,
+    get_kick_cookies,
+    get_twitch_cookies,
 )
 from .diagnostics import note_degradation
 from .failure import FailureKind, normalize_failure_kind
@@ -149,6 +151,8 @@ class LegacyCredentialProvider:
         "bilibili": get_bilibili_cookies,
         "douyin": get_douyin_cookies,
         "huya": get_huya_cookies,
+        "twitch": get_twitch_cookies,
+        "kick": get_kick_cookies,
     }
 
     def __init__(self) -> None:

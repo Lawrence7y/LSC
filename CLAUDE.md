@@ -123,7 +123,7 @@
 
 ### 4.3 平台列表与错误码
 
-适配器：Direct / Douyin / Bilibili / Huya / Kuaishou / Douyu / Xiaohongshu / Weibo / GenericPage（兜底）。
+适配器：Direct / Twitch / Kick / Douyin / Bilibili / Huya / Kuaishou / Douyu / Xiaohongshu / Weibo / GenericPage（兜底）。
 
 **Legacy 错误码**：`unsupported_url` / `offline` / `restricted` / `parse_failed`。V2 管线（`config.py: platform_pipeline_v2_enabled`，默认 `False`）用 typed `FailureKind`，对外归一化为上述四类。
 
@@ -329,7 +329,7 @@ npm run build:inno                                # 只编 Inno Setup 安装包�
 
 链路：`prep-bundle.ps1` → `verify-bundle.mjs` → `tsc --noEmit`（renderer + Electron 主进程）→ `vite build` → `electron-builder --win dir` → `verify-artifact.mjs` → `build-inno.ps1`。
 
-**安装包 = Inno Setup 6 自包含离线包**（`build/installer.iss` + `scripts/build-inno.ps1`）：electron-builder 只产 `release/win-unpacked`，安装器载荷只有这一份目录（已含全部运行时），安装期不联网、不提权（`PrivilegesRequired=lowest`，默认用户级 Program Files）、不跑任何脚本；`CloseApplications=yes` 让占着 exe/dll 的旧实例先退出（否则就是「文件被占用，装不上」）。版本号只在 `package.json` 写一次（`/DMyAppVersion` 注入）。**没有 NSIS、没有 Microsoft Store（appx/MSIX）**（2026-12 决策）：旧 `installer.nsh` 在依赖安装失败时 `Abort` 整个安装，Store 包则与自包含口径冲突——两条链路连同 `build-msix.ps1`/`gen-appx-icons.*` 已删除，守卫拦住复活。
+**安装包 = Inno Setup 6 自包含离线包**（`build/installer.iss` + `scripts/build-inno.ps1`）：electron-builder 只产 `release/win-unpacked`，安装器载荷只有这一份目录（已含全部运行时），安装期不联网、不提权（`PrivilegesRequired=lowest`，默认用户级 Program Files）、不跑任何脚本；`CloseApplications=yes` 让占着 exe/dll 的旧实例先退出（否则就是「文件被占用，装不上」）。版本号只在 `package.json` 写一次（`/DMyAppVersion` 注入）。**NSIS 已下线**；**Microsoft Store（AppX）链路于 2026-12-14 恢复**：`build-msix.ps1` 从同一份 `release/win-unpacked` 显式构建并裁剪 `uv`/运行时依赖安装器（政策 10.2.5），默认与 CI 发布路径仍是 Inno Setup。守卫见 `tests/test_installer_pipeline_guards.py`。
 
 打包资源：`lsc/`/`python-backend/`/`scripts/` 入 `extraResources`；`.bundle/{python,uv,ffmpeg}` 与 `python-packages` 同样入包。其中 `scripts/` 是**显式白名单**（只含 `douyin_record.py`，抖音运行时兜底），其余开发脚本不进包；守卫 `tests/test_packaged_resources_guards.py`。
 **默认必须自包含**：electron-builder 对缺失的 `extraResources` 源目录只打警告就继续，所以「忘了 prep-bundle」会静默产出不含 Python/依赖的安装包，用户侧装完直接起不来。`npm run build|electron:build|release` 已内建 `verify-bundle` / `verify-artifact` / `build:inno`；CI 的 `release` job 同样跑全套再用 `gh release` 上传。守卫：`tests/test_installer_pipeline_guards.py`。

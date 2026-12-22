@@ -122,6 +122,12 @@ export default function Settings() {
     releaseUrl?: string
     releaseNotes?: string
   } | null>(null)
+  const [twitchCookieText, setTwitchCookieText] = useState('')
+  const [twitchCookieStatus, setTwitchCookieStatus] = useState<CookieStatus | null>(null)
+  const [savingTwitchCookie, setSavingTwitchCookie] = useState(false)
+  const [kickCookieText, setKickCookieText] = useState('')
+  const [kickCookieStatus, setKickCookieStatus] = useState<CookieStatus | null>(null)
+  const [savingKickCookie, setSavingKickCookie] = useState(false)
   const [douyinCookieText, setDouyinCookieText] = useState('')
   const [douyinCookieStatus, setDouyinCookieStatus] = useState<CookieStatus | null>(null)
   const [savingDouyinCookie, setSavingDouyinCookie] = useState(false)
@@ -155,6 +161,8 @@ export default function Settings() {
       send('get_settings', {})
       setCheckingDeps(true)
       send('check_dependencies', {})
+      send('get_twitch_cookie_status', {})
+      send('get_kick_cookie_status', {})
       send('get_douyin_cookie_status', {})
       send('get_bilibili_cookie_status', {})
       send('get_huya_cookie_status', {})
@@ -164,6 +172,42 @@ export default function Settings() {
 
   useEffect(() => {
     const unsubs = [
+      on('get_twitch_cookie_status_response', (data: CookieStatus & { success?: boolean; error?: string }) => {
+        if (data?.success === false && data.error) {
+          message.error(t('读取 Twitch Cookie 状态失败：{error}', { error: data.error }))
+          return
+        }
+        setTwitchCookieStatus(cookieStatusFrom(data))
+      }),
+      on('save_twitch_cookies_response', (data: CookieStatus & { success?: boolean; error?: string }) => {
+        clearCookieSaveTimeout()
+        setSavingTwitchCookie(false)
+        if (!data?.success) {
+          message.error(data?.error || t('保存 Twitch Cookie 失败'))
+          return
+        }
+        setTwitchCookieStatus(cookieStatusFrom(data))
+        setTwitchCookieText('')
+        message.success(t('Twitch Cookie 已保存（{count} 项），请重新连接直播间', { count: data.count || 0 }))
+      }),
+      on('get_kick_cookie_status_response', (data: CookieStatus & { success?: boolean; error?: string }) => {
+        if (data?.success === false && data.error) {
+          message.error(t('读取 Kick Cookie 状态失败：{error}', { error: data.error }))
+          return
+        }
+        setKickCookieStatus(cookieStatusFrom(data))
+      }),
+      on('save_kick_cookies_response', (data: CookieStatus & { success?: boolean; error?: string }) => {
+        clearCookieSaveTimeout()
+        setSavingKickCookie(false)
+        if (!data?.success) {
+          message.error(data?.error || t('保存 Kick Cookie 失败'))
+          return
+        }
+        setKickCookieStatus(cookieStatusFrom(data))
+        setKickCookieText('')
+        message.success(t('Kick Cookie 已保存（{count} 项），请重新连接直播间', { count: data.count || 0 }))
+      }),
       on('get_douyin_cookie_status_response', (data: CookieStatus & { success?: boolean; error?: string }) => {
         if (data?.success === false && data.error) {
           message.error(t('读取抖音 Cookie 状态失败：{error}', { error: data.error }))
@@ -413,6 +457,36 @@ export default function Settings() {
     } finally {
       setExportingDiag(false)
     }
+  }
+
+  const handleSaveTwitchCookies = () => {
+    if (!twitchCookieText.trim()) {
+      message.warning(t('请先粘贴 Cookie 内容'))
+      return
+    }
+    setSavingTwitchCookie(true)
+    armCookieSaveTimeout()
+    send('save_twitch_cookies', { cookies: twitchCookieText })
+  }
+
+  const handleSaveKickCookies = () => {
+    if (!kickCookieText.trim()) {
+      message.warning(t('请先粘贴 Cookie 内容'))
+      return
+    }
+    setSavingKickCookie(true)
+    armCookieSaveTimeout()
+    send('save_kick_cookies', { cookies: kickCookieText })
+  }
+
+  const handleOpenOnboarding = () => {
+    try {
+      localStorage.removeItem('lsc.onboarding.done')
+    } catch {
+      // 忽略持久化失败
+    }
+    useAppStore.getState().setSettingsDrawerOpen(false)
+    window.setTimeout(() => window.dispatchEvent(new CustomEvent('lsc:open-onboarding')), 0)
   }
 
   const handleSaveDouyinCookies = () => {
@@ -1044,6 +1118,62 @@ export default function Settings() {
               padding: 16,
               marginBottom: 16,
             }}>
+              <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-primary)', marginBottom: 8 }}>{t('Twitch Cookie')}</div>
+              <CookieStatusLine status={twitchCookieStatus} />
+              <Input.TextArea
+                value={twitchCookieText}
+                onChange={(e) => setTwitchCookieText(e.target.value)}
+                placeholder={t('支持 JSON 对象/数组，或 auth-token=...; 格式（可选，用于订阅/受限画质）')}
+                autoSize={{ minRows: 4, maxRows: 10 }}
+                style={{ marginBottom: 10 }}
+              />
+              <Button
+                type="primary"
+                size="small"
+                loading={savingTwitchCookie}
+                onClick={handleSaveTwitchCookies}
+                disabled={!isConnected}
+              >
+                {t('保存 Twitch Cookie')}
+              </Button>
+            </div>
+
+            <div style={{
+              background: 'var(--bg-secondary)',
+              border: '1px solid var(--border-default)',
+              borderRadius: 'var(--radius-md, 8px)',
+              overflow: 'hidden',
+              padding: 16,
+              marginBottom: 16,
+            }}>
+              <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-primary)', marginBottom: 8 }}>{t('Kick Cookie')}</div>
+              <CookieStatusLine status={kickCookieStatus} />
+              <Input.TextArea
+                value={kickCookieText}
+                onChange={(e) => setKickCookieText(e.target.value)}
+                placeholder={t('支持 JSON 对象/数组，或 name=value; 格式（可选）')}
+                autoSize={{ minRows: 4, maxRows: 10 }}
+                style={{ marginBottom: 10 }}
+              />
+              <Button
+                type="primary"
+                size="small"
+                loading={savingKickCookie}
+                onClick={handleSaveKickCookies}
+                disabled={!isConnected}
+              >
+                {t('保存 Kick Cookie')}
+              </Button>
+            </div>
+
+            <div style={{
+              background: 'var(--bg-secondary)',
+              border: '1px solid var(--border-default)',
+              borderRadius: 'var(--radius-md, 8px)',
+              overflow: 'hidden',
+              padding: 16,
+              marginBottom: 16,
+            }}>
               <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-primary)', marginBottom: 8 }}>{t('抖音 Cookie')}</div>
               <CookieStatusLine status={douyinCookieStatus} />
               <Input.TextArea
@@ -1198,6 +1328,11 @@ export default function Settings() {
                     </Button>
                 </>
               </div>
+            </SettingsRow>
+            <SettingsRow label={t('新手引导')} description={t('重新查看首次使用指引')}>
+              <Button size="small" onClick={handleOpenOnboarding}>
+                {t('查看新手引导')}
+              </Button>
             </SettingsRow>
             <SettingsRow label={t('诊断包')} description={t('导出脱敏日志与设置快照（不含 Cookie/Token）')}>
               <Button

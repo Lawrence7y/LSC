@@ -1,4 +1,4 @@
-"""B站/抖音/虎牙直播流 Cookie 认证支持。"""
+"""B站/抖音/虎牙/海外平台直播流 Cookie 认证支持。"""
 import ctypes
 import json
 import logging
@@ -7,6 +7,7 @@ import shutil
 import sqlite3
 import sys
 import tempfile
+from collections.abc import Callable
 
 from .redaction import redact_text
 
@@ -483,6 +484,85 @@ def get_huya_cookies() -> dict[str, str]:
     if not cookies:
         cookies = get_edge_cookies_for_domain("huya.com")
     return _sanitize_cookie_map(cookies)
+
+
+def _get_platform_cookies(platform: str, env_var: str) -> dict[str, str]:
+    """读取海外平台 Cookie：环境变量 JSON 优先，其次 ~/.lsc/cookies/<platform>.json。"""
+    env_cookies = os.environ.get(env_var)
+    if env_cookies:
+        try:
+            data = json.loads(env_cookies)
+            if isinstance(data, dict):
+                cleaned = _sanitize_cookie_map(
+                    {str(k): str(v) for k, v in data.items() if v is not None}
+                )
+                if cleaned:
+                    return cleaned
+        except Exception as exc:
+            _log.warning("%s 环境变量 JSON 解析失败: %s", env_var, redact_text(exc))
+    config_dir = os.path.expanduser("~/.lsc/cookies")
+    cookie_file = os.path.join(config_dir, f"{platform}.json")
+    if os.path.exists(cookie_file):
+        cookies = load_cookies_from_file(cookie_file)
+        if cookies:
+            return cookies
+    return {}
+
+
+def get_twitch_cookies() -> dict[str, str]:
+    """获取 Twitch Cookie（可选登录态，用于订阅/受限画质）。"""
+    return _get_platform_cookies("twitch", "LSC_TWITCH_COOKIES")
+
+
+def get_kick_cookies() -> dict[str, str]:
+    """获取 Kick Cookie（可选登录态）。"""
+    return _get_platform_cookies("kick", "LSC_KICK_COOKIES")
+
+
+def _overseas_cookie_status(platform: str, env_var: str, cookies: dict[str, str]) -> dict[str, object]:
+    cookie_file = os.path.join(os.path.expanduser("~/.lsc/cookies"), f"{platform}.json")
+    return {
+        "configured": bool(cookies),
+        "count": len(cookies),
+        "keys": sorted(cookies.keys())[:20],
+        "source_file": cookie_file if os.path.exists(cookie_file) else "",
+        "has_env": bool(os.environ.get(env_var)),
+    }
+
+
+def get_twitch_cookie_status() -> dict[str, object]:
+    """返回 Twitch Cookie 状态，供设置页展示。"""
+    return _overseas_cookie_status("twitch", "LSC_TWITCH_COOKIES", get_twitch_cookies())
+
+
+def get_kick_cookie_status() -> dict[str, object]:
+    """返回 Kick Cookie 状态，供设置页展示。"""
+    return _overseas_cookie_status("kick", "LSC_KICK_COOKIES", get_kick_cookies())
+
+
+def _save_overseas_cookies(
+    platform: str,
+    raw: str,
+    status_fn: Callable[[], dict[str, object]],
+) -> dict[str, object]:
+    cookies = parse_cookie_input(raw)
+    if not cookies:
+        raise ValueError("未解析到有效 Cookie，请确认格式（JSON 或 name=value; ...）")
+    saved = save_cookies(cookies, platform=platform)
+    status = status_fn()
+    status["encrypted"] = saved["encrypted"]
+    status["encryption_reason"] = saved["reason"]
+    return status
+
+
+def save_twitch_cookies_from_text(raw: str) -> dict[str, object]:
+    """解析并保存 Twitch Cookie，返回状态。"""
+    return _save_overseas_cookies("twitch", raw, get_twitch_cookie_status)
+
+
+def save_kick_cookies_from_text(raw: str) -> dict[str, object]:
+    """解析并保存 Kick Cookie，返回状态。"""
+    return _save_overseas_cookies("kick", raw, get_kick_cookie_status)
 
 
 def parse_cookie_input(raw: str) -> dict[str, str]:

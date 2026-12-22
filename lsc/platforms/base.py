@@ -132,10 +132,14 @@ def _opener_for_proxy(proxy_url: str = "") -> OpenerDirector:
 def fetch_url(url: str, *, headers: dict[str, str] | None = None,
               timeout: int = DEFAULT_HTTP_TIMEOUT,
               retries: int = DEFAULT_HTTP_RETRIES,
-              proxy_url: str = "") -> str:
+              proxy_url: str = "",
+              data: bytes | None = None,
+              method: str | None = None) -> str:
     """Fetch a URL with unified timeout and retry policy.
 
     Returns the response body as text. Raises on final failure.
+    ``data`` / ``method`` are optional and enable JSON POST style calls
+    (e.g. the Twitch GQL endpoint) through the same SSRF-checked opener.
     """
     # 安全检查：只允许 HTTP/HTTPS 协议
     if not url.startswith(("http://", "https://")):
@@ -151,7 +155,7 @@ def fetch_url(url: str, *, headers: dict[str, str] | None = None,
     last_exc: Exception | None = None
     for attempt in range(retries + 1):
         try:
-            request = Request(url, headers=headers or {})
+            request = Request(url, data=data, headers=headers or {}, method=method)
             with _opener_for_proxy(proxy_url).open(request, timeout=timeout) as response:
                 final_url = response.geturl() or url
                 _validate_network_url(final_url)

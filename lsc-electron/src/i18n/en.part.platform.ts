@@ -61,4 +61,16 @@ export const enPartPlatform: Record<string, string> = {
   '小红书直播流获取失败，可能需要登录': 'Failed to fetch the Xiaohongshu stream; login may be required',
   '小红书用户页面加载失败: {exc}': 'Xiaohongshu user page load failed: {exc}',
   '该用户未在直播': 'This user is not live now',
+
+  // ── 海外平台适配器错误文案（Twitch / Kick）──
+  '无法识别 Twitch 频道名': 'Cannot recognize the Twitch channel name',
+  'Twitch 频道未开播或不存在': 'This Twitch channel is offline or does not exist',
+  'Twitch 接口请求失败: {exc}': 'Twitch API request failed: {exc}',
+  'Twitch 返回数据无法解析': 'Twitch returned unparseable data',
+  'Twitch 接口返回错误: {message}': 'Twitch API returned an error: {message}',
+  'Twitch 播放列表获取失败': 'Failed to fetch the Twitch playlist',
+  '无法识别 Kick 频道名': 'Cannot recognize the Kick channel name',
+  'Kick 频道未开播或不存在': 'This Kick channel is offline or does not exist',
+  'Kick 频道数据获取失败: {exc}': 'Kick channel request failed: {exc}',
+  'Kick 频道数据解析失败': 'Kick channel data could not be parsed',
 }

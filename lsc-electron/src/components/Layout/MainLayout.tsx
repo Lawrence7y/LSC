@@ -135,7 +135,7 @@ export default function MainLayout() {
         {/* 左侧：Logo 与产品名 */}
         <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
           <img
-            src="./assets/logo.png"
+            src="./assets/icon.png"
             alt="LSC Logo"
             style={{
               width: 24,

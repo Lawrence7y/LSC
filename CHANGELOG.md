@@ -1,4 +1,17 @@
 # LSC 直播切片系统 — 更新说明
+## v1.6.0（2026-12-22）
+
+### 新增平台支持
+
+- **Twitch**：支持 `https://www.twitch.tv/<频道>`、`m.twitch.tv`、`go.twitch.tv` 及 `player.twitch.tv/?channel=<频道>`；通过公共 GQL 播放令牌 + usher HLS 主播放列表解析，映射原画/高清/标清/流畅画质。
+- **Kick**：支持 `https://kick.com/<频道>`，通过频道接口解析直播状态与 `playback_url`。
+- 设置页「平台凭证 Cookie」顶部新增 **Twitch Cookie** 与 **Kick Cookie** 入口（可选，用于受限/订阅画质）；也可用环境变量 `LSC_TWITCH_COOKIES` / `LSC_KICK_COOKIES`。
+
+### 首次使用引导与图标
+
+- 更新应用内首次使用引导：说明新增的 Twitch / Kick 及海外平台支持；设置页「关于与更新」新增「查看新手引导」可随时重看。
+- 统一全应用图标：窗口、系统托盘、托盘右键菜单、任务栏、安装包与 Microsoft Store 磁贴使用同一应用图标。
+
 ## v1.5.3（2026-12-14）
 
 > 面向终端用户交付的**最后一公里补完与安装包全面重构版**：NSIS 下线，交付切换为 **Inno Setup 6 全离线自包含安装包**，所有 Python 运行时、核心与 AI/OCR 依赖（单版 OpenCV + DirectML）、FFmpeg/FFprobe 及 VC++ 运行库一次性打入安装包，安装期零联网、免管理员权限。同期一度下线的 **Microsoft Store（AppX/MSIX）渠道已于 2026-12-14 恢复**，商店版 `1.5.3.0` 与 `.exe` 同源于一份自包含载荷。

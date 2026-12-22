@@ -1181,15 +1181,29 @@ function killBackend(): void {
 
 // ===== 托盘 =====
 
+/** 全应用唯一图标来源：窗口 / 托盘 / 托盘菜单 / 通知统一使用同一份 icon.ico。 */
+function appIconPath(): string {
+  const packaged = path.join(process.resourcesPath, 'icon.ico')
+  if (app.isPackaged && fs.existsSync(packaged)) return packaged
+  return path.join(__dirname, '../../assets/icon.ico')
+}
+
+function trayMenuIcon(): Electron.NativeImage | undefined {
+  const icon = nativeImage.createFromPath(appIconPath())
+  return icon.isEmpty() ? undefined : icon.resize({ width: 16, height: 16 })
+}
+
 function trayTooltip(): string {
   return isEnglishUI() ? 'Live Stream Clipper' : 'LSC 直播切片系统'
 }
 
 /** 托盘右键菜单模板（按当前语言生成）。语言切换后必须重建，否则菜单永远停在启动语言。 */
 function buildTrayMenuTemplate(): MenuItemConstructorOptions[] {
+  const menuIcon = trayMenuIcon()
   return [
     {
       label: isEnglishUI() ? 'Show' : '显示',
+      icon: menuIcon,
       click: () => {
         if (mainWindow) {
           mainWindow.show()
@@ -1199,6 +1213,7 @@ function buildTrayMenuTemplate(): MenuItemConstructorOptions[] {
     },
     {
       label: isEnglishUI() ? 'Quit' : '退出',
+      icon: menuIcon,
       click: () => {
         if (tray) {
           tray.destroy()
@@ -1223,26 +1238,16 @@ function refreshTrayMenu(): void {
 
 function createTray(): void {
   let image = nativeImage.createEmpty()
-
-  // 尝试多个图标路径兜底
-  const iconCandidates = [
-    path.join(__dirname, '../../assets/icon.ico'),
-    path.join(__dirname, '../../build/icon.png'),
-    path.join(__dirname, '../../build/icon.ico'),
-    path.join(process.resourcesPath, 'icon.png'),
-  ]
-  for (const p of iconCandidates) {
-    try {
-      if (fs.existsSync(p)) {
-        const img = nativeImage.createFromPath(p)
-        if (!img.isEmpty()) {
-          image = img
-          break
-        }
+  const iconPath = appIconPath()
+  try {
+    if (fs.existsSync(iconPath)) {
+      const img = nativeImage.createFromPath(iconPath)
+      if (!img.isEmpty()) {
+        image = img
       }
-    } catch (err) {
-      appLog('ERROR', 'Tray', `加载图标失败: ${p} ${err}`)
     }
+  } catch (err) {
+    appLog('ERROR', 'Tray', `加载图标失败: ${iconPath} ${err}`)
   }
 
   try {
@@ -1888,7 +1893,7 @@ function registerWindowIpc(): void {
     const notif = new Notification({
       title: payload.title,
       body: payload.body,
-      icon: path.join(__dirname, '../../assets/icon.ico'),
+      icon: appIconPath(),
       silent: payload.silent ?? false,
     })
     notif.on('click', () => {
@@ -2073,7 +2078,7 @@ function createWindow() {
     // 锁定 1520:920 比例后窗口无法压到屏幕内，窗口底部会被裁掉。
     minWidth: 1280,
     minHeight: 720,
-    icon: path.join(__dirname, '../../assets/icon.ico'),
+    icon: appIconPath(),
     webPreferences: {
       preload: path.join(__dirname, '../preload/preload.js'),
       contextIsolation: true,

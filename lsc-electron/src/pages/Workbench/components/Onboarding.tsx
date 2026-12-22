@@ -34,7 +34,7 @@ export function Onboarding() {
     {
       icon: <LinkOutlined />,
       title: t('添加直播间'),
-      desc: t('把直播间链接粘贴到房间区上方的输入框，支持抖音、B站、虎牙等多平台；一行一个，最多一次添加 12 路。'),
+      desc: t('把直播间链接粘贴到房间区上方的输入框，支持抖音、B站、虎牙、斗鱼、快手、小红书、微博，以及 Twitch、Kick 等海外平台（直链与通用页面兜底）；一行一个，最多一次添加 12 路。'),
       hint: t('回车直接添加，Shift + 回车换行输入下一条。'),
     },
     {
@@ -71,6 +71,12 @@ export function Onboarding() {
     } catch {
       // localStorage 不可用时不弹引导，静默降级
     }
+    const openGuide = () => {
+      setStep(0)
+      setOpen(true)
+    }
+    window.addEventListener('lsc:open-onboarding', openGuide)
+    return () => window.removeEventListener('lsc:open-onboarding', openGuide)
   }, [])
 
   const finish = () => {

@@ -27,9 +27,9 @@ const MASTER_PX = 2048
 const SCALES = [100, 125, 150, 200, 400]
 const TARGET_SIZES = [16, 20, 24, 30, 32, 36, 40, 48, 60, 64, 72, 80, 96, 256]
 
-function pickVariant(px) {
-  if (px <= 32) return "micro"
-  if (px <= 96) return "simple"
+function pickVariant() {
+  // 2026-12 统一图标：全应用（窗口 / 托盘 / 托盘菜单 / 商店磁贴 / 任务栏）只用同一份完整版标识，
+  // 不再按尺寸切换 micro / simple 变体，避免同一程序出现多种图标。
   return "full"
 }
 
@@ -192,6 +192,11 @@ async function main() {
   const icoPath = path.join(assetsDir, "icon.ico")
   await sharpIco.sharpsToIco(icoImages, icoPath)
   process.stdout.write(`  ${icoPath}\n`)
+
+  process.stdout.write("Writing unified PNG app icon (assets/icon.png + public/assets/icon.png)…\n")
+  const iconPng = await placeMark(masters.full, 512, 512, padAll(0.08), TRANSPARENT)
+  fs.writeFileSync(path.join(assetsDir, "icon.png"), iconPng)
+  fs.writeFileSync(path.join(appDir, "public", "assets", "icon.png"), iconPng)
 
   const count = fs.readdirSync(outDir).filter((n) => n.endsWith(".png")).length
   process.stdout.write(`Generated ${count} PNGs in ${outDir}\n`)

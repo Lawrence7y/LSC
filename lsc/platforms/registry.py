@@ -28,10 +28,12 @@ from .douyin import DouyinAdapter
 from .douyu import DouyuAdapter
 from .generic import GenericPageAdapter
 from .huya import HuyaAdapter
+from .kick import KickAdapter
 from .kuaishou import KuaishouAdapter
 from .models import ProbeResult, ResolveResult, StreamLease
 from .redaction import redact_text, redact_url
 from .stream_expiry import is_stream_url_expiring
+from .twitch import TwitchAdapter
 from .weibo import WeiboAdapter
 from .xiaohongshu import XiaohongshuAdapter
 
@@ -53,6 +55,8 @@ QUALITY_PRESET_CANDIDATES = {
 # ``parse`` and return results via StreamInfo.
 _DEFAULT_ADAPTERS: tuple[PlatformAdapter, ...] = (
     DirectAdapter(),
+    TwitchAdapter(),
+    KickAdapter(),
     DouyinAdapter(),
     BilibiliAdapter(),
     HuyaAdapter(),
@@ -93,6 +97,13 @@ _URL_ROUTER: dict[str, tuple[str, ...]] = {
     "www.weibo.com": ("weibo",),
     "live.weibo.com": ("weibo",),
     "m.weibo.cn": ("weibo",),
+    "twitch.tv": ("twitch",),
+    "www.twitch.tv": ("twitch",),
+    "m.twitch.tv": ("twitch",),
+    "go.twitch.tv": ("twitch",),
+    "player.twitch.tv": ("twitch",),
+    "kick.com": ("kick",),
+    "www.kick.com": ("kick",),
 }
 
 
