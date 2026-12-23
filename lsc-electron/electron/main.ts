@@ -1721,17 +1721,84 @@ function registerWindowIpc(): void {
   // 检测仓库：https://github.com/Lawrence7y/LSC
   // API：https://api.github.com/repos/Lawrence7y/LSC/releases/latest
 
-  /**
-   * 向 GitHub API 发起 HTTPS GET 请求，返回响应体 JSON。
-   * timeout=10s，失败时抛出含中文的错误信息方便前端展示。
-   */
-  function fetchGitHubLatestRelease(): Promise<{
+  type GitHubReleaseInfo = {
     tag_name: string
     name: string
     html_url: string
     body: string
     assets: Array<{ name: string; browser_download_url: string; size: number }>
-  }> {
+  }
+
+  function decodeXmlEntities(input: string): string {
+    return input
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>')
+      .replace(/&quot;/g, '"')
+      .replace(/&#39;/g, "'")
+      .replace(/&amp;/g, '&')
+  }
+
+  /**
+   * 备用更新源：GitHub Releases Atom 订阅（github.com 域名，不计入 GitHub API 速率限制）。
+   * API 返回 403/429（匿名请求被限流）时使用。
+   */
+  function fetchLatestReleaseViaAtom(): Promise<GitHubReleaseInfo> {
+    return new Promise((resolve, reject) => {
+      const req = https.request({
+        hostname: 'github.com',
+        path: '/Lawrence7y/LSC/releases.atom',
+        method: 'GET',
+        headers: {
+          'User-Agent': `LSC-App/${app.getVersion()}`,
+          'Accept': 'application/atom+xml',
+        },
+        timeout: 10000,
+      }, (res) => {
+        let body = ''
+        res.setEncoding('utf-8')
+        res.on('data', (chunk) => { body += chunk })
+        res.on('end', () => {
+          if (res.statusCode !== 200) {
+            reject(new Error(`GitHub Releases 订阅返回异常状态码: ${res.statusCode}`))
+            return
+          }
+          const entry = body.match(/<entry>([\s\S]*?)<\/entry>/)?.[1] ?? ''
+          const linkMatch = entry.match(/<link[^>]+href="([^"]*\/releases\/tag\/[^"]+)"/)
+          const tag = linkMatch?.[1].match(/\/releases\/tag\/([^"/]+)/)?.[1] ?? ''
+          if (!linkMatch || !tag) {
+            reject(new Error('GitHub Releases 订阅解析失败'))
+            return
+          }
+          const titleMatch = entry.match(/<title[^>]*>([\s\S]*?)<\/title>/)
+          const contentMatch = entry.match(/<content[^>]*>([\s\S]*?)<\/content>/)
+          const rawContent = contentMatch ? decodeXmlEntities(contentMatch[1]) : ''
+          const plainNotes = rawContent.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()
+          const href = linkMatch[1].startsWith('http') ? linkMatch[1] : `https://github.com${linkMatch[1]}`
+          resolve({
+            tag_name: tag,
+            name: titleMatch ? decodeXmlEntities(titleMatch[1]).trim() : tag,
+            html_url: href.replace(/^http:\/\//, 'https://'),
+            body: plainNotes,
+            assets: [],
+          })
+        })
+      })
+      req.on('timeout', () => {
+        req.destroy()
+        reject(new Error('检查更新超时（可能是网络问题或 GitHub 访问受限），请稍后重试'))
+      })
+      req.on('error', (err) => {
+        reject(new Error(`网络请求失败: ${err.message}`))
+      })
+      req.end()
+    })
+  }
+
+  /**
+   * 向 GitHub API 发起 HTTPS GET 请求，返回响应体 JSON（被限流时回退到 Releases Atom 订阅）。
+   * timeout=10s，失败时抛出含中文的错误信息方便前端展示。
+   */
+  function fetchGitHubLatestRelease(): Promise<GitHubReleaseInfo> {
     return new Promise((resolve, reject) => {
       const options = {
         hostname: 'api.github.com',
@@ -1755,7 +1822,10 @@ function registerWindowIpc(): void {
               reject(new Error('GitHub API 返回数据解析失败'))
             }
           } else if (res.statusCode === 403 || res.statusCode === 429) {
-            reject(new Error('GitHub API 请求过于频繁，请稍后重试'))
+            // 匿名 API 配额按 IP 共享，易被耗尽；回退到不限流的 Releases Atom 订阅
+            fetchLatestReleaseViaAtom().then(resolve).catch(() => {
+              reject(new Error('GitHub API 请求过于频繁，请稍后重试'))
+            })
           } else if (res.statusCode === 404) {
             reject(new Error('未找到发布版本（仓库可能尚未发布 Release）'))
           } else {

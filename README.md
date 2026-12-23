@@ -15,7 +15,7 @@
 [![CI](https://github.com/Lawrence7y/LSC/actions/workflows/ci.yml/badge.svg)](https://github.com/Lawrence7y/LSC/actions/workflows/ci.yml)
 [![Core Guard](https://github.com/Lawrence7y/LSC/actions/workflows/core-guard.yml/badge.svg)](https://github.com/Lawrence7y/LSC/actions/workflows/core-guard.yml)
 [![Microsoft Store](https://img.shields.io/badge/Microsoft%20Store-5.0★%20·%20153%20Installs-0078D4?style=flat-square&logo=microsoft&logoColor=white)](https://apps.microsoft.com/detail/9NQWM5KPRWF1)
-[![Version](https://img.shields.io/badge/Version-v1.6.0-31B3AE?style=flat-square)](https://github.com/Lawrence7y/LSC/releases/latest)
+[![Version](https://img.shields.io/badge/Version-v1.6.1-31B3AE?style=flat-square)](https://github.com/Lawrence7y/LSC/releases/latest)
 [![Platform](https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-0078D4?style=flat-square&logo=windows11&logoColor=white)](#-系统要求)
 [![Frontend](https://img.shields.io/badge/Frontend-Electron%20%2B%20React%20%2B%20TS-61DAFB?style=flat-square&logo=electron&logoColor=white)](#-技术架构)
 [![Backend](https://img.shields.io/badge/Backend-Python%20%2B%20FFmpeg-3776AB?style=flat-square&logo=python&logoColor=white)](#-技术架构)
@@ -192,9 +192,9 @@
 
 ### 方式一：安装包（推荐）
 
-- **下载**：从 [Releases](https://github.com/Lawrence7y/LSC/releases) 下载对应版本的 EXE，例如 `LSC.Setup.1.6.0.exe`（Inno Setup 6 自包含安装包）。
+- **下载**：从 [Releases](https://github.com/Lawrence7y/LSC/releases) 下载对应版本的 EXE，例如 `LSC.Setup.1.6.1.exe`（Inno Setup 6 自包含安装包）。
 - **Microsoft Store**：[Live Stream Clipper](https://apps.microsoft.com/detail/9NQWM5KPRWF1) —— 商店版（MSIX）与 `.exe` 同一份自包含载荷，装完即用；包内不含 `uv` 与运行时依赖安装器（商店政策要求）。商店版本号跟随 Releases 发布，若商店显示版本较低，以 Releases 为准。
-- **侧载商店包**（不想走商店时）：下载 [`LiveStreamClipper-1.6.0.appx`](https://github.com/Lawrence7y/LSC/releases/download/v1.6.0/LiveStreamClipper-1.6.0.appx) 与签名公钥 [`LSC-Store-SelfSigned.cer`](https://github.com/Lawrence7y/LSC/releases/download/v1.6.0/LSC-Store-SelfSigned.cer)，管理员 PowerShell 先 `Import-Certificate -FilePath .\LSC-Store-SelfSigned.cer -CertStoreLocation Cert:\LocalMachine\Root` 再 `Add-AppxPackage -Path .\LiveStreamClipper-1.6.0.appx`。。
+- **侧载商店包**（不想走商店时）：下载 [`LiveStreamClipper-1.6.1.appx`](https://github.com/Lawrence7y/LSC/releases/download/v1.6.1/LiveStreamClipper-1.6.1.appx) 与签名公钥 [`LSC-Store-SelfSigned.cer`](https://github.com/Lawrence7y/LSC/releases/download/v1.6.1/LSC-Store-SelfSigned.cer)，管理员 PowerShell 先 `Import-Certificate -FilePath .\LSC-Store-SelfSigned.cer -CertStoreLocation Cert:\LocalMachine\Root` 再 `Add-AppxPackage -Path .\LiveStreamClipper-1.6.1.appx`。。
 - **一次装完，安装阶段不联网**：包内已内置嵌入式 Python 3.12、全部核心与 AI/OCR 依赖（含 DirectML）、FFmpeg/FFprobe、VC++ 运行库 —— 既不需要预装 Python，也不需要联网拉依赖。
 - **不需要管理员权限**：默认装到用户目录（`%LOCALAPPDATA%\Programs`），不弹 UAC；需要装到 Program Files 可在向导里选择“为所有用户安装”。
 
@@ -468,6 +468,10 @@ npm run verify-bundle    # 缺 python/uv/numpy/ffmpeg 直接失败，避免产�
 <summary>查看版本历史</summary>
 
 ## 📜 版本历史
+
+### v1.6.1（2026-12-22）
+
+- **修复检查更新报「GitHub API 请求过多」**：API 限流时自动回退到 GitHub Releases Atom 订阅
 
 ### v1.6.0（2026-12-22）
 
