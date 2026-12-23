@@ -603,3 +603,42 @@ cd lsc-electron && npx tsc --noEmit && npx tsc --noEmit --project tsconfig.elect
 - **隐私**：本地存储、无遥测、敏感信息脱敏，详见 [PRIVACY.md](./PRIVACY.md)
 - **许可证**：本项目基于 **GPL v2** 发布
 - **技术栈**：Electron · React · TypeScript · Vite · Ant Design · Zustand · Python · FFmpeg · WebSocket
+
+---
+
+## 🧪 工程化交付：评测 / 排障复盘 / 压测
+
+> 面向项目唯一外部大模型链路 —— **Jev 高光判决**（`lsc/analyzer/jev_judge.py`：回合语义 state → SystemOne 结构化判决 → 门控）。脚本仅依赖 Python 标准库，**默认离线零费用**；任何真实收费调用都必须显式开启并受费用上限保护（Key 只从环境变量 `TYPESAFE_API_KEY` 读取）。
+
+### 自动化评测（Eval）
+
+- **85 条边界用例 / 9 个维度**：常规高光与常规局、空/畸形/超长输入、口语错别字、歧义、超出能力范围、提示词注入、缺失上下文（含 `round_key` 时间桶回归）、API 故障注入（401/403/429/5xx/timeout/畸形响应）。
+- **本次离线 dry-run 实测**：`83 / 85` 通过；确定性契约断言 `100%`；真实检出 2 个响应解析缺口（`excitement.score=9.5` 越界被接受、负 Token 产生负成本）；68 条语义用例尚未调用真实模型，报告明确标注「待实测」。
+- 支持 `--limit` / `--category` / `--label` / `--compare <旧报告>`、并发与安全重试、费用硬上限；输出原始 JSON + Markdown 汇总。
+- 复现（零费用）：
+
+```bash
+python eval/run_eval.py --label dryrun-selfcheck
+```
+
+- 文档与用例：[`eval/README.md`](./eval/README.md) · [`eval/cases.jsonl`](./eval/cases.jsonl) · 脚本 [`eval/run_eval.py`](./eval/run_eval.py)
+
+### 脱敏真实失败 Trace 复盘
+
+- 新增轻量 Trace 模块 [`lsc/analyzer/jev_trace.py`](./lsc/analyzer/jev_trace.py)：记录 `request_id`、分步 `latency_ms`、模型版本、Token 用量、脱敏输入/输出摘要、HTTP 重试与门控结果；内置 Bearer/API Key/邮箱/手机号/用户目录/内网 IP 脱敏与写前 fail-closed 检查（`eval/trace_capture.py --check`）。
+- **真实 live 单次探活**（2026-12-23，`jev-1.14.0`）：只带 5 个上下文键的回合输入得到 `p_clip=0.13 / routine`，`total_latency_ms=8171`、`846 in / 92 out tokens`，被 0.6 门控拒绝 —— 与仓库既有 20 条真实回合「全部 False、P 0.150–0.190」的盲判结论一致（n=1，仅验证链路）。
+- 另一个由 Eval 确定性检出的真实失败：畸形响应 `score=9.5` 被当成有效判决 / 负 Token 产生负成本，根因定位到 `jev_judge.py:733-735` 与 `:751-754`，修复方案待确认（本次未改核心业务代码）。
+- 完整复盘：[`docs/trace-postmortem.md`](./docs/trace-postmortem.md)
+
+### 端到端延迟与成本压测
+
+- [`eval/bench.py`](./eval/bench.py)：支持并发 `1/5/10`（可逗号配置多阶段）、每阶段请求数、`--max-cost-usd` / `--max-requests` 硬上限、可配置单价与价格来源日期；采集 P50/P95/P99、错误率/超时率、吞吐、输入/输出 Token（接口真实 `usage` 优先）、单次与每千次预估成本。该接口为非流式 JSON，TTFT 记为 `N/A`。
+- **压测主表待实测填充**（遵循「大批量调用收费 API 前先确认」原则，本次未跑批量）；仓库既有 13 次真机记录仅作参考：input 均值约 1050 tokens/次，单次约 `$0.000044`，12 路 × 8h（3840 次）约 `$0.17 / 场`（`docs/reports/jev-integration.md`，2026-09-20）。
+- 表格、环境元信息、费用预估与复现命令：[`docs/benchmark.md`](./docs/benchmark.md)
+
+```bash
+# 离线自检（零费用）
+python eval/bench.py --mode mock --concurrency 1,5,10 --requests 6 --label bench-mock
+# 真实压测（确认费用后执行；60 次请求预计 < $0.01）
+python eval/bench.py --mode live --concurrency 1,5,10 --requests 20 --max-cost-usd 0.05 --label bench-live
+```

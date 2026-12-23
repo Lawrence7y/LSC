@@ -259,3 +259,13 @@ tmp*
 
 # 本地 IDE 插件配置（Codebuddy 等），不属于源码
 .codebuddy/
+
+# Eval / Trace / Benchmark generated artifacts
+# 原始结果/采集输入可能包含房间或 OCR 文本，默认不入库；脱敏说明与报告模板在 docs/。
+data/jev_judge_shadow.jsonl
+data/jev_trace.jsonl
+eval/reports/
+eval/bench-results/
+eval/traces/
+*.raw.json
+*.raw.jsonl
