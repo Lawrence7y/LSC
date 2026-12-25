@@ -8,7 +8,7 @@
 - **独立版应用内一键下载校验升级**：更新中心为独立安装包新增程序内下载更新——带实时进度条/速率/取消按钮、受控重定向白名单（最多 3 跳，仅公网 HTTPS，放行 `github.com` 初跳→GitHub 官方发布资产域名，内网/回环/明文 HTTP/未知第三方一律拒绝）、落盘前强制校验文件大小 + Windows PE 魔数（`MZ`）+ SHA-256，安装前二次重算 SHA-256；忙碌门禁阻止中断录制/导出/分析，空闲时优雅关闭 Python 与 FFmpeg 进程树并拉起 Inno Setup 静默安装自动重启（`/SP- /SILENT /CLOSEAPPLICATIONS /NORESTART /LAUNCHAFTERUPDATE`）；同时保留可信官网下载页（`https://lsc.lawrence7y.top/#download`）兜底。
 - **支持服务安装包直链与校验契约**：`support-service` 独立版发布记录新增可选 `installerUrl` / `installerSha256` / `installerSize`（支持旧库自动迁移，发布含直链时强制要求 64 位 SHA-256）；商店渠道严拒任意下载/安装包字段。
 - **Store 构建期物理裁剪（政策 10.2.5）**：`LSC_STORE_BUILD=1` 时 Vite `define` 注入 `__LSC_STORE_BUILD__=true`，并将 `standaloneUpdater.ts` 物理替换为无下载/安装逻辑的 `standaloneUpdater.storeStub.ts`（`IN_APP_UPDATE_SUPPORTED=false`）；Store 构建不注册/不暴露应用内更新 IPC，`build-msix.ps1` 硬断言产物零残留。
-- **官网 / Microsoft Store 渠道分流**：微软应用商店版（`.appx`）不再发布在官网和 GitHub Release 中，仅在 Microsoft Store 渠道分发与更新，每次发版同步提交 Partner Center，与独立版保持相同更新速度；官网下载区移除 Microsoft Store 按钮，仅保留独立离线安装包入口。
+- **官网主推 Microsoft Store 与双渠道同频发布**：官网首屏与下载区主推 Microsoft Store 下载入口（官方签名、自动更新），同时保留独立离线安装包（`LSC.Setup.1.7.1.exe`）兜底；商店 `.appx` 安装包仅在 Microsoft Store 渠道分发与更新（不再上传到 GitHub Release），每次发版同步提交 Partner Center，与独立版保持相同更新速度。
 
 ### 关键缺陷修复
 

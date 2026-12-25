@@ -222,7 +222,7 @@ def test_support_docs_and_privacy_mention_actual_behavior() -> None:
         "SHA-256",
         "/LAUNCHAFTERUPDATE",
         "https://lsc.lawrence7y.top/#download",
-        "不再在官网和 GitHub Release 提供下载",
+        "不再上传到 GitHub Release",
         "相同的发版节奏",
     ):
         assert needle in readme, needle
@@ -247,7 +247,7 @@ def test_support_docs_and_privacy_mention_actual_behavior() -> None:
     for needle in (
         "LSC_STORE_BUILD=1",
         "standaloneUpdater.storeStub.ts",
-        "不再在官网和 GitHub Release 提供下载",
+        "不再上传到 GitHub Release",
         "相同的发版节奏",
         "support:start-update-download",
         "support:install-downloaded-update",
@@ -259,19 +259,24 @@ def test_support_docs_and_privacy_mention_actual_behavior() -> None:
 def test_website_download_channel_copy_matches_distribution_policy() -> None:
     site = _read(ROOT / "website" / "index.html")
     assert 'id="download"' in site
+    hero = site.split('id="overview"', 1)[1].split("</section>", 1)[0]
     download = site.split('id="download"', 1)[1].split("</section>", 1)[0]
-    # 官网仅展示独立离线安装包入口：删除 Microsoft Store 按钮与其占位说明
-    assert "apps.microsoft.com" not in download
-    assert "9nqwm5kprwf1" not in download.lower()
-    assert 'data-icon="store"' not in download
-    assert "商店版的版本和大小以 Microsoft Store 页面为准" not in site
+    # 官网主推 Microsoft Store 跳转入口（不直接托管 .appx/.msix 文件），并保留独立离线安装包兜底
+    for section in (hero, download):
+        assert 'class="button main-action" href="https://apps.microsoft.com/detail/9nqwm5kprwf1' in section
+        assert 'data-icon="store"' in section
+        assert "推荐" in section
+    assert ".appx" not in download or "不再上传到 GitHub Release" in download
+    assert "href=\"https://github.com/Lawrence7y/LSC/releases/download/" in download
+    assert ".appx\"" not in site.lower()
+    assert ".msix\"" not in site.lower()
     pkg_version = json.loads(_read(ELECTRON_DIR / "package.json"))["version"]
     assert f"LSC.Setup.{pkg_version}.exe" in download
     assert f"v{pkg_version}" in download
-    # 说明独立版应用内下载校验升级 + Store 渠道分流与同节奏发版口径
+    # 说明主推 Microsoft Store、独立版应用内下载校验升级 + 同节奏发版口径
     for needle in ("应用内", "SHA-256", "离线包", "Microsoft Store", "相同的发版节奏"):
         assert needle in download, needle
-    assert "不再在官网和 GitHub Release 提供下载" in site
+    assert "不再上传到 GitHub Release" in site
 
 
 def test_build_time_support_config_wiring_and_no_secret_injection() -> None:

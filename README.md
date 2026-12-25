@@ -140,7 +140,7 @@
 
 上一轮升级（v1.5.3）：
 
-- **安装包全面升级为 Inno Setup 6 全离线自包含版**：内置嵌入式 Python 3.12、全部核心与 AI/OCR 依赖（单版 `opencv-python-headless` + DirectML）、FFmpeg/FFprobe 与 VC++ 运行库；安装阶段零联网、免 UAC、自动关闭旧实例（NSIS 已下线）。同时**重新启用 Microsoft Store（MSIX/AppX）渠道**：商店版与 `.exe` 同源于 `release\win-unpacked`，包内额外剔除 `uv` 与运行时依赖安装器，并通过 `LSC_STORE_BUILD=1` 在构建期物理裁剪独立版更新器，以符合商店政策 10.2.5。微软应用商店版仅在 Microsoft Store 渠道分发与更新，不再在官网和 GitHub Release 提供下载，但与独立版保持相同的发版节奏。
+- **安装包全面升级为 Inno Setup 6 全离线自包含版**：内置嵌入式 Python 3.12、全部核心与 AI/OCR 依赖（单版 `opencv-python-headless` + DirectML）、FFmpeg/FFprobe 与 VC++ 运行库；安装阶段零联网、免 UAC、自动关闭旧实例（NSIS 已下线）。同时**重新启用 Microsoft Store（MSIX/AppX）渠道**：商店版与 `.exe` 同源于 `release\win-unpacked`，包内额外剔除 `uv` 与运行时依赖安装器，并通过 `LSC_STORE_BUILD=1` 在构建期物理裁剪独立版更新器，以符合商店政策 10.2.5。商店 `.appx` 安装包仅在 Microsoft Store 渠道分发与更新，不再上传到 GitHub Release；官网主推 Microsoft Store 下载入口，两个渠道保持相同的发版节奏。
 - **彻底解决用户侧依赖安装失败与最后一公里问题**：修复简体中文 Windows PowerShell 5.1 解析无 BOM 脚本报错、消除 `opencv-python` 双版本混合覆盖（安装包瘦身 ~40 MB）、隔离 `uv` 缓存与临时目录、新增打包后产物隔离校验 `verify-artifact.mjs`、接线设置页国内镜像与依赖修复入口，并修复后端崩溃即时感知、加房验证超时保护、打开文件错误提示与剪映草稿门禁一致性。
 
 </details>
@@ -198,8 +198,8 @@
 
 ### 方式一：安装包（推荐）
 
-- **下载（独立离线安装包）**：从 [Releases](https://github.com/Lawrence7y/LSC/releases) 或 [官网下载页](https://lsc.lawrence7y.top/#download) 下载对应版本的 EXE，例如 `LSC.Setup.1.7.1.exe`（Inno Setup 6 自包含安装包）。独立版支持**应用内一键下载并校验升级**：进度条下载、受控重定向白名单、Windows PE 魔数与 SHA-256 强制校验，校验通过后优雅停机并静默安装重启（`/LAUNCHAFTERUPDATE`）；下载失败/不可用时保留可信官网下载页 `https://lsc.lawrence7y.top/#download` 兜底。
-- **Microsoft Store**：[Live Stream Clipper](https://apps.microsoft.com/detail/9NQWM5KPRWF1) —— **商店版仅在 Microsoft Store 渠道分发与更新，不再在官网和 GitHub Release 提供下载**；每次发版仍通过 Partner Center 同步提交，与独立版保持**相同的发版节奏**。商店版（MSIX）与 `.exe` 同一份自包含载荷，装完即用；包内不含 `uv` 与运行时依赖安装器，并通过 `LSC_STORE_BUILD=1` 在构建期物理裁剪 `standaloneUpdater`（替换为 `standaloneUpdater.storeStub.ts`，`IN_APP_UPDATE_SUPPORTED=false`），严格遵守 Microsoft Store 政策 10.2.5。
+- **Microsoft Store（推荐）**：[从 Microsoft Store 安装 Live Stream Clipper](https://apps.microsoft.com/detail/9NQWM5KPRWF1) —— 官方签名、自动更新、一键安装卸载，官网同样主推 Microsoft Store 入口。**商店 `.appx` 包仅在 Microsoft Store 渠道分发与更新，不再上传到 GitHub Release**；每次发版均通过 Partner Center 同步提交，与独立版保持**相同的发版节奏**。商店版（MSIX）与 `.exe` 同一份自包含载荷，装完即用；包内不含 `uv` 与运行时依赖安装器，并通过 `LSC_STORE_BUILD=1` 在构建期物理裁剪 `standaloneUpdater`（替换为 `standaloneUpdater.storeStub.ts`，`IN_APP_UPDATE_SUPPORTED=false`），严格遵守 Microsoft Store 政策 10.2.5。
+- **独立离线安装包（无商店环境 / 离线部署）**：从 [Releases](https://github.com/Lawrence7y/LSC/releases) 或 [官网下载页](https://lsc.lawrence7y.top/#download) 下载对应版本的 EXE，例如 `LSC.Setup.1.7.1.exe`（Inno Setup 6 自包含安装包）。独立版支持**应用内一键下载并校验升级**：进度条下载、受控重定向白名单、Windows PE 魔数与 SHA-256 强制校验，校验通过后优雅停机并静默安装重启（`/LAUNCHAFTERUPDATE`）；下载失败/不可用时保留可信官网下载页 `https://lsc.lawrence7y.top/#download` 兜底。
 - **一次装完，安装阶段不联网**：包内已内置嵌入式 Python 3.12、全部核心与 AI/OCR 依赖（含 DirectML）、FFmpeg/FFprobe、VC++ 运行库 —— 既不需要预装 Python，也不需要联网拉依赖。
 - **不需要管理员权限**：默认装到用户目录（`%LOCALAPPDATA%\Programs`），不弹 UAC；需要装到 Program Files 可在向导里选择“为所有用户安装”。
 

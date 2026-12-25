@@ -12,8 +12,8 @@
 | 包文件名 | `lsc-electron/release/LiveStreamClipper-1.7.1.appx` |
 | 构建入口 | `cd lsc-electron && .\scripts\build-msix.ps1 -SkipPrep`（须先注入 `LSC_SUPPORT_API_URL` / `LSC_SUPPORT_DOWNLOAD_HOSTS`） |
 
-> **双渠道发版要求（硬约束）**：每次程序版本更新后，**必须同时维护 GitHub Release（仅独立离线安装包）与 Microsoft Store（仅商店版），两个渠道保持相同的发版节奏/更新速度**，缺一不可；微软应用商店版（`.appx`）**不再在官网和 GitHub Release 提供下载**，仅在 Microsoft Store 渠道分发与更新：
-> 1. GitHub Release：推送 `v<version>` tag（或手动 `gh release`）上传 `LSC.Setup.<version>.exe`（不上传 `.appx`/`.msix`）；官网 `website/index.html` 仅展示独立离线安装包入口，不再放 Microsoft Store 按钮。
+> **双渠道发版要求（硬约束）**：每次程序版本更新后，**必须同时维护 GitHub Release（仅独立离线安装包）与 Microsoft Store（仅商店版），两个渠道保持相同的发版节奏/更新速度**，缺一不可；微软应用商店版（`.appx`）**不再上传到 GitHub Release**，仅在 Microsoft Store 渠道分发与更新：
+> 1. GitHub Release：推送 `v<version>` tag（或手动 `gh release`）上传 `LSC.Setup.<version>.exe`（不上传 `.appx`/`.msix`）；官网 `website/index.html` 主推 Microsoft Store 跳转入口（`9NQWM5KPRWF1`）并同时保留独立离线安装包入口。
 > 2. Microsoft Store：构建并校验 `LiveStreamClipper-<version>.appx` 后上传至 Partner Center（`9NQWM5KPRWF1`），同步更新 `en-US` 与 `zh-CN` 两个商店列表的 `Release notes`（写明更新建议与更新内容），并提交认证。
 > 3. **构建期公开配置**：运行 `build-msix.ps1` 前必须设置与独立安装包一致的 `LSC_SUPPORT_API_URL` / `LSC_SUPPORT_DOWNLOAD_HOSTS`（脚本内 `npx vite build` 会重写 `dist-electron/main/main.js`，不设置会清空注入值）。
 > 4. **构建顺序**：`electron-builder --win appx` 会用 Store 过滤配置覆盖 `release/win-unpacked`，请先完成 Inno Setup `.exe` 打包，再运行 `build-msix.ps1`。
@@ -178,4 +178,4 @@ Add-AppxPackage -Path "lsc-electron\release\Live Stream Clipper-<version>.appx"
   两套安装机制互不干扰；后续如需统一，可让 NSIS 版也用 `-WithDeps` 内置。
 - **development 模式**：prep-bundle 不带 `-WithDeps` 时，依赖仍按原有联网方式
   下载到 `%APPDATA%\lsc-electron\runtime`，行为不变。
-- **升级策略**：商店版仅在 Microsoft Store 渠道分发与更新（不再在官网和 GitHub Release 提供下载），Store 自动更新；每次发版仍通过 Partner Center 同步提交，与独立版保持相同的发版节奏。独立版通过应用内下载校验更新或官网下载页手动升级。
+- **升级策略**：商店版（`.appx`）仅在 Microsoft Store 渠道分发与更新（不再上传到 GitHub Release），Store 自动更新；官网主推 Microsoft Store 跳转入口，每次发版均通过 Partner Center 同步提交，与独立版保持相同的发版节奏。独立版通过应用内下载校验更新或官网下载页手动升级。
