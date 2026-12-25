@@ -203,8 +203,13 @@ function main() {
   // ── 1b. 运行时模型白名单与体积预算（RISK-012）────────────────────────
   // 安装包只允许 5 个运行时模型文件；实验目录 / 备份 / .bak 泄漏会直接把
   // 安装包撑大 ~40 MB，这里做硬门禁（缺文件或超预算都 exit 1）。
+  // 核心 POV 2 文件始终必填；赛事融合 3 文件在源码目录存在时（本地打包机）同样必填。
   const modelsDir = path.join(resourcesDir, 'lsc', 'analyzer', 'models')
+  const sourceModelsDir = path.resolve(appDir, '..', 'lsc', 'analyzer', 'models')
+  const coreModelFiles = new Set(['valorant_phase_v1.onnx', 'valorant_phase_v1.json'])
   for (const modelRel of REQUIRED_MODEL_FILES) {
+    const sourceExists = fs.existsSync(path.join(sourceModelsDir, modelRel))
+    if (!coreModelFiles.has(modelRel) && !sourceExists) continue
     const modelFull = path.join(modelsDir, modelRel)
     if (!fs.existsSync(modelFull) || !fs.statSync(modelFull).isFile()) {
       fail(

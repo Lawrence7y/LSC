@@ -114,11 +114,19 @@ def test_runtime_model_whitelist_is_exact_and_budgeted() -> None:
     assert "**/*" not in resource["filter"]
 
     models_dir = ROOT / "lsc" / "analyzer" / "models"
+    # 核心 POV 模型（2 文件）已入库；赛事融合模型（3 文件）位于 gitignored 本地权重目录，
+    # 在本地打包机必须齐全，在干净 CI checkout 中允许缺席但白名单与预算仍严格校验。
+    core_tracked = {"valorant_phase_v1.onnx", "valorant_phase_v1.json"}
+    fused_dir_present = (
+        models_dir / "valorant_phase_broadcast_finetune_v4_fused_20260907"
+    ).is_dir()
     total = 0
     for rel in EXPECTED_RUNTIME_MODELS:
         path = models_dir / rel
-        assert path.is_file(), f"白名单模型缺失：{rel}"
-        total += path.stat().st_size
+        if rel in core_tracked or fused_dir_present:
+            assert path.is_file(), f"白名单模型缺失：{rel}"
+        if path.is_file():
+            total += path.stat().st_size
     assert total <= MODELS_BUDGET_BYTES, (
         f"运行时模型总量 {total} 超过 20 MiB 预算（RISK-012）"
     )
