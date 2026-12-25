@@ -15,7 +15,7 @@
 [![CI](https://github.com/Lawrence7y/LSC/actions/workflows/ci.yml/badge.svg)](https://github.com/Lawrence7y/LSC/actions/workflows/ci.yml)
 [![Core Guard](https://github.com/Lawrence7y/LSC/actions/workflows/core-guard.yml/badge.svg)](https://github.com/Lawrence7y/LSC/actions/workflows/core-guard.yml)
 [![Microsoft Store](https://img.shields.io/badge/Microsoft%20Store-5.0★%20·%20153%20Installs-0078D4?style=flat-square&logo=microsoft&logoColor=white)](https://apps.microsoft.com/detail/9NQWM5KPRWF1)
-[![Version](https://img.shields.io/badge/Version-v1.7.0-31B3AE?style=flat-square)](https://github.com/Lawrence7y/LSC/releases/latest)
+[![Version](https://img.shields.io/badge/Version-v1.7.1-31B3AE?style=flat-square)](https://github.com/Lawrence7y/LSC/releases/latest)
 [![Website](https://img.shields.io/badge/Website-%E4%BA%A7%E5%93%81%E5%AE%98%E7%BD%91-31B3AE?style=flat-square&logo=cloudflare&logoColor=white)](https://lsc.lawrence7y.top/)
 [![Platform](https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-0078D4?style=flat-square&logo=windows11&logoColor=white)](#-系统要求)
 [![Frontend](https://img.shields.io/badge/Frontend-Electron%20%2B%20React%20%2B%20TS-61DAFB?style=flat-square&logo=electron&logoColor=white)](#-技术架构)
@@ -31,7 +31,7 @@
 
 适用于 Windows 10 / 11 x64。最多同时录制 **12 路**、低延迟预览 **4 路**（实际负载取决于码率、编码方式与硬件）。
 
-> **强烈建议更新至 `v1.7.0`（百倍优化计划）**：从第一性原理全面重构核心链路，在**不增加任何硬件资源、不牺牲功能与稳定性**的前提下实现关键热路径大幅提速与瘦身——编排读路径 COW 快照 **0.4 µs**（彻底消除 10s 超时）、前端 MSE 零拷贝视图解析 **759× 加速**（1,105 ms → 1.46 ms，0 分配）、4 路 1080p60 预览 H.264 直通 **CPU 降 96.6%（29.7×）且省 900 MiB 内存**、MSE 帧打包 **20.4×**、广播序列化 **18.7×**、非关键帧 `copy` 导出支持 **Smart Rendering**（中段零重编，5×～25× 提速）、全 CUDA 9:16 竖屏零 `hwdownload`（CPU -83%）、12 房音频对齐 **3.38× 加速**、安装包模型瘦身 **-40.25 MB（-68.6%）**，并系统消除 `KNOWN_RISKS.md` 全部 21 项代码隐患与兼容边界。同时完整继承 `v1.6.2` 独立支持服务更新检测与应用内反馈能力。
+> **强烈建议更新至 `v1.7.1`（百倍优化计划 + 独立版应用内更新）**：在 `v1.7.0` 全链路 3×～759× 性能优化与 21 项隐患清零基础上，新增**独立版应用内一键下载 + SHA-256 强制校验 + 静默升级重启**（商店版通过 `LSC_STORE_BUILD=1` 物理裁剪严守 10.2.5），并修复持续分析收尾清零活跃回合 FSM 与赛事标题 `auto` 档识别缺陷。
 
 ## 一个回合，四路视角
 
@@ -131,7 +131,9 @@
 | 静态检查（ruff / mypy） | 全仓通过 / 109 源文件 0 错误 |
 | 真机性能验收（RTX 3060 / 16 核） | 编排读快照 **0.4 µs**、MSE 解析 **759×**（1.46 ms）、4 路预览直通 **29.7× 降 CPU / -900 MiB**、MSE 封帧 **20.4×**、广播序列化 **18.7×**、全 CUDA 9:16 零 `hwdownload`（SAR 1:1 / DAR 9:16）、12 房对齐 **3.38×**（272.6 ms，误差 0.00015 ms）、模型包体 **-40.25 MB（-68.6%）** |
 
-最近一轮升级（**v1.7.0 — 百倍优化计划**）：
+最近一轮升级（**v1.7.1 / v1.7.0 — 百倍优化计划**）：
+
+- **独立版应用内一键下载校验升级与持续分析收尾修复（v1.7.1）**：独立安装版支持程序内带进度条下载 + 受控重定向白名单 + PE 魔数与 SHA-256 强制校验 + 忙碌防中断 + 优雅停机静默安装重启，保留官网下载页兜底；商店版通过 `LSC_STORE_BUILD=1` 构建期物理裁剪自更新模块（严守 10.2.5）；修复持续分析连续 `finalize_tail` 尾窗清空活跃回合 FSM 导致 0 切片的缺陷并补充赛事标题 `auto` 提示词。
 
 - **全链路性能与内存极限优化**：编排线程 COW 只读快照 + 6s 磁盘空间 TTL 缓存；前端 MSE 零拷贝 `Uint8Array` 视图与主进程 `FileHandle` LRU 池；4 路预览优先 H.264 `-c:v copy` 免转码；单次脱敏 + 紧凑 JSON 广播与单次 `b"".join` MSE 帧打包；导出 Smart Rendering 精确直拷 + 全 CUDA 9:16 竖屏 + 缓存单次 `ffprobe`；12 房音频对齐 `rfft` 预计算缓存；打包模型 5 文件白名单瘦身 40.25 MB。
 - **全量隐患与兼容边界清零（`RISK-001` ~ `RISK-021`）**：根治录制 9s 重连风暴、MSE 300s 区间断裂冻结死锁、并发 `start_preview` 孤儿进程、`Fmp4SegmentParser` 假 `mdat` 截断、OCR DirectML 静默回退不可观测与多房显存 OOM、截断帧静默接受、剪映草稿 UUID 冲突、Chrome v20 加密识别、流过期 hex 误杀以及 Windows `onnxruntime-directml` 包冲突。
@@ -196,7 +198,7 @@
 
 ### 方式一：安装包（推荐）
 
-- **下载（独立离线安装包）**：从 [Releases](https://github.com/Lawrence7y/LSC/releases) 或 [官网下载页](https://lsc.lawrence7y.top/#download) 下载对应版本的 EXE，例如 `LSC.Setup.1.7.0.exe`（Inno Setup 6 自包含安装包）。独立版支持**应用内一键下载并校验升级**：进度条下载、受控重定向白名单、Windows PE 魔数与 SHA-256 强制校验，校验通过后优雅停机并静默安装重启（`/LAUNCHAFTERUPDATE`）；下载失败/不可用时保留可信官网下载页 `https://lsc.lawrence7y.top/#download` 兜底。
+- **下载（独立离线安装包）**：从 [Releases](https://github.com/Lawrence7y/LSC/releases) 或 [官网下载页](https://lsc.lawrence7y.top/#download) 下载对应版本的 EXE，例如 `LSC.Setup.1.7.1.exe`（Inno Setup 6 自包含安装包）。独立版支持**应用内一键下载并校验升级**：进度条下载、受控重定向白名单、Windows PE 魔数与 SHA-256 强制校验，校验通过后优雅停机并静默安装重启（`/LAUNCHAFTERUPDATE`）；下载失败/不可用时保留可信官网下载页 `https://lsc.lawrence7y.top/#download` 兜底。
 - **Microsoft Store**：[Live Stream Clipper](https://apps.microsoft.com/detail/9NQWM5KPRWF1) —— **商店版仅在 Microsoft Store 渠道分发与更新，不再在官网和 GitHub Release 提供下载**；每次发版仍通过 Partner Center 同步提交，与独立版保持**相同的发版节奏**。商店版（MSIX）与 `.exe` 同一份自包含载荷，装完即用；包内不含 `uv` 与运行时依赖安装器，并通过 `LSC_STORE_BUILD=1` 在构建期物理裁剪 `standaloneUpdater`（替换为 `standaloneUpdater.storeStub.ts`，`IN_APP_UPDATE_SUPPORTED=false`），严格遵守 Microsoft Store 政策 10.2.5。
 - **一次装完，安装阶段不联网**：包内已内置嵌入式 Python 3.12、全部核心与 AI/OCR 依赖（含 DirectML）、FFmpeg/FFprobe、VC++ 运行库 —— 既不需要预装 Python，也不需要联网拉依赖。
 - **不需要管理员权限**：默认装到用户目录（`%LOCALAPPDATA%\Programs`），不弹 UAC；需要装到 Program Files 可在向导里选择“为所有用户安装”。
@@ -526,7 +528,13 @@ npm run verify-bundle    # 缺 python/uv/numpy/ffmpeg 直接失败，避免产�
 
 ## 📜 版本历史
 
-### v1.7.0 — 百倍优化计划（2026-12-26）— 建议立即更新
+### v1.7.1（2026-12-26）— 建议立即更新
+
+- **独立版应用内一键下载校验升级**：新增程序内带进度条下载、受控重定向白名单、Windows PE 魔数与 SHA-256 强制校验、忙碌门禁防中断录制及优雅停机静默重启（`/LAUNCHAFTERUPDATE`）；保留可信官网下载页（`https://lsc.lawrence7y.top/#download`）兜底；Store 版构建期物理裁剪自更新模块（政策 10.2.5）
+- **修复持续分析收尾偶发 0 切片缺陷**：连续 `finalize_tail` 尾窗保留活跃 `COMBAT`/`SETTLE` OCR FSM 与游标，不再静默清零进行中回合；`auto` 档补充赛事/夺冠/全球冠军赛/总决赛/大师赛关键词
+- **分发渠道分流**：微软应用商店版仅在 Microsoft Store 渠道分发与更新，不再在官网和 GitHub Release 放出下载，双渠道保持相同发版节奏
+
+### v1.7.0 — 百倍优化计划（2026-12-26）
 
 - **性能与内存大幅跃升（真机实测）**：编排 COW 只读快照 **0.4 µs** 消除 10s 排队超时；前端 MSE 零拷贝视图解析 **759× 加速**；4 路 1080p60 预览 H.264 直通 **CPU 降 96.6%（29.7×）且省 900 MiB 内存**；MSE 封帧 **20.4×**；广播序列化 **18.7×**；非关键帧 `copy` 导出支持 **Smart Rendering**（中段无损直拷 5×～25× 提速）；全 CUDA 9:16 竖屏零 `hwdownload`（CPU -83%、SAR 1:1 / DAR 9:16）；12 房音频对齐 **3.38× 加速**（272.6 ms）；运行时 5 文件模型白名单让安装包模型直降 **40.25 MB（-68.6%）**
 - **21 项已知隐患与外部兼容风险全面治理（`RISK-001` ~ `RISK-021`）**：彻底消除录制 9s 重连风暴、MSE 300s 断裂假死、`QuotaExceededError` 左缘删未来帧、并发预览孤儿进程、`Fmp4SegmentParser` 假 `mdat` 截断、截断抽帧静默接受、OCR DirectML 静默退化不可观测、多房 ORT 显存 OOM、剪映多草稿 UUID 冲突、斗鱼固定 `did` / 抖音 86s 超时、Chrome v20 加密识别、流过期 hex 误杀、Windows ORT/DML 包覆盖冲突及多实例并发写盘风险

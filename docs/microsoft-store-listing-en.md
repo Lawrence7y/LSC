@@ -1,7 +1,7 @@
 # Microsoft Store 英文列表文案（用于修复 10.7 Localization）
 
 > 提交到 Partner Center 时，请在 **en-US** 语言下使用以下文案；**zh-CN** 语言下保留现有中文文案。
-> 当前应用版本：**1.7.0 (100x Optimization Plan)**。
+> 当前应用版本：**1.7.1 (100x Optimization Plan + Finalization Fix)**。
 
 ---
 
@@ -57,20 +57,18 @@ Stable, private and local: all recording, analysis and export runs on your own P
 ## 此版本的新增功能 / Release Notes
 
 ```
-v1.7.0 — 100x Optimization Plan (Recommended Update)
+v1.7.1 — Continuous Analysis Finalization Fix & Store Hardening (Recommended Update)
 
-[Performance & Memory Breakthroughs (Verified on Real Hardware)]
-• 4-Stream Preview Pass-Through: Prefers H.264 stream copy without transcoding, cutting preview CPU usage by 96.6% (29.7x) and saving ~900 MiB RAM (8.0x)
-• Zero-Copy MSE Playback: Eliminates redundant ArrayBuffer copies on binary video frames (759x faster parsing, 0 extra allocations)
-• Ultra-Low-Latency Orchestration & Messaging: Lock-free COW read snapshots (0.4 µs) eliminate 10s timeouts; 20.4x faster MSE framing; 18.7x faster state broadcast serialization
-• Faster Precision Exports: Smart Rendering for non-keyframe copy cuts (lossless middle copy, 5x–25x faster); full-CUDA zero-copy 9:16 vertical export (-83% CPU, exact 1:1 SAR / 9:16 DAR); 3.4x faster cached source probing
-• Faster Multi-Angle Sync & Smaller Package: 3.38x faster 12-room audio alignment (sub-ms accuracy); removed 40.25 MB (-68.6%) of unused experimental model weights
+[What's Fixed in v1.7.1]
+• Fixed an issue where stopping continuous analysis could occasionally produce 0 rounds: contiguous tail finalization now preserves active in-progress round state instead of resetting the FSM before closing
+• Improved automatic broadcast profile detection for official tournament replays and finals so tournament rounds split accurately
+• Build-time Store channel isolation strictly ensures all Store updates remain managed exclusively by Microsoft Store (Policy 10.2.5)
 
-[21 Reliability & Compatibility Fixes]
-• Eliminated 9s recording reconnect storms, 300s MSE buffer-gap freeze deadlocks, and background-tab false stall resets
-• Fixed concurrent preview orphan processes, strict ISO BMFF box parsing, truncated frame detection, and shared ONNX session VRAM usage
-• Made DirectML-to-CPU OCR fallback observable and prevented Windows ONNX Runtime package conflicts
-• Generated unique UUIDs & non-overlapping microsecond timing for JianYing drafts; hardened platform adapters, Chrome v20 cookie detection, and stream expiry parsing
+[Includes Full v1.7.0 100x Optimization Plan]
+• 4-Stream 1080p60 Preview Pass-Through: H.264 stream copy cuts preview CPU by 96.6% (29.7x) and saves ~900 MiB RAM (8.0x)
+• Zero-Copy MSE Playback (759x faster parsing, 0 extra allocations), lock-free COW orchestration snapshots (0.4 µs), and 20.4x/18.7x faster MSE framing & state broadcasts
+• Precision Exports: Smart Rendering for non-keyframe copy cuts (5x–25x faster), full-CUDA zero-copy 9:16 vertical export (-83% CPU, 1:1 SAR / 9:16 DAR), and 3.38x faster 12-room audio alignment
+• Resolved 21 long-run reliability & compatibility issues (MSE freeze deadlocks, 9s reconnect storms, DirectML fallback observability, JianYing UUID collisions, and platform parsers)
 ```
 
 ## 短标题 / Short Title（可选）

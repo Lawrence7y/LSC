@@ -1,4 +1,27 @@
 # LSC 直播切片系统 — 更新说明
+## v1.7.1（2026-12-26）— 独立版应用内更新与持续分析收尾修复
+
+> **建议立即更新**：面向全部 `v1.7.0` 及更早版本用户，新增独立版应用内一键下载与 SHA-256 强制校验升级，修复持续分析收尾阶段偶发清零活跃回合 FSM 导致 0 切片的缺陷，并同步完成官网 / Microsoft Store 分发渠道分流（商店版仅在 Microsoft Store 渠道更新，双渠道保持相同发版节奏）。
+
+### 新增与改进
+
+- **独立版应用内一键下载校验升级**：更新中心为独立安装包新增程序内下载更新——带实时进度条/速率/取消按钮、受控重定向白名单（最多 3 跳，仅公网 HTTPS，放行 `github.com` 初跳→GitHub 官方发布资产域名，内网/回环/明文 HTTP/未知第三方一律拒绝）、落盘前强制校验文件大小 + Windows PE 魔数（`MZ`）+ SHA-256，安装前二次重算 SHA-256；忙碌门禁阻止中断录制/导出/分析，空闲时优雅关闭 Python 与 FFmpeg 进程树并拉起 Inno Setup 静默安装自动重启（`/SP- /SILENT /CLOSEAPPLICATIONS /NORESTART /LAUNCHAFTERUPDATE`）；同时保留可信官网下载页（`https://lsc.lawrence7y.top/#download`）兜底。
+- **支持服务安装包直链与校验契约**：`support-service` 独立版发布记录新增可选 `installerUrl` / `installerSha256` / `installerSize`（支持旧库自动迁移，发布含直链时强制要求 64 位 SHA-256）；商店渠道严拒任意下载/安装包字段。
+- **Store 构建期物理裁剪（政策 10.2.5）**：`LSC_STORE_BUILD=1` 时 Vite `define` 注入 `__LSC_STORE_BUILD__=true`，并将 `standaloneUpdater.ts` 物理替换为无下载/安装逻辑的 `standaloneUpdater.storeStub.ts`（`IN_APP_UPDATE_SUPPORTED=false`）；Store 构建不注册/不暴露应用内更新 IPC，`build-msix.ps1` 硬断言产物零残留。
+- **官网 / Microsoft Store 渠道分流**：微软应用商店版（`.appx`）不再发布在官网和 GitHub Release 中，仅在 Microsoft Store 渠道分发与更新，每次发版同步提交 Partner Center，与独立版保持相同更新速度；官网下载区移除 Microsoft Store 按钮，仅保留独立离线安装包入口。
+
+### 关键缺陷修复
+
+- **修复持续分析收尾偶发 0 切片缺陷**：停录进入连续 `finalize_tail` 尾窗时，若 `ocr_fsm` 正在跟踪 `COMBAT`/`SETTLE` 未闭合回合，由 `prepare_ocr_runtime_for_finalize_tail` 保留连续 FSM 与游标以正确闭合回合，不再静默清零；仅在跳回非连续历史缺口或 FSM 空闲时重置。
+- **完善 `auto` 赛事标题识别**：`valorant_profile.py` 的 `_BROADCAST_HINTS` 补充「夺冠 / 全球冠军赛 / 冠军赛 / 大师赛 / 总决赛 / 季后赛」，使 `EDG夺冠回顾` 等官方赛事回放在 `auto` 档自动命中 `broadcast` 策略。
+
+### 验证
+
+- `pytest`：**2,764 passed / 0 failed**；`support-service`：**77 passed / 0 failed**；
+- `ruff check .`：**0 错误**；`mypy --show-error-codes`（109 源文件）：**0 错误**；
+- `lsc-electron`：渲染层 + Electron 主进程 `tsc --noEmit` **0 错误**，`vitest` **64 文件 / 765 passed**；
+- 真机端到端复测（`06:12` `EDG夺冠回顾` 194s 录像）：`auto` 自动判 `broadcast`，增量 + 收尾连续保留 FSM 在 `pov`（1 段）与 `broadcast`（2 段）下均稳定出回合，Smart Rendering `copy` 与全 CUDA 9:16 竖屏均正常出片。
+
 ## v1.7.0 — 百倍优化计划（2026-12-26）
 
 > **建议立即更新**：本次「百倍优化计划」从第一性原理全面重构录制/预览、跨线程编排、前端 MSE、导出与对齐、AI 分析及打包链路，在**不增加硬件、不牺牲任何功能与稳定性**的前提下实现关键热路径 **3×～759× 加速** 与 **安装包 40.25 MB 瘦身**，并集中消除台账 `KNOWN_RISKS.md` 中全部已核实的代码级隐患与外部兼容边界（`RISK-001` ~ `RISK-021`）。
@@ -46,13 +69,6 @@
   - 斗鱼随机化 `did`、抖音回退超时收口至 35s、V2 解析复用新鲜 `_ParseCache`、5 平台 401/403 与 schema 变更统一上报降级告警；
   - `cookie_helper` 区分 Chrome v20 App-Bound 加密与未配置 Cookie；`stream_expiry` 严格过期键名白名单 + 时间窗防 hex 签名误杀；按 `auth_mode` 统一 probe/ingest Cookie 头；
   - `requirements-ai.txt` 按 `sys_platform` 分流 `onnxruntime-directml`（Windows）与 `onnxruntime`（非 Windows），彻底杜绝 ORT 包覆盖破坏 DML；`prep-bundle.ps1` 钉版 uv/FFmpeg + SHA-256 校验 + DML 自检；安装器补齐 Windows 长路径提示。
-
-### 独立版应用内下载校验更新与分发渠道分流（仍为 v1.7.0）
-
-- **独立版应用内一键下载校验更新**：更新中心为独立安装包新增应用内更新：带进度条与实时速度/剩余状态下载、受控重定向白名单（最多 3 跳，仅公网 HTTPS，放行 `github.com` 初跳→GitHub 官方发布资产域名，内网/回环/明文 HTTP/未知第三方一律拒绝）、落盘前强制校验文件大小 + Windows PE 魔数（`MZ`）+ SHA-256，安装前二次重算 SHA-256；忙碌门禁阻止中断录制，校验通过后以 `/SP- /SILENT /CLOSEAPPLICATIONS /NORESTART /LAUNCHAFTERUPDATE` 优雅停机并静默安装重启；下载不可用时保留可信官网下载页（`https://lsc.lawrence7y.top/#download`）兜底。支持服务版本接口新增 `installerUrl` / `installerSha256` / `installerSize`（仅 `standalone` 可用，`store` 严拒）。
-- **官网 / Microsoft Store 渠道分流（相同发版节奏）**：微软应用商店版（`.appx`）不再发布在官网和 GitHub Release 中，仅在 Microsoft Store 渠道分发与更新，每次发版仍通过 Partner Center 同步提交，与独立版保持相同的更新速度；官网下载区仅保留独立离线安装包入口，移除 Microsoft Store 按钮与旧占位说明。
-- **Store 构建期物理裁剪（政策 10.2.5）**：`LSC_STORE_BUILD=1` 时 Vite `define` 注入 `__LSC_STORE_BUILD__=true`，并把 `standaloneUpdater.ts` 替换为无下载/安装执行的 `standaloneUpdater.storeStub.ts`（`IN_APP_UPDATE_SUPPORTED=false`）；Store 构建不注册/不暴露应用内更新 IPC，`build-msix.ps1` 硬断言产物不含 `support:start-update-download` / `support:install-downloaded-update` / `/LAUNCHAFTERUPDATE`。
-- **持续分析收尾加固**：收尾任务改 O(1) 去重与有界队列，定稿即淘汰审计缓存并改增量追加以消除长跑 O(N²) 复制；停录后仍补扫尾段并将回合入列待确认，收尾路径不再重复收尾或丢失结果。
 
 ### 验证
 

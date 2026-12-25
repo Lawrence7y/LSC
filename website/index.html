@@ -57,10 +57,10 @@
             <h1 id="title">多路直播，<br><span>一键同步切片</span></h1>
             <p><span>用 LSC 同时录制多达 12 路直播，</span><span>按声音对齐各路画面。</span><span>只标记一次，</span><span>批量导出多视角视频或剪映草稿。</span></p>
             <div class="hero-actions">
-              <a class="button main-action" href="https://github.com/Lawrence7y/LSC/releases/download/v1.7.0/LSC.Setup.1.7.0.exe"><i data-icon="windows"></i>下载 Windows 版</a>
+              <a class="button main-action" href="https://github.com/Lawrence7y/LSC/releases/download/v1.7.1/LSC.Setup.1.7.1.exe"><i data-icon="windows"></i>下载 Windows 版</a>
               <button class="button watch" data-demo><i data-icon="play"></i>观看原片<small>00:45</small></button>
             </div>
-            <div class="release"><a href="https://github.com/Lawrence7y/LSC/releases/tag/v1.7.0" target="_blank" rel="noopener"><span class="status"></span>v1.7.0 · 百倍优化计划</a><span>Windows 10 / 11 x64</span><span>免费开源</span></div>
+            <div class="release"><a href="https://github.com/Lawrence7y/LSC/releases/tag/v1.7.1" target="_blank" rel="noopener"><span class="status"></span>v1.7.1 · 百倍优化计划</a><span>Windows 10 / 11 x64</span><span>免费开源</span></div>
           </div>
           <button class="stage" data-demo aria-label="播放《一个回合，四路视角》完整原片，1080p 60 帧，有声">
             <span class="art" aria-hidden="true">
@@ -253,14 +253,14 @@
     <section class="container help section" id="faq" aria-labelledby="help-title">
       <div><h2 id="help-title">常见问题</h2><a class="inline" href="https://github.com/Lawrence7y/LSC#readme" target="_blank" rel="noopener">阅读使用指南<i data-icon="external"></i></a></div>
       <div class="questions">
-        <details open><summary>v1.7.0「百倍优化计划」更新了什么？为什么强烈建议升级？<i data-icon="plus"></i></summary><p><strong>v1.7.0「百倍优化计划」</strong>在不增加任何硬件资源的前提下，对核心链路进行了系统级重构与真机压测验收：编排只读快照 <strong>0.4 µs</strong> 彻底消除 10 秒超时；前端 MSE 零拷贝解析提速 <strong>759 倍</strong>；4 路 1080p60 预览优先 H.264 直通，<strong>CPU 降低 96.6%（29.7×）并节省 900 MiB 内存</strong>；非关键帧原画导出升级 <strong>Smart Rendering</strong>（中段零重编提速 5×～25×）；9:16 竖屏导出升级全 CUDA 零拷贝滤镜链（CPU 降低 83%）；12 房音频对齐提速 <strong>3.38 倍</strong>；清理冗余实验权重使安装包模型直降 <strong>40.25 MB（-68.6%）</strong>；并集中消除了 21 项长跑稳定性、剪映多草稿 UUID 冲突、MSE 冻结死锁与平台/DirectML 兼容隐患。同时完整保留 v1.6.2 的独立支持服务更新检测与应用内问题反馈能力，建议所有用户立即升级。</p></details>
+        <details open><summary>v1.7.1「百倍优化计划」更新了什么？为什么强烈建议升级？<i data-icon="plus"></i></summary><p><strong>v1.7.1</strong> 完整包含 <strong>v1.7.0「百倍优化计划」</strong>全链路真机实测优化——编排只读快照 <strong>0.4 µs</strong> 彻底消除 10 秒超时；前端 MSE 零拷贝解析提速 <strong>759 倍</strong>；4 路 1080p60 预览优先 H.264 直通，<strong>CPU 降低 96.6%（29.7×）并节省 900 MiB 内存</strong>；非关键帧原画导出升级 <strong>Smart Rendering</strong>（中段零重编提速 5×～25×）；9:16 竖屏导出升级全 CUDA 零拷贝滤镜链（CPU 降低 83%）；12 房音频对齐提速 <strong>3.38 倍</strong>；安装包模型直降 <strong>40.25 MB（-68.6%）</strong>并消除 21 项已知隐患——并在此基础上<strong>新增独立版应用内一键下载 + SHA-256 强制校验 + 静默升级重启</strong>，以及<strong>修复持续分析收尾偶发 0 切片缺陷</strong>（连续尾窗保留活跃回合 FSM、自动识别官方赛事/夺冠回顾标题），强烈建议所有用户立即升级。</p></details>
         <details><summary>第一次使用，怎么录下并导出一段直播？<i data-icon="plus"></i></summary><p>粘贴直播间链接，选好画质后开启预览和录制。多视角素材先点「一键对齐」，再按 I 和 O 设置起止点，加入切片列表。确认后按 Ctrl + E 导出。可在「设置 › 关于与更新」重看新手引导。</p></details>
         <details><summary>支持哪些平台？直播间连接失败怎么办？<i data-icon="plus"></i></summary><p>支持哔哩哔哩、抖音、虎牙、斗鱼、快手、小红书、微博、Twitch 和 Kick，也可以输入媒体直链，或尝试解析其他直播页面。部分平台或高画质需要登录。请先确认主播正在直播，在「设置 › 平台凭证 Cookie」底部找到「平台自检」，粘贴链接后检查解析、线路和登录状态。</p></details>
         <details><summary>电脑需要什么配置？必须有独立显卡吗？<i data-icon="plus"></i></summary><p>需要 Windows 10 或 11 的 64 位系统，无需独立显卡。录制默认直拷原始流，转码支持 CPU、NVIDIA NVENC、Intel QSV 和 AMD AMF。安装包内的文字识别优先使用 DirectML 加速，不可用时可用 CPU，识别会慢一些。原画录制每路每小时约占 0.5–2 GB，实际占用取决于码率。</p></details>
         <details><summary>所有内容都可以自动识别和对齐吗？<i data-icon="plus"></i></summary><p>自动识别回合目前面向《无畏契约》。其他直播可手动打点、多视角对齐并批量导出。对齐需要各路有相同的声音，例如游戏音效。遇到静音、解说声盖过原声或中途重连时，建议重新对齐并核对画面。</p></details>
         <details><summary>直播断流或者磁盘空间不足怎么办？<i data-icon="plus"></i></summary><p>网络抖动时，LSC 会尝试自动重连。停止录制后会检查文件，剩余磁盘空间低于 2 GB 时会停止录制。长时间录制前，请在设置中检查存储目录和可用空间。</p></details>
         <details><summary>怎么把切片送到剪映？<i data-icon="plus"></i></summary><p>安装剪映专业版后，在「设置 › 存储与草稿」确认自动识别的草稿目录，也可以手动选择。确认切片边界后生成草稿，再打开剪映继续剪辑。请保留草稿引用的本地素材。</p></details>
-        <details><summary>离线安装包和 Microsoft Store 版有什么区别？从哪里更新？<i data-icon="plus"></i></summary><p>两个渠道功能一致，并保持相同的发版节奏（每次发版同步提交 Partner Center）。独立离线安装包从本页或 GitHub Release 下载，支持应用内一键下载并校验升级：带进度条下载、受控重定向白名单、PE 魔数与 SHA-256 强制校验，校验通过后优雅停机并静默安装重启；也可随时回到本下载页手动下载 v1.7.0 离线包兜底。Microsoft Store 版仅在 Microsoft Store 渠道分发与更新，不再在官网和 GitHub Release 提供下载，请在 Microsoft Store 中获取更新。</p></details>
+        <details><summary>离线安装包和 Microsoft Store 版有什么区别？从哪里更新？<i data-icon="plus"></i></summary><p>两个渠道功能一致，并保持相同的发版节奏（每次发版同步提交 Partner Center）。独立离线安装包从本页或 GitHub Release 下载，支持应用内一键下载并校验升级：带进度条下载、受控重定向白名单、PE 魔数与 SHA-256 强制校验，校验通过后优雅停机并静默安装重启；也可随时回到本下载页手动下载 v1.7.1 离线包兜底。Microsoft Store 版仅在 Microsoft Store 渠道分发与更新，不再在官网和 GitHub Release 提供下载，请在 Microsoft Store 中获取更新。</p></details>
         <details><summary>软件收费吗？录制内容会上传吗？<i data-icon="plus"></i></summary><p>LSC 免费开源，无需注册 LSC 账号。录制、分析和导出都在本机进行，录制内容不会上传。拉流会连接对应平台；更新检查与反馈功能在你主动点击或开启相应授权后，才会访问已配置的支持服务或应用商店，不默认访问 GitHub。</p><p>如果没有配置有效的 Cookie，LSC 可能尝试从本机 Chrome 或 Edge 默认配置中读取哔哩哔哩、抖音或虎牙的登录状态，仅用于对应平台的请求，不另存，当前没有单独的关闭开关。请在授权范围内录制和使用内容。<a href="https://github.com/Lawrence7y/LSC/blob/main/PRIVACY.md" target="_blank" rel="noopener">查看隐私政策</a></p></details>
       </div>
     </section>
@@ -268,12 +268,12 @@
       <div class="container">
         <i data-icon="brand"></i>
         <h2 id="download-title">下载 LSC 直播切片工作台</h2>
-        <p>适用于 Windows 10 / 11 x64，安装包已包含 Python 与 FFmpeg。<strong>强烈建议升级至 v1.7.0（百倍优化计划）</strong>，畅享零拷贝低占用预览、Smart Rendering 极速导出与全面长跑稳定性加固。</p>
+        <p>适用于 Windows 10 / 11 x64，安装包已包含 Python 与 FFmpeg。<strong>强烈建议升级至 v1.7.1（百倍优化计划 + 应用内更新与收尾修复）</strong>，畅享零拷贝低占用预览、Smart Rendering 极速导出与全面长跑稳定性加固。</p>
         <div class="hero-actions">
-          <a class="button main-action" href="https://github.com/Lawrence7y/LSC/releases/download/v1.7.0/LSC.Setup.1.7.0.exe"><i data-icon="download"></i>下载离线安装包</a>
+          <a class="button main-action" href="https://github.com/Lawrence7y/LSC/releases/download/v1.7.1/LSC.Setup.1.7.1.exe"><i data-icon="download"></i>下载离线安装包</a>
         </div>
-        <div class="release"><span>离线包 v1.7.0 · 约 260.5 MB（较上版瘦身 32.5 MB）</span><a href="https://github.com/Lawrence7y/LSC/releases/tag/v1.7.0" target="_blank" rel="noopener">v1.7.0 更新说明<i data-icon="external"></i></a><a href="https://github.com/Lawrence7y/LSC/releases" target="_blank" rel="noopener">全部版本<i data-icon="external"></i></a></div>
-        <p>独立离线安装包支持应用内一键下载并校验升级：进度条下载、受控重定向白名单、PE 魔数与 SHA-256 强制校验，校验通过后优雅停机并静默安装、自动重启新版；如遇网络异常，可随时回到本下载页手动下载 v1.7.0 离线包兜底。</p>
+        <div class="release"><span>离线包 v1.7.1 · 约 260.5 MB（较 v1.6.2 瘦身 32.5 MB）</span><a href="https://github.com/Lawrence7y/LSC/releases/tag/v1.7.1" target="_blank" rel="noopener">v1.7.1 更新说明<i data-icon="external"></i></a><a href="https://github.com/Lawrence7y/LSC/releases" target="_blank" rel="noopener">全部版本<i data-icon="external"></i></a></div>
+        <p>独立离线安装包支持应用内一键下载并校验升级：进度条下载、受控重定向白名单、PE 魔数与 SHA-256 强制校验，校验通过后优雅停机并静默安装、自动重启新版；如遇网络异常，可随时回到本下载页手动下载 v1.7.1 离线包兜底。</p>
         <p>微软应用商店版仅在 Microsoft Store 渠道分发与更新，不再在官网和 GitHub Release 提供下载，但与独立版保持相同的发版节奏（每次发版同步提交 Partner Center）。</p>
       </div>
     </section>

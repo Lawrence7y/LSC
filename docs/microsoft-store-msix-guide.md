@@ -3,13 +3,13 @@
 > 本指南解决认证报告中的 **10.2.5 Security - Installing and Updating Store Apps**：
 > *"The product is primarily an installer for another app. Products distributed through the Store may only be installed through the Store."*
 
-## 当前状态（2026-12-26，v1.7.0 — 百倍优化计划）
+## 当前状态（2026-12-26，v1.7.1）
 
 | 项 | 值 |
 | :--- | :--- |
-| 商店在架版本 | `1.6.0.0`（Submission 6，`12/22/2026`） |
-| 待提交新版本 | `1.7.0.0`（`v1.7.0 — 百倍优化计划`，`12/26/2026`） |
-| 包文件名 | `lsc-electron/release/LiveStreamClipper-1.7.0.appx` |
+| 商店在架版本 | `1.7.0.0`（Submission 8，`12/25/2026`） |
+| 待提交新版本 | `1.7.1.0`（Submission 9：`v1.7.1` 应用内更新裁剪与持续分析收尾修复，`12/26/2026`） |
+| 包文件名 | `lsc-electron/release/LiveStreamClipper-1.7.1.appx` |
 | 构建入口 | `cd lsc-electron && .\scripts\build-msix.ps1 -SkipPrep`（须先注入 `LSC_SUPPORT_API_URL` / `LSC_SUPPORT_DOWNLOAD_HOSTS`） |
 
 > **双渠道发版要求（硬约束）**：每次程序版本更新后，**必须同时维护 GitHub Release（仅独立离线安装包）与 Microsoft Store（仅商店版），两个渠道保持相同的发版节奏/更新速度**，缺一不可；微软应用商店版（`.appx`）**不再在官网和 GitHub Release 提供下载**，仅在 Microsoft Store 渠道分发与更新：

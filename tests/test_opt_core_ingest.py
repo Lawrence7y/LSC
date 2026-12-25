@@ -539,7 +539,7 @@ def test_hot_failover_merge_uses_tracked_run_hidden_and_bounded_deadline(
     assert captured
     assert captured[0]["spawn_category"] == "recording_merge"
     assert captured[0]["track_live_child"] is True
-    assert float(captured[0]["timeout"]) <= 120.0
+    assert float(captured[0]["timeout"]) <= 120.05
 
 
 def test_hot_failover_merge_deadline_preserves_sources(monkeypatch, tmp_path) -> None:

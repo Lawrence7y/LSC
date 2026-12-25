@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -264,8 +265,9 @@ def test_website_download_channel_copy_matches_distribution_policy() -> None:
     assert "9nqwm5kprwf1" not in download.lower()
     assert 'data-icon="store"' not in download
     assert "商店版的版本和大小以 Microsoft Store 页面为准" not in site
-    assert "LSC.Setup.1.7.0.exe" in download
-    assert "v1.7.0" in download
+    pkg_version = json.loads(_read(ELECTRON_DIR / "package.json"))["version"]
+    assert f"LSC.Setup.{pkg_version}.exe" in download
+    assert f"v{pkg_version}" in download
     # 说明独立版应用内下载校验升级 + Store 渠道分流与同节奏发版口径
     for needle in ("应用内", "SHA-256", "离线包", "Microsoft Store", "相同的发版节奏"):
         assert needle in download, needle
