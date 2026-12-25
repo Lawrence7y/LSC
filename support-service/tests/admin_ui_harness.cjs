@@ -367,6 +367,88 @@ async function main() {
   assert.strictEqual(check2.items.find((r) => r.id === release.id).publishedAt, originalPublishedAt)
   window.fetch = baseFetch
 
+  // --- 独立版安装包直链 / SHA-256 / 大小：新建联动禁用、编辑回填、保存与原地清空 ---
+  doc.getElementById('release-installer-url').value = 'https://downloads.example.com/draft.exe'
+  doc.getElementById('release-installer-sha256').value = 'a'.repeat(64)
+  doc.getElementById('release-installer-size').value = '123'
+  doc.getElementById('release-channel').value = 'store'
+  doc.getElementById('release-channel').dispatchEvent(new window.Event('change', { bubbles: true }))
+  assert.strictEqual(doc.getElementById('release-installer-url').disabled, true, 'create installer url disabled for store')
+  assert.strictEqual(doc.getElementById('release-installer-sha256').disabled, true, 'create installer sha disabled for store')
+  assert.strictEqual(doc.getElementById('release-installer-size').disabled, true, 'create installer size disabled for store')
+  assert.strictEqual(doc.getElementById('release-installer-url').value, '', 'create installer url cleared for store')
+  assert.strictEqual(doc.getElementById('release-installer-sha256').value, '', 'create installer sha cleared for store')
+  assert.strictEqual(doc.getElementById('release-installer-size').value, '', 'create installer size cleared for store')
+  doc.getElementById('release-channel').value = 'standalone'
+  doc.getElementById('release-channel').dispatchEvent(new window.Event('change', { bubbles: true }))
+  assert.strictEqual(doc.getElementById('release-installer-url').disabled, false, 'create installer url enabled for standalone')
+  assert.strictEqual(doc.getElementById('release-installer-sha256').disabled, false, 'create installer sha enabled for standalone')
+  assert.strictEqual(doc.getElementById('release-installer-size').disabled, false, 'create installer size enabled for standalone')
+
+  const installerUrl = 'https://downloads.example.com/lsc-setup-1.6.2-installer.exe'
+  const installerSha = 'a'.repeat(64)
+  const editBtn3 = doc.querySelector('#release-list .release-item .actions button')
+  editBtn3.dispatchEvent(new window.Event('click', { bubbles: true }))
+  await waitFor(() => doc.getElementById('release-edit-form').hidden === false, 4000, 'edit form visible for installer fields')
+  doc.getElementById('release-edit-installer-url').value = installerUrl
+  doc.getElementById('release-edit-installer-sha256').value = installerSha
+  doc.getElementById('release-edit-installer-size').value = '104857600'
+  doc.getElementById('release-edit-form').dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }))
+  await waitFor(() => doc.getElementById('release-list').textContent.includes(installerUrl), 4000, 'installer url rendered in release list')
+  assert.ok(doc.getElementById('release-list').textContent.includes(installerSha), 'installer sha rendered in release list')
+  const check3 = await (await fetch(apiUrl + '/api/v1/admin/releases', { headers: authHeaders })).json()
+  const withInstaller = check3.items.find((r) => r.id === release.id)
+  assert.strictEqual(withInstaller.installerUrl, installerUrl)
+  assert.strictEqual(withInstaller.installerSha256, installerSha)
+  assert.strictEqual(withInstaller.installerSize, 104857600)
+  assert.strictEqual(withInstaller.publishedAt, originalPublishedAt, 'installer edit preserves publishedAt')
+
+  // 重新打开编辑表单：新字段回填
+  const editBtn4 = doc.querySelector('#release-list .release-item .actions button')
+  editBtn4.dispatchEvent(new window.Event('click', { bubbles: true }))
+  await waitFor(() => doc.getElementById('release-edit-form').hidden === false, 4000, 'edit form reopened for backfill')
+  assert.strictEqual(doc.getElementById('release-edit-installer-url').value, installerUrl, 'installer url backfilled')
+  assert.strictEqual(doc.getElementById('release-edit-installer-sha256').value, installerSha, 'installer sha backfilled')
+  assert.strictEqual(doc.getElementById('release-edit-installer-size').value, '104857600', 'installer size backfilled')
+  assert.strictEqual(doc.getElementById('release-edit-installer-url').disabled, false, 'standalone edit installer inputs enabled')
+
+  // 原地清空：清空三项并保存，服务器字段变 null
+  doc.getElementById('release-edit-installer-url').value = ''
+  doc.getElementById('release-edit-installer-sha256').value = ''
+  doc.getElementById('release-edit-installer-size').value = ''
+  doc.getElementById('release-edit-form').dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }))
+  await waitFor(() => !doc.getElementById('release-list').textContent.includes(installerUrl), 4000, 'installer url cleared from release list')
+  const check4 = await (await fetch(apiUrl + '/api/v1/admin/releases', { headers: authHeaders })).json()
+  const cleared = check4.items.find((r) => r.id === release.id)
+  assert.strictEqual(cleared.installerUrl, null)
+  assert.strictEqual(cleared.installerSha256, null)
+  assert.strictEqual(cleared.installerSize, null)
+  assert.strictEqual(cleared.publishedAt, originalPublishedAt, 'installer clear preserves publishedAt')
+
+  // --- store 渠道编辑表单打开时：安装包输入禁用并清空 ---
+  const storeCreate = await fetch(apiUrl + '/api/v1/admin/releases', {
+    method: 'POST',
+    headers: authHeaders,
+    body: JSON.stringify({ channel: 'store', version: '1.6.9', title: '商店版', highlights: [], priority: 'normal', storeTested: true, status: 'draft' }),
+  })
+  assert.strictEqual(storeCreate.status, 201)
+  const unpublishBtn = Array.from(doc.querySelectorAll('#release-list .release-item .actions button')).find((b) => b.textContent === '下架')
+  assert.ok(unpublishBtn, 'unpublish button exists')
+  unpublishBtn.dispatchEvent(new window.Event('click', { bubbles: true }))
+  await waitFor(() => doc.getElementById('release-list').textContent.includes('商店版'), 4000, 'store release rendered')
+  const storeItem = Array.from(doc.querySelectorAll('#release-list .release-item')).find((el) => el.textContent.includes('商店版'))
+  assert.ok(storeItem, 'store release item exists')
+  const storeEditBtn = Array.from(storeItem.querySelectorAll('.actions button')).find((b) => b.textContent === '编辑')
+  storeEditBtn.dispatchEvent(new window.Event('click', { bubbles: true }))
+  await waitFor(() => doc.getElementById('release-edit-form').hidden === false, 4000, 'store edit form visible')
+  assert.strictEqual(doc.getElementById('release-edit-installer-url').disabled, true, 'store edit installer url disabled')
+  assert.strictEqual(doc.getElementById('release-edit-installer-sha256').disabled, true, 'store edit installer sha disabled')
+  assert.strictEqual(doc.getElementById('release-edit-installer-size').disabled, true, 'store edit installer size disabled')
+  assert.strictEqual(doc.getElementById('release-edit-installer-url').value, '', 'store edit installer url cleared')
+  assert.strictEqual(doc.getElementById('release-edit-installer-sha256').value, '', 'store edit installer sha cleared')
+  assert.strictEqual(doc.getElementById('release-edit-installer-size').value, '', 'store edit installer size cleared')
+  doc.getElementById('release-edit-cancel').dispatchEvent(new window.Event('click', { bubbles: true }))
+
   // --- MUST DO 3：分页（limit=2）与翻页失败不乱 offset ---
   const sizeSelect = doc.getElementById('feedback-page-size')
   const opt2 = doc.createElement('option')

@@ -6,6 +6,7 @@
  */
 
 const assert = require('assert')
+const crypto = require('crypto')
 const fs = require('fs')
 const http = require('http')
 const os = require('os')
@@ -23,6 +24,13 @@ const supportValidation = require(path.join(buildDir, 'supportValidation.js'))
 const supportClient = require(path.join(buildDir, 'supportClient.js'))
 const supportCredentials = require(path.join(buildDir, 'supportCredentials.js'))
 const { SupportController } = require(path.join(buildDir, 'supportController.js'))
+const {
+  createStandaloneUpdater,
+  IN_APP_UPDATE_SUPPORTED,
+  INSTALLER_ARGS,
+} = require(path.join(buildDir, 'standaloneUpdater.js'))
+
+const REPO_ROOT = path.resolve(__dirname, '..')
 
 const STORE_DEEP_LINK = supportConfig.STORE_DEEP_LINK
 const STORE_WEB_URL = supportConfig.STORE_WEB_URL
@@ -72,6 +80,14 @@ function makeController(overrides = {}) {
     requestTimeoutMs: overrides.requestTimeoutMs,
     submitTimeoutMs: overrides.submitTimeoutMs,
   }
+  if (Object.prototype.hasOwnProperty.call(overrides, 'isStoreBuild')) {
+    deps.isStoreBuild = overrides.isStoreBuild
+  }
+  if (Object.prototype.hasOwnProperty.call(overrides, 'updater')) {
+    deps.updater = overrides.updater
+  }
+  if (overrides.onUpdateDownloadState) deps.onUpdateDownloadState = overrides.onUpdateDownloadState
+  if (overrides.launchInstallerAndQuit) deps.launchInstallerAndQuit = overrides.launchInstallerAndQuit
   return { controller: new SupportController(deps), opened, logs, userDataDir, logsDir }
 }
 
@@ -426,6 +442,7 @@ test('controller: standalone checkUpdate / openUpdate happy path', async () => {
       version: '1.6.1',
       channel: 'standalone',
       configured: true,
+      inAppUpdateSupported: true,
     })
     const update = await controller.checkUpdate()
     assert.deepStrictEqual(update, {
@@ -434,6 +451,7 @@ test('controller: standalone checkUpdate / openUpdate happy path', async () => {
       title: 'LSC 1.6.2',
       highlights: ['修复导出', '优化更新'],
       priority: 'recommended',
+      canInAppUpdate: false,
     })
     assert.ok(fake.requests[0].url.includes('channel=standalone'))
     assert.ok(fake.requests[0].url.includes('current=1.6.1'))
@@ -536,6 +554,7 @@ test('controller: store openUpdate fallback and works unconfigured', async () =>
     version: '1.6.1',
     channel: 'store',
     configured: false,
+    inAppUpdateSupported: false,
   })
   await controller.openUpdate()
   assert.deepStrictEqual(opened, [STORE_DEEP_LINK, STORE_WEB_URL])
@@ -1573,13 +1592,39 @@ test('supportBuildConfig: build-time defines and safe typeof fallback', () => {
   assert.deepStrictEqual(defines, {
     __LSC_SUPPORT_API_URL__: '"https://support.example.com"',
     __LSC_SUPPORT_DOWNLOAD_HOSTS__: '"downloads.example.com , cdn.example.com"',
+    __LSC_STORE_BUILD__: 'false',
   })
   assert.ok(!JSON.stringify(defines).includes('ADMIN_SECRET'))
   assert.ok(!JSON.stringify(defines).includes('TOKEN_SHOULD_NOT'))
   assert.deepStrictEqual(buildConfig.buildSupportMainDefines({}), {
     __LSC_SUPPORT_API_URL__: '""',
     __LSC_SUPPORT_DOWNLOAD_HOSTS__: '""',
+    __LSC_STORE_BUILD__: 'false',
   })
+
+  // Store 构建标记只接受显式 "1" / "true"（大小写不敏感），其余一律 false
+  assert.strictEqual(buildConfig.isStoreBuildEnv({ LSC_STORE_BUILD: '1' }), true)
+  assert.strictEqual(buildConfig.isStoreBuildEnv({ LSC_STORE_BUILD: 'true' }), true)
+  assert.strictEqual(buildConfig.isStoreBuildEnv({ LSC_STORE_BUILD: 'TRUE' }), true)
+  assert.strictEqual(buildConfig.isStoreBuildEnv({}), false)
+  assert.strictEqual(buildConfig.isStoreBuildEnv({ LSC_STORE_BUILD: '0' }), false)
+  const storeDefines = buildConfig.buildSupportMainDefines({
+    LSC_SUPPORT_API_URL: 'https://support.example.com',
+    LSC_STORE_BUILD: '1',
+  })
+  assert.strictEqual(storeDefines.__LSC_STORE_BUILD__, 'true')
+  // preload 只注入 Store 构建标记，不注入任何服务地址或域名
+  assert.deepStrictEqual(buildConfig.buildSupportPreloadDefines({}), {
+    __LSC_STORE_BUILD__: 'false',
+  })
+  assert.deepStrictEqual(
+    buildConfig.buildSupportPreloadDefines({
+      LSC_STORE_BUILD: '1',
+      LSC_SUPPORT_API_URL: 'https://support.example.com',
+      LSC_SUPPORT_DOWNLOAD_HOSTS: 'downloads.example.com',
+    }),
+    { __LSC_STORE_BUILD__: 'true' },
+  )
 
   // 未经 Vite define（直接 tsc 输出）：typeof 安全降级为未配置，不抛 ReferenceError
   assert.strictEqual(supportConfig.getBuildTimeSupportApiUrl(), '')
@@ -1641,6 +1686,22 @@ test('supportBuildConfig: build-time defines and safe typeof fallback', () => {
   )
   assert.strictEqual(emptyBaked.resolveSupportApiInput({}), '')
   assert.deepStrictEqual(emptyBaked.resolveDownloadHostsInput({}), [])
+
+  // Store 构建：__LSC_STORE_BUILD__ 烘焙为 true，运行时 isBuildTimeStoreBuild() 为真
+  const storeBuilt = esbuild.buildSync({
+    entryPoints: [sourcePath],
+    bundle: false,
+    write: false,
+    format: 'cjs',
+    platform: 'node',
+    target: 'node18',
+    define: storeDefines,
+  })
+  const storeBakedFile = path.join(makeTempDir('lsc-baked-store-'), 'supportConfig.cjs')
+  fs.writeFileSync(storeBakedFile, storeBuilt.outputFiles[0].text, 'utf8')
+  const storeBaked = require(storeBakedFile)
+  assert.strictEqual(storeBaked.isBuildTimeStoreBuild(), true)
+  assert.strictEqual(baked.isBuildTimeStoreBuild(), false)
 })
 
 test('supportCredentials: save failure preserves previous file and cleans temp', () => {
@@ -1686,6 +1747,522 @@ test('supportCredentials: save failure preserves previous file and cleans temp',
   const loaded = supportCredentials.loadCredentialEntries(file, fakeCrypto)
   assert.strictEqual(loaded.length, 1)
   assert.strictEqual(loaded[0].token, entryA.token)
+})
+
+// ---------------------------------------------------------------------------
+// 独立版应用内更新器：下载 / 校验 / 取消 / Store 裁剪
+// ---------------------------------------------------------------------------
+
+function sha256Hex(buffer) {
+  return crypto.createHash('sha256').update(buffer).digest('hex')
+}
+
+function makeUpdater(updatesDir, overrides = {}) {
+  const states = []
+  const logs = []
+  let launched = null
+  const updater = createStandaloneUpdater({
+    updatesDir,
+    isPackaged: overrides.isPackaged === undefined ? false : overrides.isPackaged,
+    userAgent: overrides.userAgent || (() => 'LSC-App/1.6.2'),
+    allowedDownloadHosts: overrides.allowedDownloadHosts || (() => []),
+    onStateChange: (state) => states.push(state),
+    log: (level, message) => logs.push([level, message]),
+    launchInstaller:
+      overrides.launchInstaller ||
+      (async (installerPath, args) => {
+        launched = { installerPath, args }
+      }),
+    allowLoopbackForTest: overrides.allowLoopbackForTest === true,
+    stallTimeoutMs: overrides.stallTimeoutMs || 5000,
+    maxBytes: overrides.maxBytes,
+  })
+  return { updater, states, logs, getLaunched: () => launched }
+}
+
+test('standaloneUpdater: loopback download verifies PE + sha256, reports progress, installs with silent args', async () => {
+  assert.strictEqual(IN_APP_UPDATE_SUPPORTED, true)
+  const installerBytes = Buffer.concat([
+    Buffer.from('MZ'),
+    Buffer.from('fake-inno-setup-payload-'.repeat(200), 'utf8'),
+  ])
+  const sha = sha256Hex(installerBytes)
+  const server = await startServer((req, res) => {
+    if (req.url === '/dl/lsc-setup-1.7.0.exe') {
+      res.writeHead(200, {
+        'Content-Type': 'application/octet-stream',
+        'Content-Length': String(installerBytes.length),
+      })
+      // 分块写出：保证进度回调与流式落盘都真实走一遍
+      let offset = 0
+      const chunkSize = 1024
+      const tick = () => {
+        if (offset >= installerBytes.length) {
+          res.end()
+          return
+        }
+        const chunk = installerBytes.subarray(offset, offset + chunkSize)
+        offset += chunk.length
+        res.write(chunk)
+        setTimeout(tick, 5)
+      }
+      tick()
+      return
+    }
+    res.statusCode = 404
+    res.end()
+  })
+  const updatesDir = makeTempDir('lsc-updater-ok-')
+  const { updater, states, getLaunched } = makeUpdater(updatesDir, { allowLoopbackForTest: true })
+  try {
+    const ready = await updater.startDownload({
+      version: '1.7.0',
+      installerUrl: `${server.url}/dl/lsc-setup-1.7.0.exe`,
+      installerSha256: sha,
+      installerSize: installerBytes.length,
+    })
+    assert.strictEqual(ready.phase, 'ready')
+    assert.strictEqual(ready.version, '1.7.0')
+    assert.strictEqual(ready.percent, 100)
+    assert.strictEqual(ready.receivedBytes, installerBytes.length)
+    assert.strictEqual(ready.totalBytes, installerBytes.length)
+    const downloadingStates = states.filter((s) => s.phase === 'downloading')
+    assert.ok(downloadingStates.length >= 1, 'expected downloading progress state')
+    assert.ok(
+      downloadingStates.some((s) => s.receivedBytes > 0 && s.percent !== null && s.percent <= 100),
+      'progress state must carry receivedBytes and percent',
+    )
+    assert.ok(states.some((s) => s.phase === 'verifying'), 'expected verifying state')
+    assert.ok(states.some((s) => s.phase === 'ready' && s.percent === 100), 'expected ready state')
+    assert.strictEqual(server.requests[0].headers['user-agent'], 'LSC-App/1.6.2')
+    assert.strictEqual(server.requests[0].headers['accept-encoding'], 'identity')
+    // .part 已原子重命名为最终 .exe，内容与摘要一致
+    assert.deepStrictEqual(fs.readdirSync(updatesDir), ['lsc-setup-1.7.0.exe'])
+    const saved = fs.readFileSync(path.join(updatesDir, 'lsc-setup-1.7.0.exe'))
+    assert.strictEqual(sha256Hex(saved), sha)
+    assert.strictEqual(updater.getState().phase, 'ready')
+
+    await updater.installReady('1.7.0')
+    const launched = getLaunched()
+    assert.ok(launched, 'launchInstaller must be called')
+    assert.deepStrictEqual(launched.args, [...INSTALLER_ARGS])
+    assert.deepStrictEqual(launched.args, [
+      '/SP-',
+      '/SILENT',
+      '/CLOSEAPPLICATIONS',
+      '/NORESTART',
+      '/LAUNCHAFTERUPDATE',
+    ])
+    assert.strictEqual(path.dirname(path.resolve(launched.installerPath)), path.resolve(updatesDir))
+    assert.strictEqual(updater.getState().phase, 'installing')
+  } finally {
+    await server.close()
+  }
+})
+
+test('standaloneUpdater: rejects sha256 mismatch and non-MZ payloads and cleans .part files', async () => {
+  const mzBytes = Buffer.concat([Buffer.from('MZ'), Buffer.alloc(2048, 0x42)])
+  const nonMzBytes = Buffer.concat([Buffer.from('PK'), Buffer.alloc(2048, 0x43)])
+  const nonMzSha = sha256Hex(nonMzBytes)
+  const server = await startServer((req, res) => {
+    const body = req.url === '/badmagic' ? nonMzBytes : mzBytes
+    res.writeHead(200, {
+      'Content-Type': 'application/octet-stream',
+      'Content-Length': String(body.length),
+    })
+    res.end(body)
+  })
+  const updatesDir = makeTempDir('lsc-updater-reject-')
+  const { updater, states } = makeUpdater(updatesDir, { allowLoopbackForTest: true })
+  try {
+    // SHA-256 不匹配：拒绝并删除临时 .part
+    await expectReject(
+      updater.startDownload({
+        version: '1.7.0',
+        installerUrl: `${server.url}/sha`,
+        installerSha256: '0'.repeat(64),
+        installerSize: mzBytes.length,
+      }),
+      '完整性校验失败',
+    )
+    assert.deepStrictEqual(fs.readdirSync(updatesDir), [], 'sha mismatch must clean .part')
+    assert.strictEqual(updater.getState().phase, 'error')
+    assert.ok(updater.getState().error.includes('完整性校验失败'))
+
+    // 非 MZ 文件头（即便摘要完全匹配）：拒绝并删除临时 .part
+    await expectReject(
+      updater.startDownload({
+        version: '1.7.0',
+        installerUrl: `${server.url}/badmagic`,
+        installerSha256: nonMzSha,
+        installerSize: nonMzBytes.length,
+      }),
+      '格式校验失败',
+    )
+    assert.deepStrictEqual(fs.readdirSync(updatesDir), [], 'bad PE magic must clean .part')
+    assert.strictEqual(updater.getState().phase, 'error')
+    assert.ok(states.some((s) => s.phase === 'error'))
+
+    // 非法输入在发网络请求前就被拒绝
+    await expectReject(
+      updater.startDownload({
+        version: '1.7.0',
+        installerUrl: 'http://downloads.example.com/lsc.exe',
+        installerSha256: nonMzSha,
+      }),
+      '地址不可信',
+    )
+    await expectReject(
+      updater.startDownload({
+        version: '1.7.0',
+        installerUrl: `${server.url}/sha`,
+        installerSha256: 'not-a-sha',
+      }),
+      '校验信息无效',
+    )
+    assert.strictEqual(server.requests.length, 2, 'invalid targets must not reach network')
+  } finally {
+    await server.close()
+  }
+})
+
+test('supportConfig: controlled installer redirect whitelist', () => {
+  const { validateInstallerRedirectUrl } = supportConfig
+  const ok = (url, initialHost, allowedHosts = []) =>
+    validateInstallerRedirectUrl(url, initialHost, allowedHosts).ok
+  // GitHub 官方发布资产重定向放行
+  assert.strictEqual(
+    ok('https://objects.githubusercontent.com/github-production-release-asset/abc', 'github.com'),
+    true,
+  )
+  assert.strictEqual(
+    ok('https://release-assets.githubusercontent.com/github-production-release-asset/abc', 'github.com'),
+    true,
+  )
+  assert.strictEqual(ok('https://github-releases.githubusercontent.com/abc', 'github.com'), true)
+  // 允许列表域名（含子域名）放行
+  assert.strictEqual(
+    ok('https://downloads.example.com/lsc.exe', 'github.com', ['downloads.example.com']),
+    true,
+  )
+  assert.strictEqual(
+    ok('https://cdn.downloads.example.com/lsc.exe', 'github.com', ['downloads.example.com']),
+    true,
+  )
+  // 内网 / 回环 / 非常规数字 IP / 明文 HTTP / 凭证 / 片段 一律拒绝
+  for (const bad of [
+    'http://objects.githubusercontent.com/x',
+    'http://downloads.example.com/lsc.exe',
+    'https://127.0.0.1/lsc.exe',
+    'https://10.0.0.5/lsc.exe',
+    'https://192.168.1.5/lsc.exe',
+    'https://[::1]/lsc.exe',
+    'https://localhost/lsc.exe',
+    'https://134744072/lsc.exe',
+    'https://downloads.example.com/lsc.exe#frag',
+    'https://u:p@downloads.example.com/lsc.exe',
+    'https://downloads.example.com:1234/lsc.exe',
+  ]) {
+    assert.strictEqual(ok(bad, 'github.com', ['downloads.example.com']), false, bad)
+  }
+  // 未知第三方：配置了允许列表时拒绝
+  assert.strictEqual(
+    ok('https://evil.example.net/lsc.exe', 'github.com', ['downloads.example.com']),
+    false,
+  )
+  assert.strictEqual(
+    ok('https://objects.githubusercontent.com/x', 'example.net', ['downloads.example.com']),
+    false,
+  )
+  // 未配置允许列表时按公网 HTTPS 放行（与 validateDownloadUrl 同口径）
+  assert.strictEqual(ok('https://evil.example.net/lsc.exe', 'github.com', []), true)
+})
+
+test('standaloneUpdater: redirect to non-whitelisted host is rejected', async () => {
+  const redirectServer = await startServer((req, res) => {
+    res.writeHead(302, { Location: 'https://evil.example.net/lsc-setup-1.7.0.exe' })
+    res.end()
+  })
+  const updatesDir = makeTempDir('lsc-updater-redirect-')
+  const { updater } = makeUpdater(updatesDir, {
+    allowLoopbackForTest: true,
+    allowedDownloadHosts: () => ['downloads.example.com'],
+  })
+  try {
+    await expectReject(
+      updater.startDownload({
+        version: '1.7.0',
+        installerUrl: `${redirectServer.url}/dl`,
+        installerSha256: 'a'.repeat(64),
+      }),
+      '地址不可信',
+    )
+    assert.deepStrictEqual(fs.readdirSync(updatesDir), [], 'rejected redirect must not leave files')
+    assert.strictEqual(updater.getState().phase, 'error')
+  } finally {
+    await redirectServer.close()
+  }
+})
+
+test('standaloneUpdater: cancelDownload cleans .part and invalidate drops ready state', async () => {
+  const slowBytes = Buffer.concat([Buffer.from('MZ'), Buffer.alloc(256 * 1024, 0x41)])
+  const slowSha = sha256Hex(slowBytes)
+  const fastBytes = Buffer.concat([Buffer.from('MZ'), Buffer.alloc(2048, 0x42)])
+  const fastSha = sha256Hex(fastBytes)
+  const nextBytes = Buffer.concat([Buffer.from('MZ'), Buffer.alloc(1024, 0x43)])
+  const nextSha = sha256Hex(nextBytes)
+  let slowRequestSeen = false
+  let pendingSlowResponse = null
+  let fastServeCount = 0
+  const server = await startServer((req, res) => {
+    if (req.url === '/slow') {
+      slowRequestSeen = true
+      res.writeHead(200, {
+        'Content-Type': 'application/octet-stream',
+        'Content-Length': String(slowBytes.length),
+      })
+      res.write(slowBytes.subarray(0, 4096))
+      pendingSlowResponse = res
+      return
+    }
+    if (req.url === '/fast') {
+      fastServeCount += 1
+      const body = fastServeCount === 1 ? fastBytes : nextBytes
+      res.writeHead(200, {
+        'Content-Type': 'application/octet-stream',
+        'Content-Length': String(body.length),
+      })
+      res.end(body)
+      return
+    }
+    res.statusCode = 404
+    res.end()
+  })
+  const updatesDir = makeTempDir('lsc-updater-cancel-')
+  const { updater } = makeUpdater(updatesDir, { allowLoopbackForTest: true })
+  try {
+    const pending = updater.startDownload({
+      version: '1.7.0',
+      installerUrl: `${server.url}/slow`,
+      installerSha256: slowSha,
+      installerSize: slowBytes.length,
+    })
+    assert.ok(
+      await waitFor(
+        () =>
+          slowRequestSeen &&
+          updater.getState().receivedBytes > 0 &&
+          fs.readdirSync(updatesDir).some((name) => name.endsWith('.part')),
+      ),
+      'slow download should start and create .part',
+    )
+    await updater.cancelDownload()
+    const cancelled = await pending
+    assert.strictEqual(cancelled.phase, 'cancelled')
+    assert.strictEqual(updater.getState().phase, 'cancelled')
+    assert.deepStrictEqual(
+      fs.readdirSync(updatesDir).filter((name) => name.endsWith('.part')),
+      [],
+      'cancelDownload must remove .part',
+    )
+    if (pendingSlowResponse) {
+      try {
+        pendingSlowResponse.destroy()
+      } catch {
+        // 忽略
+      }
+    }
+
+    // 下载成功进入 ready；invalidate 后不得再安装旧包
+    const ready = await updater.startDownload({
+      version: '1.7.0',
+      installerUrl: `${server.url}/fast`,
+      installerSha256: fastSha,
+      installerSize: fastBytes.length,
+    })
+    assert.strictEqual(ready.phase, 'ready')
+    assert.ok(fs.existsSync(path.join(updatesDir, 'lsc-setup-1.7.0.exe')))
+    updater.invalidate()
+    assert.strictEqual(updater.getState().phase, 'idle')
+    await expectReject(updater.installReady('1.7.0'), '尚未就绪')
+
+    // 后续新版本下载必须清掉旧版本残留的 .exe/.part
+    const nextReady = await updater.startDownload({
+      version: '1.7.1',
+      installerUrl: `${server.url}/fast`,
+      installerSha256: nextSha,
+      installerSize: nextBytes.length,
+    })
+    assert.strictEqual(nextReady.phase, 'ready')
+    assert.deepStrictEqual(fs.readdirSync(updatesDir), ['lsc-setup-1.7.1.exe'])
+  } finally {
+    await server.close()
+  }
+})
+
+test('controller: in-app download lifecycle, cache invalidation and store-channel rejection', async () => {
+  const installerBytes = Buffer.concat([Buffer.from('MZ'), Buffer.alloc(4096, 0x5a)])
+  const installerSha = sha256Hex(installerBytes)
+  const PUBLIC_INSTALLER_URL = 'https://downloads.example.com/lsc-setup-1.7.0.exe'
+  const PUBLIC_DOWNLOAD_URL = 'https://downloads.example.com/lsc-setup-1.7.0.exe'
+  let mode = 'update'
+  const versionServer = await startServer((req, res) => {
+    const channel = new URL(req.url, 'http://localhost').searchParams.get('channel') || 'standalone'
+    if (mode === 'equal') {
+      sendJson(res, 200, {
+        channel,
+        published: true,
+        available: false,
+        version: '1.6.1',
+        downloadUrl: channel === 'standalone' ? PUBLIC_DOWNLOAD_URL : null,
+        storeTested: true,
+      })
+      return
+    }
+    if (channel === 'store') {
+      sendJson(res, 200, {
+        channel: 'store',
+        published: true,
+        available: true,
+        version: '1.7.0',
+        title: '商店版 1.7.0',
+        priority: 'recommended',
+        downloadUrl: null,
+        storeTested: true,
+      })
+      return
+    }
+    sendJson(res, 200, {
+      channel: 'standalone',
+      published: true,
+      available: true,
+      version: '1.7.0',
+      title: 'LSC 1.7.0',
+      priority: 'recommended',
+      downloadUrl: PUBLIC_DOWNLOAD_URL,
+      installerUrl: PUBLIC_INSTALLER_URL,
+      installerSha256: installerSha,
+      installerSize: installerBytes.length,
+      storeTested: false,
+    })
+  })
+  try {
+    const calls = { start: [], cancel: 0, install: [], invalidate: 0 }
+    const idleState = {
+      phase: 'idle',
+      receivedBytes: 0,
+      totalBytes: null,
+      percent: null,
+      bytesPerSecond: null,
+    }
+    const fakeUpdater = {
+      startDownload: async (target) => {
+        calls.start.push(target)
+        return {
+          phase: 'ready',
+          version: target.version,
+          receivedBytes: target.installerSize || 1,
+          totalBytes: target.installerSize || 1,
+          percent: 100,
+          bytesPerSecond: null,
+        }
+      },
+      cancelDownload: async () => {
+        calls.cancel += 1
+      },
+      invalidate: () => {
+        calls.invalidate += 1
+      },
+      installReady: async (version) => {
+        calls.install.push(version)
+      },
+      getState: () => idleState,
+    }
+    const { controller } = makeController({
+      env: {
+        LSC_SUPPORT_API_URL: versionServer.url,
+        LSC_SUPPORT_DOWNLOAD_HOSTS: 'downloads.example.com',
+      },
+      updater: fakeUpdater,
+    })
+    assert.strictEqual(controller.getInfo().inAppUpdateSupported, true)
+    const update = await controller.checkUpdate()
+    assert.strictEqual(update.available, true)
+    assert.strictEqual(update.canInAppUpdate, true)
+    assert.strictEqual(update.installerSize, installerBytes.length)
+    // 安装包直链与 SHA-256 只留在主进程，不返回渲染层
+    const serialized = JSON.stringify(update)
+    assert.ok(!serialized.includes(installerSha))
+    assert.ok(!serialized.includes('downloads.example.com'))
+
+    const downloading = await controller.startUpdateDownload()
+    assert.strictEqual(downloading.phase, 'ready')
+    assert.strictEqual(calls.start.length, 1)
+    assert.deepStrictEqual(calls.start[0], {
+      version: '1.7.0',
+      installerUrl: PUBLIC_INSTALLER_URL,
+      installerSha256: installerSha,
+      installerSize: installerBytes.length,
+    })
+    await controller.cancelUpdateDownload()
+    assert.strictEqual(calls.cancel, 1)
+    await controller.installDownloadedUpdate()
+    assert.deepStrictEqual(calls.install, ['1.7.0'])
+    assert.strictEqual(controller.getUpdateDownloadState().phase, 'idle')
+
+    // 再次 checkUpdate：先失效旧下载缓存与已下载安装包
+    const invalidateBefore = calls.invalidate
+    const cachedBefore = calls.start.length
+    mode = 'equal'
+    assert.deepStrictEqual(await controller.checkUpdate(), { available: false })
+    assert.strictEqual(calls.invalidate, invalidateBefore + 1)
+    await expectReject(controller.startUpdateDownload(), '请先检查更新')
+    await expectReject(controller.installDownloadedUpdate(), '请先检查更新')
+    assert.strictEqual(calls.start.length, cachedBefore)
+
+    // Store 渠道 / Store 构建：应用内更新不可用，且下载与安装强制拒绝
+    mode = 'update'
+    const variants = [
+      { name: 'windowsStore', windowsStore: true, isStoreBuild: false },
+      { name: 'isStoreBuild', windowsStore: false, isStoreBuild: true },
+    ]
+    for (const variant of variants) {
+      const { controller: storeController } = makeController({
+        windowsStore: variant.windowsStore,
+        isStoreBuild: variant.isStoreBuild,
+        env: {
+          LSC_SUPPORT_API_URL: versionServer.url,
+          LSC_SUPPORT_DOWNLOAD_HOSTS: 'downloads.example.com',
+        },
+      })
+      const info = storeController.getInfo()
+      assert.strictEqual(info.inAppUpdateSupported, false, variant.name)
+      const storeUpdate = await storeController.checkUpdate()
+      assert.strictEqual(storeUpdate.available, true, variant.name)
+      assert.notStrictEqual(storeUpdate.canInAppUpdate, true, variant.name)
+      await expectReject(storeController.startUpdateDownload(), '不支持应用内更新', variant.name)
+      await expectReject(storeController.installDownloadedUpdate(), '不支持应用内更新', variant.name)
+      await expectReject(storeController.cancelUpdateDownload(), '不支持应用内更新', variant.name)
+      assert.throws(() => storeController.getUpdateDownloadState(), /不支持应用内更新/, variant.name)
+    }
+  } finally {
+    await versionServer.close()
+  }
+})
+
+test('standaloneUpdater.storeStub: inert Store build stub without download/install code', () => {
+  const stub = require(path.join(buildDir, 'standaloneUpdater.storeStub.js'))
+  assert.strictEqual(stub.IN_APP_UPDATE_SUPPORTED, false)
+  assert.strictEqual(stub.createStandaloneUpdater(), null)
+  const stubSource = fs.readFileSync(
+    path.join(REPO_ROOT, 'lsc-electron', 'electron', 'standaloneUpdater.storeStub.ts'),
+    'utf8',
+  )
+  for (const forbidden of (
+    ['child_process', '/LAUNCHAFTERUPDATE', 'https://', 'createWriteStream', '__LSC_STORE_BUILD__']
+  )) {
+    assert.ok(!stubSource.includes(forbidden), forbidden)
+  }
 })
 
 async function main() {

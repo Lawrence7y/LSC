@@ -26,6 +26,9 @@ CREATE TABLE IF NOT EXISTS releases (
     priority TEXT NOT NULL DEFAULT 'normal'
         CHECK (priority IN ('normal', 'recommended', 'important')),
     download_url TEXT,
+    installer_url TEXT,
+    installer_sha256 TEXT,
+    installer_size INTEGER,
     store_tested INTEGER NOT NULL DEFAULT 0 CHECK (store_tested IN (0, 1)),
     status TEXT NOT NULL DEFAULT 'draft'
         CHECK (status IN ('draft', 'published', 'archived')),
@@ -111,12 +114,28 @@ def db_session(db_path: Path) -> Iterator[sqlite3.Connection]:
         conn.close()
 
 
+_RELEASES_MIGRATION_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("installer_url", "TEXT"),
+    ("installer_sha256", "TEXT"),
+    ("installer_size", "INTEGER"),
+)
+
+
+def _migrate_releases_columns(conn: sqlite3.Connection) -> None:
+    """幂等补齐 releases 表后加的安装包直链相关列，兼容已有线上数据库。"""
+    existing = {row["name"] for row in conn.execute("PRAGMA table_info(releases)").fetchall()}
+    for column, column_type in _RELEASES_MIGRATION_COLUMNS:
+        if column not in existing:
+            conn.execute(f"ALTER TABLE releases ADD COLUMN {column} {column_type}")
+
+
 def init_db(db_path: Path) -> None:
     db_path.parent.mkdir(parents=True, exist_ok=True)
     conn = connect(db_path)
     try:
         conn.execute("PRAGMA journal_mode = WAL")
         conn.executescript(SCHEMA)
+        _migrate_releases_columns(conn)
         conn.commit()
     finally:
         conn.close()
@@ -151,6 +170,9 @@ def row_to_release(row: sqlite3.Row) -> dict[str, Any]:
         "highlights": [str(item) for item in highlights],
         "priority": row["priority"],
         "downloadUrl": row["download_url"],
+        "installerUrl": row["installer_url"],
+        "installerSha256": row["installer_sha256"],
+        "installerSize": row["installer_size"],
         "storeTested": bool(row["store_tested"]),
         "status": row["status"],
         "createdAt": row["created_at"],
@@ -195,8 +217,9 @@ def create_release(conn: sqlite3.Connection, data: dict[str, Any], now_iso: str)
     published_at = now_iso if status == "published" else None
     conn.execute(
         "INSERT INTO releases (id, channel, version, title, highlights, priority, "
-        "download_url, store_tested, status, created_at, updated_at, published_at) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "download_url, installer_url, installer_sha256, installer_size, "
+        "store_tested, status, created_at, updated_at, published_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             release_id,
             data["channel"],
@@ -205,6 +228,9 @@ def create_release(conn: sqlite3.Connection, data: dict[str, Any], now_iso: str)
             json.dumps(data["highlights"], ensure_ascii=False),
             data["priority"],
             data.get("downloadUrl"),
+            data.get("installerUrl"),
+            data.get("installerSha256"),
+            data.get("installerSize"),
             1 if data.get("storeTested") else 0,
             status,
             now_iso,
@@ -233,6 +259,9 @@ def update_release(
         "title": "title",
         "priority": "priority",
         "downloadUrl": "download_url",
+        "installerUrl": "installer_url",
+        "installerSha256": "installer_sha256",
+        "installerSize": "installer_size",
         "status": "status",
     }
     for key, column in column_map.items():

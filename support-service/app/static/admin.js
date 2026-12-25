@@ -52,6 +52,39 @@
     }
   }
 
+  var CREATE_INSTALLER_INPUT_IDS = [
+    'release-installer-url',
+    'release-installer-sha256',
+    'release-installer-size',
+  ];
+  var EDIT_INSTALLER_INPUT_IDS = [
+    'release-edit-installer-url',
+    'release-edit-installer-sha256',
+    'release-edit-installer-size',
+  ];
+
+  function setInstallerInputsDisabled(ids, disabled) {
+    ids.forEach(function (id) {
+      var input = byId(id);
+      if (!input) return;
+      if (disabled) input.value = '';
+      input.disabled = disabled;
+    });
+  }
+
+  function syncCreateInstallerInputs() {
+    var isStore = byId('release-channel').value === 'store';
+    setInstallerInputsDisabled(CREATE_INSTALLER_INPUT_IDS, isStore);
+  }
+
+  function parseInstallerSize(raw) {
+    var value = String(raw || '').trim();
+    if (!value) return null;
+    var parsed = Number(value);
+    if (!Number.isFinite(parsed) || parsed < 1 || Math.floor(parsed) !== parsed) return null;
+    return parsed;
+  }
+
   async function api(path, options) {
     var opts = options || {};
     var method = opts.method || 'GET';
@@ -437,6 +470,11 @@
         left.appendChild(make('div', 'meta', release.highlights.join(' / ')));
       }
       left.appendChild(make('div', 'meta', '下载链接：' + (release.downloadUrl || '（无）')));
+      if (release.channel === 'standalone') {
+        left.appendChild(make('div', 'meta', '安装包直链：' + (release.installerUrl || '（无）')));
+        left.appendChild(make('div', 'meta', '安装包 SHA-256：' + (release.installerSha256 || '（无）')));
+        left.appendChild(make('div', 'meta', '安装包大小：' + (release.installerSize ? release.installerSize + ' 字节' : '（无）')));
+      }
       left.appendChild(make('div', 'meta', '更新于 ' + formatTime(release.updatedAt) + ' · 发布 ' + formatTime(release.publishedAt)));
 
       var actions = make('div', 'actions');
@@ -507,16 +545,21 @@
     byId('release-edit-highlights').value = (release.highlights || []).join('\n');
     var urlInput = byId('release-edit-download-url');
     urlInput.value = release.downloadUrl || '';
+    byId('release-edit-installer-url').value = release.installerUrl || '';
+    byId('release-edit-installer-sha256').value = release.installerSha256 || '';
+    byId('release-edit-installer-size').value = release.installerSize ? String(release.installerSize) : '';
     var testedInput = byId('release-edit-store-tested');
     testedInput.checked = Boolean(release.storeTested);
     if (release.channel === 'store') {
       urlInput.value = '';
       urlInput.disabled = true;
       testedInput.disabled = false;
+      setInstallerInputsDisabled(EDIT_INSTALLER_INPUT_IDS, true);
     } else {
       urlInput.disabled = false;
       testedInput.checked = false;
       testedInput.disabled = true;
+      setInstallerInputsDisabled(EDIT_INSTALLER_INPUT_IDS, false);
     }
     form.hidden = false;
     form.scrollIntoView({ block: 'nearest' });
@@ -550,8 +593,14 @@
     if (isStore) {
       patch.storeTested = byId('release-edit-store-tested').checked;
       patch.downloadUrl = null;
+      patch.installerUrl = null;
+      patch.installerSha256 = null;
+      patch.installerSize = null;
     } else {
       patch.downloadUrl = byId('release-edit-download-url').value.trim() || null;
+      patch.installerUrl = byId('release-edit-installer-url').value.trim() || null;
+      patch.installerSha256 = byId('release-edit-installer-sha256').value.trim() || null;
+      patch.installerSize = parseInstallerSize(byId('release-edit-installer-size').value);
       patch.storeTested = false;
     }
     state.releaseEditSubmitting = true;
@@ -678,6 +727,8 @@
 
     byId('release-edit-form').addEventListener('submit', submitReleaseEdit);
     byId('release-edit-cancel').addEventListener('click', closeReleaseEditor);
+    byId('release-channel').addEventListener('change', syncCreateInstallerInputs);
+    syncCreateInstallerInputs();
 
     byId('release-form').addEventListener('submit', async function (event) {
       event.preventDefault();
@@ -686,6 +737,9 @@
       var title = byId('release-title').value.trim();
       var priority = byId('release-priority').value;
       var downloadUrl = byId('release-download-url').value.trim();
+      var installerUrl = byId('release-installer-url').value.trim();
+      var installerSha256 = byId('release-installer-sha256').value.trim();
+      var installerSize = parseInstallerSize(byId('release-installer-size').value);
       var status = byId('release-status').value;
       var highlights = byId('release-highlights').value.split('\n').map(function (line) {
         return line.trim();
@@ -700,6 +754,9 @@
         priority: priority,
         highlights: highlights,
         downloadUrl: channel === 'store' ? null : (downloadUrl || null),
+        installerUrl: channel === 'store' ? null : (installerUrl || null),
+        installerSha256: channel === 'store' ? null : (installerSha256 || null),
+        installerSize: channel === 'store' ? null : installerSize,
         storeTested: channel === 'store' ? storeTested : false,
         status: status,
       };
@@ -707,6 +764,7 @@
         await api('/api/v1/admin/releases', { method: 'POST', body: body });
         setStatus('发布记录已保存', false);
         byId('release-form').reset();
+        syncCreateInstallerInputs();
         await loadReleases();
         await loadFeedback();
       } catch (err) {

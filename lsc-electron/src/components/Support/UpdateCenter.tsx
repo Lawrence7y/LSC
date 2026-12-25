@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { Button, App, Tag } from 'antd'
+import { Button, App, Tag, Progress } from 'antd'
 import {
   MessageOutlined,
   CloseOutlined,
   DownloadOutlined,
   ReloadOutlined,
   ClockCircleOutlined,
+  CloseCircleOutlined,
 } from '@ant-design/icons'
 import { useI18n } from '@/i18n'
 import { useAppStore } from '@/store/appStore'
@@ -63,9 +64,234 @@ export function UpdateHighlightsBlock({
   )
 }
 
-export function VersionBadgeWithPopover({ onOpenHelp }: { onOpenHelp?: () => void }) {
+/** 字节数格式化：MB 保留一位小数（如 260.5 MB），去掉多余的 .0 */
+export function formatDownloadBytes(bytes: number | null | undefined): string {
+  if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes < 0) return '--'
+  const trim = (v: number) => v.toFixed(1).replace(/\.0$/, '')
+  if (bytes < 1024) return `${Math.round(bytes)} B`
+  if (bytes < 1024 * 1024) return `${trim(bytes / 1024)} KB`
+  return `${trim(bytes / (1024 * 1024))} MB`
+}
+
+/** 下载速度格式化（如 8.5 MB/s、512 KB/s） */
+export function formatDownloadSpeed(bytesPerSecond: number | null | undefined): string {
+  if (typeof bytesPerSecond !== 'number' || !Number.isFinite(bytesPerSecond) || bytesPerSecond <= 0) return ''
+  const trim = (v: number) => v.toFixed(1).replace(/\.0$/, '')
+  if (bytesPerSecond < 1024) return `${Math.round(bytesPerSecond)} B/s`
+  if (bytesPerSecond < 1024 * 1024) return `${trim(bytesPerSecond / 1024)} KB/s`
+  return `${trim(bytesPerSecond / (1024 * 1024))} MB/s`
+}
+
+/**
+ * 仅当独立版 + 服务端下发可校验安装包直链 + 桥接提供下载入口时，
+ * 才展示应用内下载/校验/安装控件；商店版与旧桥接一律走原有按钮。
+ */
+export function checkCanUseInAppUpdate(): boolean {
+  const { info, update } = useUpdateSupportStore.getState()
+  return info?.channel !== 'store'
+    && Boolean(update?.available && update?.canInAppUpdate)
+    && Boolean(info?.inAppUpdateSupported)
+    && typeof getSupportApi()?.startUpdateDownload === 'function'
+}
+
+/**
+ * 顶栏更新浮层与设置页「关于与更新」内联卡片共享的更新操作区：
+ * 下载 → 校验 → 安装并重启，出错可重试，旁边始终保留官网下载页兜底入口。
+ */
+export function UpdateActionArea({ isStore, availableVersion }: { isStore: boolean; availableVersion: string }) {
   const { t } = useI18n()
   const { message } = App.useApp()
+  const update = useUpdateSupportStore((s) => s.update)
+  const downloadState = useUpdateSupportStore((s) => s.downloadState)
+  const startInAppDownload = useUpdateSupportStore((s) => s.startInAppDownload)
+  const cancelInAppDownload = useUpdateSupportStore((s) => s.cancelInAppDownload)
+  const installDownloadedUpdate = useUpdateSupportStore((s) => s.installDownloadedUpdate)
+  const openDownloadOrStore = useUpdateSupportStore((s) => s.openDownloadOrStore)
+  const [actionBusy, setActionBusy] = useState<'start' | 'install' | 'open' | null>(null)
+  const [actionError, setActionError] = useState<string | null>(null)
+
+  const canUseInAppUpdate = checkCanUseInAppUpdate()
+
+  const handleOpenAction = async () => {
+    setActionBusy('open')
+    setActionError(null)
+    try {
+      const res = await openDownloadOrStore()
+      if (!res.ok) {
+        const err = res.error || t('打开更新页面失败，请稍后重试')
+        setActionError(err)
+        message.error(err)
+      }
+    } finally {
+      setActionBusy(null)
+    }
+  }
+
+  if (!canUseInAppUpdate) {
+    if (!isStore && !availableVersion) return null
+    return (
+      <Button
+        type="primary"
+        size="small"
+        aria-label={isStore ? t('打开商店') : t('前往下载')}
+        icon={<DownloadOutlined />}
+        loading={actionBusy === 'open'}
+        onClick={() => { void handleOpenAction() }}
+      >
+        {isStore ? t('打开商店') : t('前往下载')}
+      </Button>
+    )
+  }
+
+  const phase = downloadState?.phase ?? 'idle'
+  const totalBytes = downloadState?.totalBytes ?? update?.installerSize ?? null
+  const sizeText = totalBytes && totalBytes > 0 ? formatDownloadBytes(totalBytes) : ''
+  const percent = downloadState?.percent != null
+    ? Math.max(0, Math.min(100, downloadState.percent))
+    : (totalBytes && downloadState && totalBytes > 0
+      ? Math.max(0, Math.min(100, (downloadState.receivedBytes / totalBytes) * 100))
+      : null)
+  const speedText = formatDownloadSpeed(downloadState?.bytesPerSecond)
+
+  const handleStart = async () => {
+    setActionBusy('start')
+    setActionError(null)
+    try {
+      const res = await startInAppDownload()
+      if (!res.ok) setActionError(res.error || t('下载更新失败，请稍后重试'))
+    } finally {
+      setActionBusy(null)
+    }
+  }
+
+  const handleInstall = async () => {
+    setActionBusy('install')
+    setActionError(null)
+    try {
+      const res = await installDownloadedUpdate()
+      if (!res.ok) setActionError(res.error || t('安装更新失败，请稍后重试'))
+    } finally {
+      setActionBusy(null)
+    }
+  }
+
+  const renderPrimary = () => {
+    switch (phase) {
+      case 'downloading':
+        return (
+          <Button
+            type="default"
+            size="small"
+            aria-label={t('取消下载')}
+            icon={<CloseCircleOutlined />}
+            onClick={() => { void cancelInAppDownload() }}
+          >
+            {t('取消下载')}
+          </Button>
+        )
+      case 'verifying':
+        return (
+          <Button type="primary" size="small" loading disabled aria-label={t('正在校验安装包完整性 (SHA-256)...')}>
+            {t('正在校验安装包完整性 (SHA-256)...')}
+          </Button>
+        )
+      case 'ready':
+        return (
+          <Button
+            type="primary"
+            size="small"
+            aria-label={t('立即安装并重启')}
+            icon={<ReloadOutlined />}
+            loading={actionBusy === 'install'}
+            onClick={() => { void handleInstall() }}
+          >
+            {t('立即安装并重启')}
+          </Button>
+        )
+      case 'installing':
+        return (
+          <Button type="primary" size="small" loading disabled aria-label={t('正在安装并重启...')}>
+            {t('正在安装并重启...')}
+          </Button>
+        )
+      case 'error':
+        return (
+          <Button
+            type="primary"
+            size="small"
+            aria-label={t('重试下载')}
+            icon={<ReloadOutlined />}
+            loading={actionBusy === 'start'}
+            onClick={() => { void handleStart() }}
+          >
+            {t('重试下载')}
+          </Button>
+        )
+      default:
+        return (
+          <Button
+            type="primary"
+            size="small"
+            aria-label={t('立即下载更新')}
+            icon={<DownloadOutlined />}
+            loading={actionBusy === 'start'}
+            onClick={() => { void handleStart() }}
+          >
+            <span>{t('立即下载更新')}</span>
+            {sizeText && <span style={{ marginLeft: 6, fontSize: 11, opacity: 0.85 }}>{sizeText}</span>}
+          </Button>
+        )
+    }
+  }
+
+  const displayError = actionError || (phase === 'error' ? downloadState?.error : null)
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 6, width: '100%' }}>
+      {phase === 'downloading' && (
+        <div style={{ width: '100%', maxWidth: 260 }}>
+          <Progress
+            percent={percent ?? 0}
+            size="small"
+            showInfo={false}
+            strokeColor="var(--brand-400, #31b3ae)"
+          />
+          <div
+            data-testid="update-download-progress"
+            style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, color: 'var(--text-secondary)', lineHeight: 1.4 }}
+          >
+            <span>
+              {percent != null ? `${Math.round(percent)}% · ` : ''}
+              {formatDownloadBytes(downloadState?.receivedBytes)} / {formatDownloadBytes(totalBytes)}
+            </span>
+            {speedText && <span>{speedText}</span>}
+          </div>
+        </div>
+      )}
+      {displayError && (
+        <div role="alert" style={{ fontSize: 11, color: 'var(--state-error)', textAlign: 'right', lineHeight: 1.5, wordBreak: 'break-word' }}>
+          {displayError}
+        </div>
+      )}
+      <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 6, justifyContent: 'flex-end' }}>
+        {renderPrimary()}
+        <Button
+          type="link"
+          size="small"
+          style={{ padding: 0, fontSize: 11 }}
+          aria-label={t('浏览器打开下载页')}
+          loading={actionBusy === 'open'}
+          onClick={() => { void handleOpenAction() }}
+        >
+          {t('浏览器打开下载页')}
+        </Button>
+      </div>
+    </div>
+  )
+}
+
+export function VersionBadgeWithPopover({ onOpenHelp }: { onOpenHelp?: () => void }) {
+  const { t } = useI18n()
   const info = useUpdateSupportStore((s) => s.info)
   const update = useUpdateSupportStore((s) => s.update)
   const checking = useUpdateSupportStore((s) => s.checking)
@@ -73,10 +299,8 @@ export function VersionBadgeWithPopover({ onOpenHelp }: { onOpenHelp?: () => voi
   const popoverOpen = useUpdateSupportStore((s) => s.popoverOpen)
   const setPopoverOpen = useUpdateSupportStore((s) => s.setPopoverOpen)
   const checkUpdate = useUpdateSupportStore((s) => s.checkUpdate)
-  const openDownloadOrStore = useUpdateSupportStore((s) => s.openDownloadOrStore)
   const skipVersion = useUpdateSupportStore((s) => s.skipVersion)
   const remindLater = useUpdateSupportStore((s) => s.remindLater)
-  const [opening, setOpening] = useState(false)
   const wrapperRef = useRef<HTMLDivElement>(null)
 
   const currentVersion = info?.version || ''
@@ -100,18 +324,6 @@ export function VersionBadgeWithPopover({ onOpenHelp }: { onOpenHelp?: () => voi
     : currentVersion
       ? `v${currentVersion}`
       : 'v--'
-
-  const handleOpenAction = async () => {
-    setOpening(true)
-    try {
-      const res = await openDownloadOrStore()
-      if (!res.ok) {
-        message.error(res.error || t('打开更新页面失败，请稍后重试'))
-      }
-    } finally {
-      setOpening(false)
-    }
-  }
 
   return (
     <div ref={wrapperRef} style={{ position: 'relative', display: 'inline-flex', flexShrink: 0 }}>
@@ -223,12 +435,8 @@ export function VersionBadgeWithPopover({ onOpenHelp }: { onOpenHelp?: () => voi
                 </Button>
               )}
             </div>
-            <div style={{ display: 'flex', gap: 6 }}>
-              {isStore || availableVersion ? (
-                <Button type="primary" size="small" aria-label={isStore ? t('打开商店') : t('前往下载')} icon={<DownloadOutlined />} loading={opening} onClick={() => { void handleOpenAction() }}>
-                  {isStore ? t('打开商店') : t('前往下载')}
-                </Button>
-              ) : null}
+            <div style={{ display: 'flex', gap: 6, flex: 1, justifyContent: 'flex-end' }}>
+              <UpdateActionArea isStore={isStore} availableVersion={availableVersion} />
               <Button size="small" icon={<ReloadOutlined />} loading={checking} onClick={() => { void checkUpdate(true) }}>
                 {t('检查更新')}
               </Button>
@@ -309,6 +517,7 @@ export function UpdateSupportController() {
   const settingsDrawerOpen = useAppStore((s) => s.settingsDrawerOpen)
   const setPopoverOpen = useUpdateSupportStore((s) => s.setPopoverOpen)
   const loadInfo = useUpdateSupportStore((s) => s.loadInfo)
+  const bindDownloadProgress = useUpdateSupportStore((s) => s.bindDownloadProgress)
   const evaluateAutoPrompt = useUpdateSupportStore((s) => s.evaluateAutoPrompt)
   const syncFeedbackProgress = useUpdateSupportStore((s) => s.syncFeedbackProgress)
   const flushPendingFeedbackNotice = useUpdateSupportStore((s) => s.flushPendingFeedbackNotice)
@@ -317,6 +526,8 @@ export function UpdateSupportController() {
   useEffect(() => {
     if (settingsDrawerOpen) setPopoverOpen(false)
   }, [settingsDrawerOpen, setPopoverOpen])
+
+  useEffect(() => bindDownloadProgress(), [bindDownloadProgress])
 
   useEffect(() => {
     void loadInfo()

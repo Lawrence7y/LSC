@@ -331,6 +331,9 @@ def _public_version_response(
             "highlights": [],
             "priority": "normal",
             "downloadUrl": None,
+            "installerUrl": None,
+            "installerSha256": None,
+            "installerSize": None,
             "storeTested": False,
             "publishedAt": None,
         }
@@ -338,6 +341,7 @@ def _public_version_response(
     newer = compare_versions(info["version"], current) > 0
     store_tested = bool(info["storeTested"])
     available = newer and (channel != "store" or store_tested)
+    is_standalone = channel == "standalone"
     return {
         "channel": channel,
         "current": current,
@@ -347,7 +351,10 @@ def _public_version_response(
         "title": info["title"],
         "highlights": info["highlights"],
         "priority": info["priority"],
-        "downloadUrl": info["downloadUrl"] if channel == "standalone" else None,
+        "downloadUrl": info["downloadUrl"] if is_standalone else None,
+        "installerUrl": info["installerUrl"] if is_standalone else None,
+        "installerSha256": info["installerSha256"] if is_standalone else None,
+        "installerSize": info["installerSize"] if is_standalone else None,
         "storeTested": store_tested,
         "publishedAt": info["publishedAt"],
     }
@@ -367,6 +374,21 @@ def _validate_download_url_for_config(config: SupportConfig, raw: str | None) ->
         ) from exc
 
 
+def _has_non_empty_value(value: Any) -> bool:
+    if value is None:
+        return False
+    if isinstance(value, str):
+        return value.strip() != ""
+    return True
+
+
+def _normalize_installer_sha256(value: str | None) -> str | None:
+    if value is None:
+        return None
+    normalized = value.strip().lower()
+    return normalized or None
+
+
 def _normalize_release_input(
     config: SupportConfig,
     *,
@@ -374,15 +396,41 @@ def _normalize_release_input(
     status: str,
     download_url: str | None,
     store_tested: bool,
-) -> tuple[str | None, bool]:
+    installer_url: str | None = None,
+    installer_sha256: str | None = None,
+    installer_size: int | None = None,
+) -> tuple[str | None, str | None, str | None, int | None, bool]:
     if channel == "store":
-        if download_url:
+        if any(
+            _has_non_empty_value(value)
+            for value in (download_url, installer_url, installer_sha256, installer_size)
+        ):
             raise _api_error(422, "store_download_not_allowed", "商店渠道不提供直接下载链接")
-        return None, bool(store_tested)
+        return None, None, None, None, bool(store_tested)
     normalized_url = _validate_download_url_for_config(config, download_url)
     if status == "published" and not normalized_url:
         raise _api_error(422, "download_url_required", "发布独立版必须提供 HTTPS 下载链接")
-    return normalized_url, False
+    normalized_installer_url = _validate_download_url_for_config(config, installer_url)
+    normalized_installer_sha256 = _normalize_installer_sha256(installer_sha256)
+    if (
+        normalized_installer_sha256 is not None or installer_size is not None
+    ) and not normalized_installer_url:
+        raise _api_error(
+            422, "installer_url_required", "填写安装包校验信息前请先提供安装包直链"
+        )
+    if status == "published" and normalized_installer_url and not normalized_installer_sha256:
+        raise _api_error(
+            422,
+            "installer_sha256_required",
+            "发布独立版安装包直链时必须提供 SHA-256 校验值",
+        )
+    return (
+        normalized_url,
+        normalized_installer_url,
+        normalized_installer_sha256,
+        installer_size,
+        False,
+    )
 
 
 def create_app(config: SupportConfig | None = None) -> FastAPI:
@@ -875,12 +923,21 @@ def create_app(config: SupportConfig | None = None) -> FastAPI:
         _: None = Depends(require_admin),
     ) -> JSONResponse:
         cfg = _config(request)
-        download_url, store_tested = _normalize_release_input(
+        (
+            download_url,
+            installer_url,
+            installer_sha256,
+            installer_size,
+            store_tested,
+        ) = _normalize_release_input(
             cfg,
             channel=payload.channel,
             status=payload.status,
             download_url=payload.downloadUrl,
             store_tested=payload.storeTested,
+            installer_url=payload.installerUrl,
+            installer_sha256=payload.installerSha256,
+            installer_size=payload.installerSize,
         )
         data = {
             "channel": payload.channel,
@@ -889,6 +946,9 @@ def create_app(config: SupportConfig | None = None) -> FastAPI:
             "highlights": payload.highlights,
             "priority": payload.priority,
             "downloadUrl": download_url,
+            "installerUrl": installer_url,
+            "installerSha256": installer_sha256,
+            "installerSize": installer_size,
             "storeTested": store_tested,
             "status": payload.status,
         }
@@ -928,12 +988,36 @@ def create_app(config: SupportConfig | None = None) -> FastAPI:
                 if "storeTested" in provided and payload.storeTested is not None
                 else bool(row["store_tested"])
             )
-            normalized_url, normalized_tested = _normalize_release_input(
+            merged_installer_url = (
+                payload.installerUrl
+                if "installerUrl" in provided
+                else row["installer_url"]
+            )
+            merged_installer_sha256 = (
+                payload.installerSha256
+                if "installerSha256" in provided
+                else row["installer_sha256"]
+            )
+            merged_installer_size = (
+                payload.installerSize
+                if "installerSize" in provided
+                else row["installer_size"]
+            )
+            (
+                normalized_url,
+                normalized_installer_url,
+                normalized_installer_sha256,
+                normalized_installer_size,
+                normalized_tested,
+            ) = _normalize_release_input(
                 cfg,
                 channel=channel,
                 status=merged_status,
                 download_url=merged_download,
                 store_tested=merged_tested,
+                installer_url=merged_installer_url,
+                installer_sha256=merged_installer_sha256,
+                installer_size=merged_installer_size,
             )
             patch: dict[str, Any] = {}
             if "version" in provided and payload.version is not None:
@@ -948,6 +1032,12 @@ def create_app(config: SupportConfig | None = None) -> FastAPI:
                 patch["status"] = payload.status
             if "downloadUrl" in provided:
                 patch["downloadUrl"] = normalized_url
+            if "installerUrl" in provided:
+                patch["installerUrl"] = normalized_installer_url
+            if "installerSha256" in provided:
+                patch["installerSha256"] = normalized_installer_sha256
+            if "installerSize" in provided:
+                patch["installerSize"] = normalized_installer_size
             if "storeTested" in provided and payload.storeTested is not None:
                 patch["storeTested"] = normalized_tested
             try:

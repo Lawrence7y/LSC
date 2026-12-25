@@ -67,7 +67,7 @@ cd support-service
 | 变量 | 说明 |
 | :--- | :--- |
 | `LSC_SUPPORT_API_URL` | 支持服务基地址。生产必须是 `https://` 域名（例如 `https://support.example.com`，此处仅为占位示例，项目未提供真实域名）；仅开发模式允许 `http://127.0.0.1:<端口>` / `http://localhost:<端口>` 回环地址。未配置时：禁用反馈提交、无法检查更新，但商店版仍可打开固定商店页，独立版不能打开未知下载链接。 |
-| `LSC_SUPPORT_DOWNLOAD_HOSTS` | 可选，逗号分隔的下载链接主机允许列表；桌面端会再叠加自身公网 HTTPS 校验（主机/端口/凭证/片段），不配置时仅要求服务端返回公网 HTTPS 地址。 |
+| `LSC_SUPPORT_DOWNLOAD_HOSTS` | 可选，逗号分隔的下载链接主机允许列表；桌面端会再叠加自身公网 HTTPS 校验（主机/端口/凭证/片段），不配置时仅要求服务端返回公网 HTTPS 地址。独立版应用内下载的重定向每跳都需命中该白名单，仅额外放行 `github.com` 初跳→ GitHub 官方发布资产域名（`objects.githubusercontent.com` / `release-assets.githubusercontent.com` / `github-releases.githubusercontent.com`），最多 3 跳。 |
 
 **构建期注入（无真实用户参数的打包）**：在打包环境（CI 或本机）设置上述 `LSC_SUPPORT_API_URL` / `LSC_SUPPORT_DOWNLOAD_HOSTS` 后运行 `npm run build` / `npm run electron:build` / `npm run release`（即 Vite 构建 Electron 主进程）。**CI 发布**：`.github/workflows/ci.yml` 的 `release` job 只在 `Build unpacked app` 这一步的 `env` 中透传仓库变量 `vars.LSC_SUPPORT_API_URL` 与 `vars.LSC_SUPPORT_DOWNLOAD_HOSTS`（公开配置；未设置时为空串、沿用禁用行为）；部署者需在 GitHub 仓库 Settings → Variables 里设置这两个变量（值由部署方提供，项目未提供真实域名），**绝不**通过 Variables/Secrets 注入 `LSC_SUPPORT_ADMIN_KEY` 或任何令牌（管理密钥只存在于服务端部署环境）：
 
@@ -77,7 +77,11 @@ $env:LSC_SUPPORT_DOWNLOAD_HOSTS = 'downloads.example.com,cdn.example.com'
 cd lsc-electron && npm run build
 ```
 
-`vite.config.ts` 通过 `electron/supportBuildConfig.ts` 生成 `define` 常量 `__LSC_SUPPORT_API_URL__` 与 `__LSC_SUPPORT_DOWNLOAD_HOSTS__` 注入主进程产物；主进程代码用 `typeof __LSC_SUPPORT_API_URL__ === 'string'` 安全降级（未经 Vite 注入的 raw tsc 构建/测试视为未配置）。仅注入这两个公开配置，**绝不注入 `LSC_SUPPORT_ADMIN_KEY` 或任何令牌**；运行时环境变量仍可覆盖构建期默认值。未设置时注入空串，沿用禁用行为。
+`vite.config.ts` 通过 `electron/supportBuildConfig.ts` 生成 `define` 常量 `__LSC_SUPPORT_API_URL__`、`__LSC_SUPPORT_DOWNLOAD_HOSTS__` 与 `__LSC_STORE_BUILD__` 注入主进程产物（preload 只注入 `__LSC_STORE_BUILD__`）；主进程代码用 `typeof __LSC_SUPPORT_API_URL__ === 'string'` 安全降级（未经 Vite 注入的 raw tsc 构建/测试视为未配置）。仅注入这些公开配置，**绝不注入 `LSC_SUPPORT_ADMIN_KEY` 或任何令牌**；运行时环境变量仍可覆盖构建期默认值。未设置时注入空串，沿用禁用行为。
+
+**Store 构建物理裁剪（政策 10.2.5）**：设置 `LSC_STORE_BUILD=1` 打包时，`__LSC_STORE_BUILD__` 烘培为 `true`，`vite.config.ts` 将 `electron/standaloneUpdater.ts` 别名替换为 `electron/standaloneUpdater.storeStub.ts`（`IN_APP_UPDATE_SUPPORTED=false`，工厂返回 `null`，不含任何下载/安装执行代码）；`build-msix.ps1` 同时把 `LSC_STORE_BUILD = "1"` 传入构建环境并硬断言 Store 产物不含 `support:start-update-download` / `support:install-downloaded-update` / `/LAUNCHAFTERUPDATE`。
+
+**独立版应用内下载校验更新**：独立安装包在用户主动点击「立即下载更新」时由主进程从可信白名单下载源拉取安装包，进度回调经 `support:update-download-progress` 推送；落盘前强制校验文件大小、Windows PE 魔数（`MZ`）与 SHA-256，任一不符即拒绝并删除临时 `.part`；安装前二次重算 SHA-256 并以 `/SP- /SILENT /CLOSEAPPLICATIONS /NORESTART /LAUNCHAFTERUPDATE` 优雅停机静默升级重启；下载失败/不可用时保留可信官网下载页 `https://lsc.lawrence7y.top/#download` 兜底。Microsoft Store 版仅在 Microsoft Store 渠道分发与更新，不再在官网和 GitHub Release 提供下载，但与独立版保持相同的发版节奏。
 
 ## 2. 生产部署（Ubuntu 24.04 专用工具链，HTTPS 可选）
 
@@ -154,7 +158,7 @@ sudo systemctl reload caddy
 
 | 方法与路径 | 说明 |
 | :--- | :--- |
-| `GET /api/v1/version?channel=store\|standalone&current=<版本>` | 返回该渠道当前已发布版本。无已发布版本时 `published=false`、`available=false`、`version=null`。`available` 仅在版本高于 `current` 时为 `true`；商店渠道还要求发布记录勾选 `storeTested=true`。独立版返回 `downloadUrl`（仅 HTTPS 公网地址），商店渠道恒为 `null`。 |
+| `GET /api/v1/version?channel=store\|standalone&current=<版本>` | 返回该渠道当前已发布版本。无已发布版本时 `published=false`、`available=false`、`version=null`。`available` 仅在版本高于 `current` 时为 `true`；商店渠道还要求发布记录勾选 `storeTested=true`。独立版返回 `downloadUrl`（仅 HTTPS 公网地址），并可选返回 `installerUrl` / `installerSha256` / `installerSize`（仅 `standalone` 渠道可用，用于应用内下载校验更新；`store` 渠道恒为 `null`，服务端严拒商店记录填写安装包字段）；商店渠道 `downloadUrl` 恒为 `null`。 |
 | `POST /api/v1/feedback` | 提交反馈（JSON）。字段：`kind`(`bug`/`suggestion`/`other`)、`category`(<=80)、`description`(1..2000 字符)、`contact`(<=120)、`logs`(UTF-8 <= 256 KiB)、`screenshots`(<=3 个 PNG/JPEG data URL，每张解码后 <= 2 MiB 且校验魔数)、`version`、`platform`、`channel`。返回 `{id, token, status, createdAt}`；`token` 仅返回一次，服务端只保存 SHA-256 哈希。 |
 | `GET /api/v1/feedback/{id}` | 请求头 `X-Feedback-Token: <token>` 查询进度。返回 `id/kind/summary/status/createdAt/updatedAt`，可选 `reply/fixedVersion`。凭证错误或不存在统一 404。状态集合：`new`/`processing`/`accepted`/`resolved`/`closed`。 |
 
@@ -168,7 +172,7 @@ sudo systemctl reload caddy
 | `PATCH /api/v1/admin/feedback/{id}` | 更新 `status`、`reply`(<=2000)、`fixedVersion`（必须关联已存在的发布版本，可传 `null`/空串解除）。 |
 | `GET /api/v1/admin/feedback/{id}/attachments/{attachmentId}` | 受控下载附件：`Content-Disposition: attachment`、`application/octet-stream`、`nosniff`；需管理员认证。 |
 | `DELETE /api/v1/admin/feedback/{id}` | 删除反馈及其全部附件文件。 |
-| `GET/POST /api/v1/admin/releases`、`PATCH/DELETE /api/v1/admin/releases/{id}` | 发布管理：`channel`、`version`、`title`、`highlights`、`priority`(`normal`/`recommended`/`important`)、`downloadUrl`（独立版发布必填且为可信 HTTPS 公网地址；商店版禁止填）、`storeTested`（商店渠道是否实测，默认 `false`）、`status`(`draft`/`published`/`archived`)。同一渠道发布新版本会自动下架旧的已发布记录；允许某渠道没有任何已发布版本。 |
+| `GET/POST /api/v1/admin/releases`、`PATCH/DELETE /api/v1/admin/releases/{id}` | 发布管理：`channel`、`version`、`title`、`highlights`、`priority`(`normal`/`recommended`/`important`)、`downloadUrl`（独立版发布必填且为可信 HTTPS 公网地址；商店版禁止填）、`installerUrl` / `installerSha256` / `installerSize`（仅独立版可选的应用内安装包直链、64 位小写 SHA-256 与字节数；已发布状态填了直链则必须同时提供 SHA-256；商店渠道严禁填）、`storeTested`（商店渠道是否实测，默认 `false`）、`status`(`draft`/`published`/`archived`)。同一渠道发布新版本会自动下架旧的已发布记录；允许某渠道没有任何已发布版本。 |
 | `POST /api/v1/admin/maintenance/cleanup` | 立即清理到期日志与截图附件，返回 `{attachmentsDeleted, logsCleared, deleted}`（`deleted` 为两者之和）。 |
 
 补充约定：`feedback.updatedAt` / `releases.updatedAt` 在更新接口（`PATCH`）写入时使用**微秒精度** UTC ISO 字符串，避免同一秒内多次更新得到相同时间戳导致客户端进度提醒漏判；历史秒级数据保持原样（客户端读取时兼容两者）。桌面端 `listFeedback(true)` 逐条串行刷新：成功项合并、单条失败保留该条旧记录并在全部条目都失败时 reject；本地已有记录的合并仍按 `id` 与刷新序号/`updatedAt` 防过期覆盖。
@@ -186,6 +190,8 @@ sudo systemctl reload caddy
 - **限流与代理信任边界**：版本查询、反馈提交、进度查询、管理登录分别按 IP 滑动窗口限流，超限返回 429 + `Retry-After`。默认**不信任** `X-Forwarded-For`（用 socket 对端地址，客户端伪造头无法改变限流身份）；仅当 `LSC_SUPPORT_TRUST_PROXY=1` 且服务隔离在**会覆盖/清洗该头**的受信代理后时，才取最右侧条目并用标准 `ipaddress` 校验为规范 IP，非法值回退 socket 对端；最右项是直连受信代理最后追加/写入的地址（单级代理按文档覆盖该头时即真实客户端 IP，多级受信代理链需保证右侧均为受信代理）。
 - **日志与附件到期清理**：截图附件按 `expiresAt`、日志正文按 `created_at + 保留期` 到期；启动时同步清理 + 长驻期间后台线程周期自动清理（非阻塞，退出时回收任务）+ 管理台/接口手动触发；到期后日志置空、附件文件与元数据删除，反馈文本与进度保留；删除反馈时同步删除全部附件文件。清理不依赖人工操作。
 - **错误脱敏**：校验错误只返回字段位置与错误类型（不回显输入值）；未处理异常统一返回通用 500，不包含堆栈、路径或 SQL 细节；日志不记录用户正文与凭证。
+- **应用内更新下载校验（独立版）**：主进程仅接受缓存且绑定当前受信服务地址的安装包直链；初始地址与每一跳重定向都做公网 HTTPS 校验（仅 443/8443、无凭证/片段、拒绝内网/回环/非常规数字 IP）、最多 3 跳，且重定向主机需命中 `LSC_SUPPORT_DOWNLOAD_HOSTS` 白名单或（`github.com` 初跳）GitHub 官方发布资产域名；响应体有大小上限与 30 秒无数据超时；落盘前强制校验文件大小、Windows PE 魔数 `MZ` 与 SHA-256（timingSafeEqual），失败删除临时 `.part`；安装前二次重算 SHA-256 并校验安装包位于更新目录内，然后以 `/SP- /SILENT /CLOSEAPPLICATIONS /NORESTART /LAUNCHAFTERUPDATE` 拉起安装器。
+- **Store 构建物理裁剪**：`LSC_STORE_BUILD=1` 时 `standaloneUpdater.ts` 在构建期被替换为 `standaloneUpdater.storeStub.ts`（`IN_APP_UPDATE_SUPPORTED=false`，`createStandaloneUpdater()` 返回 `null`），商店构建不注册也不暴露应用内更新 IPC，严格遵守 Microsoft Store 政策 10.2.5；商店版不含应用内下载器。
 - **数据最小化**：反馈查询凭证只存哈希；管理台/查询响应不回传 token、token 哈希或附件存储文件名。
 - **管理台交互**：反馈列表支持 `limit`/`offset`/`total` 上下页与状态筛选（筛选变化回第 1 页；翻页失败不修改当前 offset；删除后 total 缩水时自动退回有效页）；快速切换详情用请求序号丢弃过期响应，加载新详情期间移除旧表单；保存/删除及其后的列表刷新校验选中 ID 与请求序号，旧响应/旧错误/旧清空动作不会覆盖新选中的详情和未保存输入；发布记录可在已有条目上直接 `PATCH` 编辑 `title`/`highlights`/`priority`/`downloadUrl`/`storeTested`（无需删除重建，已发布条目编辑不重写 `publishedAt`，并有防重复提交），全部动态内容以 `textContent` 渲染。
 

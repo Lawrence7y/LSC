@@ -7,6 +7,7 @@ import { extractBackendWsUrl } from './backendUrl'
 import { MAX_READ_LENGTH, normalizeRoot, parseReadRequest, resolveAllowedMediaPath } from './localMedia'
 import { evaluateOpenPath, OpenPathVerdict } from './safePath'
 import { registerSupportIpc } from './supportIpc'
+import { isBuildTimeStoreBuild } from './supportConfig'
 import {
   buildDiagnosticEntries,
   buildManifest,
@@ -2031,6 +2032,18 @@ function registerWindowIpc(): void {
     isTrustedSender: (event) =>
       !!mainWindow && !mainWindow.isDestroyed() && event.sender === mainWindow.webContents,
     log: (level, message) => appLog(level, 'Support', message),
+    sendToRenderer: (channel, payload) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send(channel, payload)
+      }
+    },
+    launchInstallerAndQuit: async (installerPath, args) => {
+      if (isBuildTimeStoreBuild()) {
+        throw new Error('当前渠道不支持应用内更新')
+      }
+      pendingUpdateInstaller = { installerPath, args }
+      requestGracefulAppQuit('in_app_update')
+    },
   })
 }
 
@@ -2300,6 +2313,26 @@ let shutdownCleanupInProgress = false
 let shutdownCleanupTimer: ReturnType<typeof setTimeout> | null = null
 const SHUTDOWN_CLEANUP_TIMEOUT_MS = 45_000
 
+// 应用内更新：待启动的静默安装器（在 Python 后端与 FFmpeg 子进程彻底退出后才 spawn）
+let pendingUpdateInstaller: { installerPath: string; args: string[] } | null = null
+
+function launchPendingUpdateInstaller(): void {
+  const pending = pendingUpdateInstaller
+  if (!pending) return
+  pendingUpdateInstaller = null
+  try {
+    const child = spawn(pending.installerPath, pending.args, {
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: false,
+    })
+    child.unref()
+    appLog('INFO', 'App', '已启动更新安装程序，静默安装完成后将自动重启新版')
+  } catch (err) {
+    appLog('ERROR', 'App', `启动更新安装程序失败: ${err}`)
+  }
+}
+
 // ===== 单实例锁 =====
 // 多开会起多份后端进程：抢同一个 WS 端口（9876 被占则退到 19877…），并各自持有房间
 // 账本，可能互相写坏 settings.json / rooms.json（FEATURE-INVENTORY §17 列为 P1 缺口）。
@@ -2325,6 +2358,7 @@ function requestGracefulAppQuit(reason: string): void {
   }
   if (!backendProcess) {
     isQuitting = true
+    launchPendingUpdateInstaller()
     app.quit()
     return
   }
@@ -2356,6 +2390,7 @@ async function finishGracefulAppQuit(reason: string): Promise<void> {
   }
   appLog('INFO', 'App', `退出清理握手结束: reason=${reason}`)
   await killBackendAndWait(5000)
+  launchPendingUpdateInstaller()
   app.quit()
 }
 

@@ -94,6 +94,8 @@ Name: "{autodesktop}\LSC 直播切片系统"; Filename: "{app}\{#MyAppExeName}";
 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,LSC 直播切片系统}"; Flags: nowait postinstall skipifsilent
+; 应用内静默更新：仅当安装器带 /LAUNCHAFTERUPDATE 以 /SILENT 运行时，装完静默拉起新版
+Filename: "{app}\{#MyAppExeName}"; Flags: nowait skipifnotsilent; Check: ShouldLaunchAfterSilentUpdate
 
 [Code]
 function IsLongPathsEnabled(): Boolean;
@@ -108,10 +110,25 @@ begin
   ) and (LongPathsValue = 1);
 end;
 
+function ShouldLaunchAfterSilentUpdate(): Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  for I := 1 to ParamCount do
+  begin
+    if Pos('/LAUNCHAFTERUPDATE', Uppercase(ParamStr(I))) > 0 then
+    begin
+      Result := True;
+      Exit;
+    end;
+  end;
+end;
+
 function InitializeSetup(): Boolean;
 begin
   Result := True;
-  if not IsLongPathsEnabled() then
+  if (not WizardSilent) and (not IsLongPathsEnabled()) then
     MsgBox(
       'Windows 未启用长路径支持（LongPathsEnabled=0）。' +
       '当录制/导出目录路径超过 260 个字符时可能失败；建议在系统策略中启用长路径支持。' +

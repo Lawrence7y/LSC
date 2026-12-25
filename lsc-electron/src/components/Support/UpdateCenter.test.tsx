@@ -10,7 +10,7 @@ import { VersionBadgeWithPopover } from './UpdateCenter'
 import MainLayout from '@/components/Layout/MainLayout'
 import { useAppStore } from '@/store/appStore'
 import type { ElectronAPI } from '@/types'
-import { stubElectronApi, unstubElectronApi } from './supportTestFixtures'
+import { stubElectronApi, unstubElectronApi, makeUpdateDownloadState, makeRoomFixture } from './supportTestFixtures'
 
 vi.mock('@/hooks/useWebSocket', () => ({
   useWebSocket: () => ({
@@ -133,5 +133,194 @@ describe('MainLayout 版本标签、更新非遮罩浮层与顶栏布局', () =>
     expect(header.textContent).toContain('CPU 78%')
     expect(screen.getByText('Reconnect')).toBeInTheDocument()
     expect(screen.getByText('New v1.7.0')).toBeInTheDocument()
+  })
+})
+
+describe('独立版应用内下载更新（顶栏浮层）', () => {
+  const MB = 1024 * 1024
+
+  function installInAppApi(overrides: Record<string, unknown> = {}) {
+    const api = {
+      getInfo: vi.fn().mockResolvedValue({ version: '1.6.1', channel: 'standalone', configured: true, inAppUpdateSupported: true }),
+      checkUpdate: vi.fn().mockResolvedValue({ available: true, version: '1.8.0', canInAppUpdate: true, installerSize: 260.5 * MB }),
+      openUpdate: vi.fn().mockResolvedValue(undefined),
+      previewLogs: vi.fn().mockResolvedValue(''),
+      submitFeedback: vi.fn().mockResolvedValue({ id: 'x' }),
+      listFeedback: vi.fn().mockResolvedValue([]),
+      startUpdateDownload: vi.fn().mockResolvedValue(makeUpdateDownloadState({ phase: 'downloading', percent: 1, totalBytes: 260.5 * MB })),
+      cancelUpdateDownload: vi.fn().mockResolvedValue(undefined),
+      installDownloadedUpdate: vi.fn().mockResolvedValue(undefined),
+      getUpdateDownloadState: vi.fn().mockResolvedValue(makeUpdateDownloadState({ phase: 'idle' })),
+      onUpdateDownloadProgress: vi.fn(() => () => {}),
+      ...overrides,
+    }
+    stubElectronApi({
+      getAppVersion: vi.fn().mockResolvedValue('1.6.1'),
+      getPlatform: () => 'win32',
+      getBackendWsUrl: () => Promise.resolve(null),
+      minimizeWindow: () => Promise.resolve(),
+      maximizeWindow: () => Promise.resolve(),
+      closeWindow: () => Promise.resolve(),
+      selectDirectory: () => Promise.resolve(null),
+      openPath: () => Promise.resolve({ success: true }),
+      support: api,
+    })
+    return api
+  }
+
+  beforeEach(() => {
+    setLocale('zh-CN')
+    supportPrefsStore.resetForTests()
+    useAppStore.setState({ rooms: [], clips: [], continuousAnalysisStatus: null })
+    useUpdateSupportStore.setState({
+      info: { version: '1.6.1', channel: 'standalone', configured: true, inAppUpdateSupported: true },
+      update: { available: true, version: '1.8.0', canInAppUpdate: true, installerSize: 260.5 * MB },
+      updateSource: null, checking: false, lastManualError: null, popoverOpen: false,
+      downloadState: null,
+    })
+  })
+
+  afterEach(() => {
+    cleanup()
+    setLocale('zh-CN')
+    unstubElectronApi()
+    useAppStore.setState({ rooms: [], clips: [], continuousAnalysisStatus: null })
+  })
+
+  function openPopover() {
+    renderWithProviders(<VersionBadgeWithPopover />)
+    fireEvent.click(screen.getByRole('button', { name: '版本与更新' }))
+    return screen.getByRole('dialog', { name: '版本与更新' })
+  }
+
+  it('独立版可应用内更新时主按钮显示「立即下载更新」与文件大小，旁边保留「浏览器打开下载页」兜底', async () => {
+    const api = installInAppApi()
+    const pop = openPopover()
+    expect(screen.getByRole('button', { name: '立即下载更新' })).toBeInTheDocument()
+    expect(pop.textContent).toContain('260.5 MB')
+    expect(screen.getByRole('button', { name: '浏览器打开下载页' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '前往下载' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '立即安装并重启' })).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: '浏览器打开下载页' }))
+    await waitFor(() => expect(api.openUpdate).toHaveBeenCalledWith())
+
+    fireEvent.click(screen.getByRole('button', { name: '立即下载更新' }))
+    await waitFor(() => expect(api.startUpdateDownload).toHaveBeenCalledTimes(1))
+    expect(useUpdateSupportStore.getState().downloadState?.phase).toBe('downloading')
+  })
+
+  it('下载中显示进度条、百分比、已下载/总大小、速度与「取消下载」', async () => {
+    const api = installInAppApi()
+    useUpdateSupportStore.setState({
+      downloadState: makeUpdateDownloadState({
+        phase: 'downloading', version: '1.8.0',
+        receivedBytes: 85.2 * MB, totalBytes: 260.5 * MB,
+        percent: 32.7, bytesPerSecond: 8.5 * MB,
+      }),
+    })
+    openPopover()
+    const progress = screen.getByTestId('update-download-progress')
+    expect(progress.textContent).toContain('33%')
+    expect(progress.textContent).toContain('85.2 MB / 260.5 MB')
+    expect(progress.textContent).toContain('8.5 MB/s')
+    expect(screen.getByRole('button', { name: '取消下载' })).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: '取消下载' }))
+    await waitFor(() => expect(api.cancelUpdateDownload).toHaveBeenCalledTimes(1))
+  })
+
+  it('速度低于 1 MB/s 时显示为 KB/s', () => {
+    installInAppApi()
+    useUpdateSupportStore.setState({
+      downloadState: makeUpdateDownloadState({
+        phase: 'downloading', receivedBytes: 10 * MB, totalBytes: 260.5 * MB,
+        percent: 4, bytesPerSecond: 512 * 1024,
+      }),
+    })
+    openPopover()
+    expect(screen.getByTestId('update-download-progress').textContent).toContain('512 KB/s')
+  })
+
+  it('校验中显示「正在校验安装包完整性 (SHA-256)...」', () => {
+    installInAppApi()
+    useUpdateSupportStore.setState({
+      downloadState: makeUpdateDownloadState({ phase: 'verifying', percent: 100, bytesPerSecond: null }),
+    })
+    openPopover()
+    expect(screen.getByRole('button', { name: '正在校验安装包完整性 (SHA-256)...' })).toBeInTheDocument()
+  })
+
+  it('校验完成后显示「立即安装并重启」；录制中点击被阻止并提示先停止录制', async () => {
+    const api = installInAppApi()
+    useUpdateSupportStore.setState({
+      downloadState: makeUpdateDownloadState({ phase: 'ready', percent: 100, bytesPerSecond: null }),
+    })
+    useAppStore.setState({ rooms: [makeRoomFixture({ room_id: 'r1', is_recording: true })] })
+    openPopover()
+    const installBtn = screen.getByRole('button', { name: '立即安装并重启' })
+    fireEvent.click(installBtn)
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('当前正在录制，请先停止录制后再安装更新'))
+    expect(api.installDownloadedUpdate).not.toHaveBeenCalled()
+
+    useAppStore.setState({ rooms: [] })
+    fireEvent.click(installBtn)
+    await waitFor(() => expect(api.installDownloadedUpdate).toHaveBeenCalledTimes(1))
+  })
+
+  it('出错时展示脱敏错误与「重试下载」按钮', async () => {
+    const api = installInAppApi({
+      startUpdateDownload: vi.fn().mockResolvedValue(makeUpdateDownloadState({ phase: 'idle' })),
+    })
+    useUpdateSupportStore.setState({
+      downloadState: makeUpdateDownloadState({
+        phase: 'error', percent: null, bytesPerSecond: null,
+        error: '下载失败 [url] [redacted]',
+      }),
+    })
+    openPopover()
+    expect(screen.getByRole('alert').textContent).toContain('下载失败 [url] [redacted]')
+    expect(screen.getByRole('alert').textContent).not.toContain('https://')
+    fireEvent.click(screen.getByRole('button', { name: '重试下载' }))
+    await waitFor(() => expect(api.startUpdateDownload).toHaveBeenCalledTimes(1))
+  })
+
+  it('store 渠道即使服务端下发 canInAppUpdate 也只显示「打开商店」，绝不展示应用内下载/安装按钮', async () => {
+    const api = installInAppApi()
+    useUpdateSupportStore.setState({
+      info: { version: '1.6.1', channel: 'store', configured: true, inAppUpdateSupported: true },
+    })
+    openPopover()
+    expect(screen.getByRole('button', { name: '打开商店' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '立即下载更新' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '立即安装并重启' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '浏览器打开下载页' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: '打开商店' }))
+    await waitFor(() => expect(api.openUpdate).toHaveBeenCalledWith())
+  })
+
+  it('独立版但 canInAppUpdate=false / 桥接无下载方法 / info 未声明支持时，平滑回退「前往下载」', () => {
+    installInAppApi()
+    useUpdateSupportStore.setState({ update: { available: true, version: '1.8.0', canInAppUpdate: false } })
+    openPopover()
+    expect(screen.getByRole('button', { name: '前往下载' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '浏览器打开下载页' })).toBeNull()
+    cleanup()
+
+    installInAppApi({ startUpdateDownload: undefined })
+    useUpdateSupportStore.setState({ update: { available: true, version: '1.8.0', canInAppUpdate: true }, popoverOpen: false })
+    renderWithProviders(<VersionBadgeWithPopover />)
+    fireEvent.click(screen.getByRole('button', { name: '版本与更新' }))
+    expect(screen.getByRole('button', { name: '前往下载' })).toBeInTheDocument()
+    cleanup()
+
+    installInAppApi()
+    useUpdateSupportStore.setState({
+      info: { version: '1.6.1', channel: 'standalone', configured: true },
+      popoverOpen: false,
+    })
+    renderWithProviders(<VersionBadgeWithPopover />)
+    fireEvent.click(screen.getByRole('button', { name: '版本与更新' }))
+    expect(screen.getByRole('button', { name: '前往下载' })).toBeInTheDocument()
   })
 })

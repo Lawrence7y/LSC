@@ -1,5 +1,5 @@
 import { vi } from 'vitest'
-import type { ElectronAPI, RoomSession } from '@/types'
+import type { ElectronAPI, RoomSession, UpdateDownloadState } from '@/types'
 
 /** 类型完整的 RoomSession 测试夹具 */
 export function makeRoomFixture(overrides: Partial<RoomSession> = {}): RoomSession {
@@ -23,6 +23,18 @@ export function makeRoomFixture(overrides: Partial<RoomSession> = {}): RoomSessi
     stream_url: '',
     mark_in: null,
     mark_out: null,
+    ...overrides,
+  }
+}
+
+/** 应用内下载状态测试夹具 */
+export function makeUpdateDownloadState(overrides: Partial<UpdateDownloadState> = {}): UpdateDownloadState {
+  return {
+    phase: 'idle',
+    receivedBytes: 0,
+    totalBytes: null,
+    percent: null,
+    bytesPerSecond: null,
     ...overrides,
   }
 }

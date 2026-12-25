@@ -92,6 +92,15 @@
           <label for="release-download-url">下载链接（仅独立版）</label>
           <input id="release-download-url" type="url" maxlength="2048" placeholder="https://...">
 
+          <label for="release-installer-url">安装包直链（可选，仅独立版）</label>
+          <input id="release-installer-url" type="url" maxlength="2048" placeholder="https://...">
+
+          <label for="release-installer-sha256">安装包 SHA-256（64 位十六进制，仅独立版）</label>
+          <input id="release-installer-sha256" type="text" maxlength="128" placeholder="64 位十六进制校验值">
+
+          <label for="release-installer-size">安装包大小（字节，可选）</label>
+          <input id="release-installer-size" type="number" min="1" max="2147483648" step="1" placeholder="例如 104857600">
+
           <label for="release-status">初始状态</label>
           <select id="release-status">
             <option value="draft">draft（草稿）</option>
@@ -127,6 +136,15 @@
 
           <label for="release-edit-download-url">下载链接（仅独立版）</label>
           <input id="release-edit-download-url" type="url" maxlength="2048">
+
+          <label for="release-edit-installer-url">安装包直链（可选，仅独立版）</label>
+          <input id="release-edit-installer-url" type="url" maxlength="2048">
+
+          <label for="release-edit-installer-sha256">安装包 SHA-256（64 位十六进制，仅独立版）</label>
+          <input id="release-edit-installer-sha256" type="text" maxlength="128">
+
+          <label for="release-edit-installer-size">安装包大小（字节，可选）</label>
+          <input id="release-edit-installer-size" type="number" min="1" max="2147483648" step="1">
 
           <label for="release-edit-status">状态</label>
           <select id="release-edit-status">

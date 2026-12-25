@@ -391,6 +391,8 @@ export interface SupportInfo {
   version: string
   channel: 'store' | 'standalone'
   configured: boolean
+  /** 独立版是否具备应用内下载/校验/安装更新能力（Store 构建不存在） */
+  inAppUpdateSupported?: boolean
 }
 
 export interface SupportUpdateCheckResult {
@@ -399,6 +401,20 @@ export interface SupportUpdateCheckResult {
   title?: string
   highlights?: string[]
   priority?: 'normal' | 'recommended' | 'important'
+  /** 服务端是否下发了可校验安装包直链，允许应用内下载更新 */
+  canInAppUpdate?: boolean
+  /** 安装包字节数，用于下载前展示文件大小 */
+  installerSize?: number
+}
+
+export interface UpdateDownloadState {
+  phase: 'idle' | 'downloading' | 'verifying' | 'ready' | 'installing' | 'error' | 'cancelled'
+  version?: string
+  receivedBytes: number
+  totalBytes: number | null
+  percent: number | null
+  bytesPerSecond: number | null
+  error?: string
 }
 
 export type FeedbackKind = 'bug' | 'suggestion' | 'other'
@@ -431,6 +447,12 @@ export interface SupportAPI {
   previewLogs(): Promise<string>
   submitFeedback(data: SubmitFeedbackInput): Promise<{ id: string }>
   listFeedback(refresh: boolean): Promise<FeedbackItem[]>
+  /** 以下为独立构建可选能力，Store 构建中不存在 */
+  startUpdateDownload?: () => Promise<UpdateDownloadState>
+  cancelUpdateDownload?: () => Promise<void>
+  installDownloadedUpdate?: () => Promise<void>
+  getUpdateDownloadState?: () => Promise<UpdateDownloadState>
+  onUpdateDownloadProgress?: (callback: (state: UpdateDownloadState) => void) => () => void
 }
 
 // Electron API

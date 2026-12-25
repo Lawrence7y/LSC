@@ -623,3 +623,171 @@ describe('info 通知队列完全释放后才发反馈进度提示', () => {
     cleanup()
   })
 })
+
+describe('独立版应用内下载更新：进度订阅、脱敏与忙碌安装门禁', () => {
+  const makeState = (overrides: Partial<import('@/types').UpdateDownloadState> = {}): import('@/types').UpdateDownloadState => ({
+    phase: 'downloading',
+    receivedBytes: 1024 * 1024,
+    totalBytes: 260 * 1024 * 1024,
+    percent: 0.4,
+    bytesPerSecond: 8.5 * 1024 * 1024,
+    ...overrides,
+  })
+
+  function stubInAppSupport(overrides: Partial<SupportAPI> = {}): SupportAPI {
+    const api = mockSupport({
+      getInfo: vi.fn().mockResolvedValue({ version: '1.6.1', channel: 'standalone', configured: true, inAppUpdateSupported: true }),
+      checkUpdate: vi.fn().mockResolvedValue({ available: true, version: '1.8.0', canInAppUpdate: true, installerSize: 260 * 1024 * 1024 }),
+      startUpdateDownload: vi.fn().mockResolvedValue(makeState()),
+      cancelUpdateDownload: vi.fn().mockResolvedValue(undefined),
+      installDownloadedUpdate: vi.fn().mockResolvedValue(undefined),
+      getUpdateDownloadState: vi.fn().mockResolvedValue(makeState({ phase: 'verifying', percent: null, bytesPerSecond: null })),
+      onUpdateDownloadProgress: vi.fn(() => vi.fn()),
+      ...overrides,
+    })
+    stubElectronApi({
+      getAppVersion: () => Promise.resolve('1.6.1'), getPlatform: () => 'win32',
+      getBackendWsUrl: () => Promise.resolve(null), minimizeWindow: () => Promise.resolve(),
+      maximizeWindow: () => Promise.resolve(), closeWindow: () => Promise.resolve(),
+      selectDirectory: () => Promise.resolve(null), openPath: () => Promise.resolve({ success: true }),
+      support: api,
+    })
+    return api
+  }
+
+  beforeEach(() => {
+    supportPrefsStore.resetForTests()
+    unstubElectronApi()
+    useAppStore.setState({ rooms: [], clips: [], continuousAnalysisStatus: null })
+    useUpdateSupportStore.setState({
+      info: { version: '1.6.1', channel: 'standalone', configured: true, inAppUpdateSupported: true },
+      infoLoaded: true,
+      update: { available: true, version: '1.8.0', canInAppUpdate: true, installerSize: 260 * 1024 * 1024 },
+      updateSource: null, checking: false, lastManualError: null, popoverOpen: false,
+      downloadState: null,
+    })
+  })
+
+  afterEach(() => {
+    unstubElectronApi()
+    useAppStore.setState({ rooms: [], clips: [], continuousAnalysisStatus: null })
+  })
+
+  it('bindDownloadProgress 订阅进度推送并读取一次当前状态，卸载时调用清理函数', async () => {
+    let push: ((state: import('@/types').UpdateDownloadState) => void) | null = null
+    const unsub = vi.fn()
+    const api = stubInAppSupport({
+      onUpdateDownloadProgress: vi.fn((cb) => { push = cb; return unsub }),
+      getUpdateDownloadState: vi.fn().mockResolvedValue(makeState({ phase: 'ready', percent: 100, bytesPerSecond: null })),
+    })
+    const cleanup = useUpdateSupportStore.getState().bindDownloadProgress()
+    expect(api.onUpdateDownloadProgress).toHaveBeenCalledTimes(1)
+    expect(api.getUpdateDownloadState).toHaveBeenCalledTimes(1)
+    await act(async () => { await Promise.resolve() })
+    expect(useUpdateSupportStore.getState().downloadState?.phase).toBe('ready')
+
+    act(() => { push?.(makeState({ phase: 'verifying', percent: null, bytesPerSecond: null })) })
+    expect(useUpdateSupportStore.getState().downloadState?.phase).toBe('verifying')
+    act(() => { push?.(makeState({ phase: 'downloading', percent: 55.5 })) })
+    expect(useUpdateSupportStore.getState().downloadState?.percent).toBe(55.5)
+
+    cleanup()
+    expect(unsub).toHaveBeenCalledTimes(1)
+    expect(api.onUpdateDownloadProgress).toHaveBeenCalledTimes(1)
+  })
+
+  it('桥接缺少进度推送方法时 bindDownloadProgress 返回安全空清理', () => {
+    stubInAppSupport({ onUpdateDownloadProgress: undefined, getUpdateDownloadState: undefined })
+    const cleanup = useUpdateSupportStore.getState().bindDownloadProgress()
+    expect(() => cleanup()).not.toThrow()
+    expect(useUpdateSupportStore.getState().downloadState).toBeNull()
+  })
+
+  it('checkUpdate 开始时重置旧下载进度，避免残留旧版本进度', async () => {
+    useUpdateSupportStore.setState({ downloadState: makeState({ phase: 'ready', percent: 100 }) })
+    stubInAppSupport({
+      checkUpdate: vi.fn().mockResolvedValue({ available: false }),
+    })
+    // 新检查一开始即清空；即便新结果无更新也不残留 ready
+    const p = useUpdateSupportStore.getState().checkUpdate(true)
+    expect(useUpdateSupportStore.getState().downloadState).toBeNull()
+    await p
+    expect(useUpdateSupportStore.getState().downloadState).toBeNull()
+  })
+
+  it('startInAppDownload 成功写回状态；异常经 friendlyBridgeError 脱敏并写入 error 阶段', async () => {
+    const api = stubInAppSupport({
+      startUpdateDownload: vi.fn()
+        .mockResolvedValueOnce(makeState({ phase: 'downloading', percent: 12.3 }))
+        .mockRejectedValueOnce(new Error("Error invoking remote method 'support:start-update-download': Error: 下载失败 https://cdn.example.com/x.exe?token=abcdefghijklmnopqrstuvwxyz0123456789")),
+    })
+    const ok = await useUpdateSupportStore.getState().startInAppDownload()
+    expect(ok).toEqual({ ok: true })
+    expect(useUpdateSupportStore.getState().downloadState?.percent).toBe(12.3)
+
+    const bad = await useUpdateSupportStore.getState().startInAppDownload()
+    expect(bad.ok).toBe(false)
+    expect(bad.error).not.toContain('Error invoking remote method')
+    expect(bad.error).not.toContain('https://')
+    expect(bad.error).not.toContain('abcdefghijklmnopqrstuvwxyz0123456789')
+    expect(bad.error).toContain('下载失败')
+    const state = useUpdateSupportStore.getState().downloadState
+    expect(state?.phase).toBe('error')
+    expect(state?.error).toBe(bad.error)
+    expect(api.startUpdateDownload).toHaveBeenCalledTimes(2)
+  })
+
+  it('cancelInAppDownload 调用桥接取消方法', async () => {
+    const api = stubInAppSupport()
+    await useUpdateSupportStore.getState().cancelInAppDownload()
+    expect(api.cancelUpdateDownload).toHaveBeenCalledTimes(1)
+  })
+
+  it('installDownloadedUpdate 在录制/导出/AI 分析/收尾时一律阻止安装并给出对应提示，绝不调用安装桥接', async () => {
+    const api = stubInAppSupport()
+    const { makeRoomFixture } = await import('@/components/Support/supportTestFixtures')
+
+    useAppStore.setState({ rooms: [makeRoomFixture({ room_id: 'r1', is_recording: true })] })
+    expect(await useUpdateSupportStore.getState().installDownloadedUpdate()).toEqual({
+      ok: false, error: '当前正在录制，请先停止录制后再安装更新',
+    })
+    expect(api.installDownloadedUpdate).not.toHaveBeenCalled()
+
+    useAppStore.setState({ rooms: [], clips: [{ start: 0, end: 1, label: 'c', export_status: 'exporting' }] })
+    expect(await useUpdateSupportStore.getState().installDownloadedUpdate()).toEqual({
+      ok: false, error: '当前正在导出切片，请等待导出完成后再安装更新',
+    })
+    expect(api.installDownloadedUpdate).not.toHaveBeenCalled()
+
+    useAppStore.setState({ clips: [], continuousAnalysisStatus: { running: true, phase: 'running' } })
+    expect(await useUpdateSupportStore.getState().installDownloadedUpdate()).toEqual({
+      ok: false, error: '当前正在进行 AI 分析，请等待完成后再安装更新',
+    })
+    expect(api.installDownloadedUpdate).not.toHaveBeenCalled()
+
+    useAppStore.setState({ continuousAnalysisStatus: { running: true, phase: 'finalizing' } })
+    expect(await useUpdateSupportStore.getState().installDownloadedUpdate()).toEqual({
+      ok: false, error: '当前正在进行 AI 分析，请等待完成后再安装更新',
+    })
+    expect(api.installDownloadedUpdate).not.toHaveBeenCalled()
+  })
+
+  it('空闲时安装调用桥接；安装失败脱敏并写回 error 状态', async () => {
+    const api = stubInAppSupport({
+      installDownloadedUpdate: vi.fn()
+        .mockResolvedValueOnce(undefined)
+        .mockRejectedValueOnce(new Error("Error invoking remote method 'support:install-downloaded-update': Error: 安装失败 C:\\Users\\Admin\\secret.exe")),
+    })
+    expect(await useUpdateSupportStore.getState().installDownloadedUpdate()).toEqual({ ok: true })
+    expect(api.installDownloadedUpdate).toHaveBeenCalledTimes(1)
+    expect(useUpdateSupportStore.getState().downloadState?.phase).toBe('installing')
+
+    const bad = await useUpdateSupportStore.getState().installDownloadedUpdate()
+    expect(bad.ok).toBe(false)
+    expect(bad.error).toContain('安装失败')
+    expect(bad.error).not.toContain('Error invoking')
+    expect(bad.error).not.toContain('C:\\Users')
+    expect(useUpdateSupportStore.getState().downloadState?.phase).toBe('error')
+    expect(useUpdateSupportStore.getState().downloadState?.error).toBe(bad.error)
+  })
+})

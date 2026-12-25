@@ -16,6 +16,8 @@ import {
   SUPPORT_PRIORITIES,
   compareVersions,
   computeChannel,
+  isBuildTimeStoreBuild,
+  isValidSha256Hex,
   isValidVersion,
   resolveDownloadHostsInput,
   resolveSupportApiBaseUrl,
@@ -24,6 +26,12 @@ import {
   type SupportChannel,
   type UpdatePriority,
 } from './supportConfig'
+import {
+  createStandaloneUpdater,
+  IN_APP_UPDATE_SUPPORTED,
+  type StandaloneUpdaterLike,
+  type UpdateDownloadState,
+} from './standaloneUpdater'
 import { requestSupportJson, SupportServiceError } from './supportClient'
 import {
   loadCredentialEntries,
@@ -44,6 +52,7 @@ export interface SupportInfo {
   version: string
   channel: SupportChannel
   configured: boolean
+  inAppUpdateSupported: boolean
 }
 
 export interface SupportUpdate {
@@ -52,6 +61,8 @@ export interface SupportUpdate {
   title?: string
   highlights?: string[]
   priority?: UpdatePriority
+  canInAppUpdate?: boolean
+  installerSize?: number
 }
 
 export interface SupportControllerDeps {
@@ -68,6 +79,21 @@ export interface SupportControllerDeps {
   log?: (level: 'INFO' | 'WARN' | 'ERROR', message: string) => void
   requestTimeoutMs?: number
   submitTimeoutMs?: number
+  /** 默认取构建期常量 __LSC_STORE_BUILD__（Store 构建为 true，应用内更新整镐禁用）。 */
+  isStoreBuild?: boolean
+  /** 测试可注入替身；null 表示禁用应用内更新。 */
+  updater?: StandaloneUpdaterLike | null
+  onUpdateDownloadState?: (state: UpdateDownloadState) => void
+  launchInstallerAndQuit?: (installerPath: string, args: string[]) => Promise<void>
+}
+
+interface CachedDownload {
+  version: string
+  url: string
+  baseUrl: string
+  installerUrl?: string
+  installerSha256?: string
+  installerSize?: number | null
 }
 
 const FEEDBACK_STATUSES: readonly string[] = [
@@ -126,8 +152,10 @@ function isOlderUpdatedAt(candidate: string | undefined, current: string | undef
 
 export class SupportController {
   private readonly deps: SupportControllerDeps
+  private readonly isStoreBuild: boolean
+  private readonly updater: StandaloneUpdaterLike | null
   private lastPreviewedLogs: string | null = null
-  private cachedDownload: { version: string; url: string; baseUrl: string } | null = null
+  private cachedDownload: CachedDownload | null = null
   private entries: StoredFeedbackEntry[] = []
   private entriesBaseUrl: string | null = null
   private entriesLoaded = false
@@ -138,6 +166,34 @@ export class SupportController {
 
   constructor(deps: SupportControllerDeps) {
     this.deps = deps
+    this.isStoreBuild =
+      typeof deps.isStoreBuild === 'boolean' ? deps.isStoreBuild : isBuildTimeStoreBuild()
+    if (deps.updater !== undefined) {
+      this.updater = deps.updater
+    } else if (
+      !this.isStoreBuild &&
+      computeChannel(deps.windowsStore) === 'standalone' &&
+      IN_APP_UPDATE_SUPPORTED
+    ) {
+      this.updater = createStandaloneUpdater({
+        updatesDir: path.join(deps.userDataDir, 'updates'),
+        isPackaged: deps.isPackaged,
+        userAgent: () => this.userAgent(),
+        allowedDownloadHosts: () => this.allowedDownloadHosts(),
+        onStateChange: (state) => {
+          deps.onUpdateDownloadState?.(state)
+        },
+        log: deps.log,
+        launchInstaller: async (installerPath, args) => {
+          if (!deps.launchInstallerAndQuit) {
+            throw new SupportServiceError('无法启动更新安装程序，请稍后重试')
+          }
+          await deps.launchInstallerAndQuit(installerPath, args)
+        },
+      })
+    } else {
+      this.updater = null
+    }
     const raw = this.rawSupportApiUrl()
     if (raw.trim()) {
       const resolved = resolveSupportApiBaseUrl(raw, { isPackaged: deps.isPackaged })
@@ -226,10 +282,13 @@ export class SupportController {
 
   getInfo(): SupportInfo {
     const config = this.resolveConfig()
+    const channel = computeChannel(this.deps.windowsStore)
     return {
       version: this.deps.version,
-      channel: computeChannel(this.deps.windowsStore),
+      channel,
       configured: config.configured,
+      inAppUpdateSupported:
+        !this.isStoreBuild && channel === 'standalone' && Boolean(this.updater),
     }
   }
 
@@ -248,6 +307,8 @@ export class SupportController {
   private async performCheckUpdate(): Promise<SupportUpdate> {
     // 先失效旧下载缓存：失败、撤回、未发布或未实测后都不得继续打开旧缓存链接
     this.cachedDownload = null
+    // 同时作废主进程内已下载的安装包缓存/进行中的下载（旧版本或已撤回的安装包不得再被安装）
+    this.updater?.invalidate()
     const config = this.resolveConfig()
     if (!config.configured || !config.baseUrl) {
       throw new SupportServiceError('未配置更新服务，无法检查更新')
@@ -303,8 +364,46 @@ export class SupportController {
     if (!check.ok || !check.url) {
       throw new SupportServiceError('更新下载地址不可信，已拒绝')
     }
-    this.cachedDownload = { version: normalizedVersion, url: check.url, baseUrl }
-    return this.buildUpdateResult(normalizedVersion, data)
+    const installer = this.extractInstallerInfo(data)
+    this.cachedDownload = {
+      version: normalizedVersion,
+      url: check.url,
+      baseUrl,
+      installerUrl: installer?.installerUrl,
+      installerSha256: installer?.installerSha256,
+      installerSize: installer?.installerSize ?? null,
+    }
+    const result = this.buildUpdateResult(normalizedVersion, data)
+    if (installer && this.updater) {
+      result.canInAppUpdate = true
+      if (installer.installerSize !== null) result.installerSize = installer.installerSize
+    } else {
+      result.canInAppUpdate = false
+    }
+    return result
+  }
+
+  /**
+   * 从版本接口响应里提取并校验应用内安装包信息（仅存主进程内存，绝不返回给渲染进程）。
+   * 缺失或任一非法都返回 null：不影响 downloadUrl 兜底，只把 canInAppUpdate 置为 false。
+   */
+  private extractInstallerInfo(
+    data: Record<string, unknown>,
+  ): { installerUrl: string; installerSha256: string; installerSize: number | null } | null {
+    const rawSha = data.installerSha256
+    if (!isValidSha256Hex(rawSha)) return null
+    const urlCheck = validateDownloadUrl(data.installerUrl, this.allowedDownloadHosts())
+    if (!urlCheck.ok || !urlCheck.url) return null
+    const rawSize = data.installerSize
+    let installerSize: number | null = null
+    if (typeof rawSize === 'number' && Number.isSafeInteger(rawSize) && rawSize > 0) {
+      installerSize = rawSize
+    }
+    return {
+      installerUrl: urlCheck.url,
+      installerSha256: rawSha.trim(),
+      installerSize,
+    }
   }
 
   private buildUpdateResult(version: string, data: Record<string, unknown>): SupportUpdate {
@@ -354,6 +453,63 @@ export class SupportController {
     } catch {
       throw new SupportServiceError('无法打开更新下载页')
     }
+  }
+
+  private requireUpdater(): StandaloneUpdaterLike {
+    const channel = computeChannel(this.deps.windowsStore)
+    if (channel === 'store' || this.isStoreBuild || !this.updater) {
+      throw new SupportServiceError('当前渠道不支持应用内更新')
+    }
+    return this.updater
+  }
+
+  /** 开始下载已缓存（由 checkUpdate 验证过的）应用内安装包。 */
+  async startUpdateDownload(): Promise<UpdateDownloadState> {
+    const updater = this.requireUpdater()
+    const cached = this.cachedDownload
+    const config = this.resolveConfig()
+    if (!cached || !config.configured || !config.baseUrl || cached.baseUrl !== config.baseUrl) {
+      this.cachedDownload = null
+      throw new SupportServiceError('请先检查更新，确认有新版本后再下载')
+    }
+    if (!cached.installerUrl || !isValidSha256Hex(cached.installerSha256)) {
+      throw new SupportServiceError('当前更新未提供应用内安装包，请打开下载页手动下载')
+    }
+    const installerCheck = validateDownloadUrl(cached.installerUrl, this.allowedDownloadHosts())
+    if (!installerCheck.ok || !installerCheck.url) {
+      this.cachedDownload = null
+      throw new SupportServiceError('更新安装包地址不可信，已拒绝')
+    }
+    return updater.startDownload({
+      version: cached.version,
+      installerUrl: installerCheck.url,
+      installerSha256: cached.installerSha256,
+      installerSize: cached.installerSize ?? null,
+    })
+  }
+
+  async cancelUpdateDownload(): Promise<void> {
+    const updater = this.requireUpdater()
+    await updater.cancelDownload()
+  }
+
+  async installDownloadedUpdate(): Promise<void> {
+    const updater = this.requireUpdater()
+    const cached = this.cachedDownload
+    const config = this.resolveConfig()
+    if (!cached || !config.configured || !config.baseUrl || cached.baseUrl !== config.baseUrl) {
+      this.cachedDownload = null
+      throw new SupportServiceError('请先检查更新并下载安装包')
+    }
+    if (!cached.installerUrl || !isValidSha256Hex(cached.installerSha256)) {
+      throw new SupportServiceError('当前更新未提供应用内安装包，无法安装')
+    }
+    await updater.installReady(cached.version)
+  }
+
+  getUpdateDownloadState(): UpdateDownloadState {
+    const updater = this.requireUpdater()
+    return updater.getState()
   }
 
   /** 纯本地：读取日志尾部、允许列表过滤并深度脱敏；记录本次预览内容用于提交校验。 */

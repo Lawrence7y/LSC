@@ -12,15 +12,25 @@
 | 包文件名 | `lsc-electron/release/LiveStreamClipper-1.7.0.appx` |
 | 构建入口 | `cd lsc-electron && .\scripts\build-msix.ps1 -SkipPrep`（须先注入 `LSC_SUPPORT_API_URL` / `LSC_SUPPORT_DOWNLOAD_HOSTS`） |
 
-> **双渠道发布要求（硬约束）**：每次程序版本更新后，**必须同时发布 GitHub Release 与提交 Microsoft Store**，缺一不可：
-> 1. GitHub Release：推送 `v<version>` tag（或手动 `gh release`）上传 `LSC.Setup.<version>.exe`；
+> **双渠道发版要求（硬约束）**：每次程序版本更新后，**必须同时维护 GitHub Release（仅独立离线安装包）与 Microsoft Store（仅商店版），两个渠道保持相同的发版节奏/更新速度**，缺一不可；微软应用商店版（`.appx`）**不再在官网和 GitHub Release 提供下载**，仅在 Microsoft Store 渠道分发与更新：
+> 1. GitHub Release：推送 `v<version>` tag（或手动 `gh release`）上传 `LSC.Setup.<version>.exe`（不上传 `.appx`/`.msix`）；官网 `website/index.html` 仅展示独立离线安装包入口，不再放 Microsoft Store 按钮。
 > 2. Microsoft Store：构建并校验 `LiveStreamClipper-<version>.appx` 后上传至 Partner Center（`9NQWM5KPRWF1`），同步更新 `en-US` 与 `zh-CN` 两个商店列表的 `Release notes`（写明更新建议与更新内容），并提交认证。
-> 3. **构建期公开配置**：运行 `build-msix.ps1` 前必须设置与独立安装包一致的 `LSC_SUPPORT_API_URL` 和 `LSC_SUPPORT_DOWNLOAD_HOSTS`（脚本内 `npx vite build` 会重写 `dist-electron/main/main.js`，不设置会清空注入值）。
+> 3. **构建期公开配置**：运行 `build-msix.ps1` 前必须设置与独立安装包一致的 `LSC_SUPPORT_API_URL` / `LSC_SUPPORT_DOWNLOAD_HOSTS`（脚本内 `npx vite build` 会重写 `dist-electron/main/main.js`，不设置会清空注入值）。
 > 4. **构建顺序**：`electron-builder --win appx` 会用 Store 过滤配置覆盖 `release/win-unpacked`，请先完成 Inno Setup `.exe` 打包，再运行 `build-msix.ps1`。
 
 2026-12 这版商店包与 Inno Setup `.exe` **同源于一份 `release\win-unpacked` 自包含载荷**，
 只是构建时额外裁剪掉 `uv` / `install-runtime-dependencies.ps1` / `dependency_manager.py`（政策 10.2.5）。
 `build.win.target` 仍为 `["dir"]`：商店包只能由 `build-msix.ps1` 显式构建，默认与 CI 发布路径仍是 Inno Setup。
+
+### 应用内更新代码的构建期物理裁剪（政策 10.2.5）
+
+商店包内不得包含下载/安装另一份程序的执行代码，因此 `build-msix.ps1` 在 `vite build` 前设置 `LSC_STORE_BUILD=1`（`finally` 中恢复原环境变量）：
+
+- `vite.config.ts` 将 `__LSC_STORE_BUILD__` 烘培为 `true`，并把 `electron/standaloneUpdater.ts` 物理替换为 `electron/standaloneUpdater.storeStub.ts`（`IN_APP_UPDATE_SUPPORTED=false`，`createStandaloneUpdater()` 返回 `null`，不含任何网络/子进程/文件系统下载安装代码）；
+- `supportIpc.ts` 不注册 4 个应用内更新 IPC（`support:start-update-download` / `support:cancel-update-download` / `support:install-downloaded-update` / `support:get-update-download-state`），`preload.ts` 仅暴露核心 6 方法；
+- 脚本硬断言编译产物（`dist-electron\main\main.js`、`dist-electron\preload\preload.js`）与 `.appx` 内 `.js`/`.asar` 条目**不含** `support:start-update-download` / `support:install-downloaded-update` / `/LAUNCHAFTERUPDATE` / GitHub CDN 域名，命中任一即 `Write-Error` 并 `exit 1`。
+
+独立版（非 Store 构建）则保留完整应用内下载校验更新（进度条、受控重定向白名单、PE 魔数与 SHA-256 强制校验、忙碌防中断、静默安装重启 `/LAUNCHAFTERUPDATE`）与可信官网下载页 `https://lsc.lawrence7y.top/#download` 兜底；两个渠道保持相同的发版节奏。
 
 ## 构建环境常见坑（2026-12-14 实测）
 
@@ -71,7 +81,7 @@ cd lsc-electron
 ```
 
 脚本流程：`prep-bundle.ps1 -WithDeps`（下载内置 ~1.5GB 依赖，仅首次）→ 生成与商店 Publisher 一致的测试证书
-→ `tsc --noEmit` → `vite build` → `electron-builder --win appx` → 校验 AppxManifest 不是 Setup 包装。
+→ `LSC_STORE_BUILD=1` + `tsc --noEmit` → `vite build`（`standaloneUpdater.ts` 物理替换为 `standaloneUpdater.storeStub.ts`）→ `electron-builder --win appx` → 校验 AppxManifest 不是 Setup 包装，并硬断言产物不含应用内更新代码。
 产物：`release\LiveStreamClipper-<version>.appx`。
 
 身份已写进 `package.json` / `build-msix.ps1` 默认值。若 Partner Center 产品标识变更：
@@ -168,4 +178,4 @@ Add-AppxPackage -Path "lsc-electron\release\Live Stream Clipper-<version>.appx"
   两套安装机制互不干扰；后续如需统一，可让 NSIS 版也用 `-WithDeps` 内置。
 - **development 模式**：prep-bundle 不带 `-WithDeps` 时，依赖仍按原有联网方式
   下载到 `%APPDATA%\lsc-electron\runtime`，行为不变。
-- **升级策略**：Store 版后续升级直接提交新 MSIX（版本号递增），Store 自动更新。
+- **升级策略**：商店版仅在 Microsoft Store 渠道分发与更新（不再在官网和 GitHub Release 提供下载），Store 自动更新；每次发版仍通过 Partner Center 同步提交，与独立版保持相同的发版节奏。独立版通过应用内下载校验更新或官网下载页手动升级。

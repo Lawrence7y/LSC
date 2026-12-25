@@ -8,6 +8,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
 VERSION_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$")
+SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 
 FeedbackKind = Literal["bug", "suggestion", "other"]
 FeedbackStatus = Literal["new", "processing", "accepted", "resolved", "closed"]
@@ -157,6 +158,9 @@ class ReleaseCreate(BaseModel):
     highlights: list[HighlightText] = Field(default_factory=list, max_length=10)
     priority: ReleasePriority = "normal"
     downloadUrl: Annotated[str, StringConstraints(max_length=2048)] | None = None
+    installerUrl: Annotated[str, StringConstraints(max_length=2048)] | None = None
+    installerSha256: Annotated[str, StringConstraints(max_length=128)] | None = None
+    installerSize: int | None = Field(default=None, ge=1, le=2 * 1024 * 1024 * 1024)
     storeTested: bool = False
     status: Literal["draft", "published"] = "draft"
 
@@ -171,6 +175,26 @@ class ReleaseCreate(BaseModel):
     @classmethod
     def _title_trim(cls, value: str) -> str:
         return value.strip()
+
+    @field_validator("installerUrl")
+    @classmethod
+    def _installer_url_trim(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        stripped = value.strip()
+        return stripped or None
+
+    @field_validator("installerSha256")
+    @classmethod
+    def _installer_sha256_shape(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        normalized = value.strip().lower()
+        if not normalized:
+            return None
+        if not SHA256_RE.fullmatch(normalized):
+            raise ValueError("invalid_sha256")
+        return normalized
 
     @field_validator("highlights")
     @classmethod
@@ -189,6 +213,9 @@ class ReleaseUpdate(BaseModel):
     highlights: list[HighlightText] | None = Field(default=None, max_length=10)
     priority: ReleasePriority | None = None
     downloadUrl: Annotated[str, StringConstraints(max_length=2048)] | None = None
+    installerUrl: Annotated[str, StringConstraints(max_length=2048)] | None = None
+    installerSha256: Annotated[str, StringConstraints(max_length=128)] | None = None
+    installerSize: int | None = Field(default=None, ge=1, le=2 * 1024 * 1024 * 1024)
     storeTested: bool | None = None
     status: ReleaseStatus | None = None
 
@@ -205,6 +232,26 @@ class ReleaseUpdate(BaseModel):
     @classmethod
     def _title_trim(cls, value: str | None) -> str | None:
         return value.strip() if value is not None else None
+
+    @field_validator("installerUrl")
+    @classmethod
+    def _installer_url_trim(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        stripped = value.strip()
+        return stripped or None
+
+    @field_validator("installerSha256")
+    @classmethod
+    def _installer_sha256_shape(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        normalized = value.strip().lower()
+        if not normalized:
+            return None
+        if not SHA256_RE.fullmatch(normalized):
+            raise ValueError("invalid_sha256")
+        return normalized
 
     @field_validator("highlights")
     @classmethod

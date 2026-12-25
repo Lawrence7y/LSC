@@ -133,7 +133,11 @@ $env:TEMP = $isolatedTemp
 $env:TMP = $isolatedTemp
 
 # ----- 3. TypeScript check + renderer build -----
+# Store 构建：LSC_STORE_BUILD=1 让 Vite 在构建期物理裁剪应用内更新代码并注入
+# __LSC_STORE_BUILD__=true；finally 恢复原环境变量，避免污染调用者壳层。
 Write-Host "[4/7] tsc --noEmit + vite build..." -ForegroundColor Cyan
+$prevStoreBuild = $env:LSC_STORE_BUILD
+$env:LSC_STORE_BUILD = "1"
 Push-Location $AppDir
 try {
     npx tsc --noEmit
@@ -142,6 +146,11 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "vite build failed" }
 } finally {
     Pop-Location
+    if ($null -eq $prevStoreBuild) {
+        Remove-Item Env:\LSC_STORE_BUILD -ErrorAction SilentlyContinue
+    } else {
+        $env:LSC_STORE_BUILD = $prevStoreBuild
+    }
 }
 
 # ----- 4. electron-builder AppX (native container, not a converted installer) -----
@@ -224,6 +233,17 @@ $inspectRoot = Join-Path $env:TEMP "lsc-msix-verify"
 if (Test-Path $inspectRoot) { Remove-Item $inspectRoot -Recurse -Force }
 New-Item -ItemType Directory -Path $inspectRoot | Out-Null
 
+# 政策 10.2.5：Store 包内不得残留程序内下载/安装执行代码（构建期物理裁剪后应完全不存在）
+$storeForbiddenMarkers = @(
+    'support:start-update-download',
+    'support:install-downloaded-update',
+    '/LAUNCHAFTERUPDATE',
+    'objects.githubusercontent.com',
+    'release-assets.githubusercontent.com',
+    'STANDALONE_UPDATER_ACTIVE'
+)
+$storeLeaks = @()
+
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $zip = [System.IO.Compression.ZipFile]::OpenRead($pkgFile.FullName)
 try {
@@ -258,6 +278,19 @@ try {
     $unexpectedModelEntries = @($modelEntryNames | Where-Object { $_ -notin $requiredModelEntries })
     $modelsTotalBytes = 0
     foreach ($entry in $modelEntries) { $modelsTotalBytes += [int64]$entry.Length }
+    # 扫描 .appx 内的可执行产物（编译后的 js 与 app.asar）是否残留独立版更新代码
+    foreach ($entry in $zip.Entries) {
+        $normalizedEntry = $entry.FullName -replace '\\', '/'
+        if ($normalizedEntry -notmatch '\.(js|asar)$') { continue }
+        if ($entry.Length -le 0 -or $entry.Length -gt 512MB) { continue }
+        $entryReader = New-Object System.IO.StreamReader($entry.Open())
+        try { $entryText = $entryReader.ReadToEnd() } finally { $entryReader.Close() }
+        foreach ($marker in $storeForbiddenMarkers) {
+            if ($entryText.Contains($marker)) {
+                $storeLeaks += "$normalizedEntry contains $marker"
+            }
+        }
+    }
 } finally {
     $zip.Dispose()
 }
@@ -301,6 +334,31 @@ if ($modelsTotalBytes -gt 20MB) {
 if ($failures.Count -gt 0) {
     Write-Host $manifest
     Write-Error ("Store package failed 10.2.5 sanity check:`n  - " + ($failures -join "`n  - "))
+    exit 1
+}
+
+# 硬断言：Store 构建产物（编译后的 main/preload 与 .appx 内条目）物理不含应用内更新代码
+$storeArtifacts = @(
+    (Join-Path $AppDir "dist-electron\main\main.js"),
+    (Join-Path $AppDir "dist-electron\preload\preload.js")
+)
+foreach ($artifact in $storeArtifacts) {
+    if (-not (Test-Path $artifact)) {
+        $failures += "Store build artifact missing: $artifact"
+        continue
+    }
+    $artifactText = [System.IO.File]::ReadAllText($artifact)
+    foreach ($marker in $storeForbiddenMarkers) {
+        if ($artifactText.Contains($marker)) {
+            $failures += ("Store build artifact " + (Split-Path $artifact -Leaf) + " still contains in-app update code: " + $marker)
+        }
+    }
+}
+if ($storeLeaks.Count -gt 0) {
+    $failures += ("Store package still contains in-app update code: " + ($storeLeaks -join "; "))
+}
+if ($failures.Count -gt 0) {
+    Write-Error ("Store build failed 10.2.5 in-app update strip check:`n  - " + ($failures -join "`n  - "))
     exit 1
 }
 

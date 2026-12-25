@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import type { SupportInfo, SupportUpdateCheckResult } from '@/types'
+import type { SupportInfo, SupportUpdateCheckResult, UpdateDownloadState } from '@/types'
 import { getSupportApi, getBusyNowReason } from '@/services/supportControllerUtils'
 import { supportPrefsStore, shouldAutoPrompt } from '@/services/supportPrefs'
 import { feedbackMark, hasUnseenFeedbackProgress } from '@/services/supportPrefs'
@@ -47,6 +47,14 @@ export interface UpdateSupportStoreState {
   loadInfo: () => Promise<void>
   /** 检查更新：manual=true 时无论结果如何都会返回可展示反馈；后台自动检查失败静默。 */
   checkUpdate: (manual: boolean) => Promise<{ ok: boolean; available: boolean; error?: string }>
+  /** 当前应用内下载/校验/安装状态；仅独立版桥接可用时由进度推送维护 */
+  downloadState: UpdateDownloadState | null
+  setDownloadState: (state: UpdateDownloadState | null) => void
+  /** 订阅主进程下载进度推送，并在挂载时读取一次当前状态；返回清理函数 */
+  bindDownloadProgress: () => () => void
+  startInAppDownload: () => Promise<{ ok: boolean; error?: string }>
+  cancelInAppDownload: () => Promise<void>
+  installDownloadedUpdate: () => Promise<{ ok: boolean; error?: string }>
   openDownloadOrStore: () => Promise<{ ok: boolean; error?: string }>
   skipVersion: (version: string) => void
   remindLater: (version: string) => void
@@ -72,9 +80,96 @@ export const useUpdateSupportStore = create<UpdateSupportStoreState>((set, get) 
   checking: false,
   lastManualError: null,
   popoverOpen: false,
+  downloadState: null,
 
   setPopoverOpen: (open) => set({ popoverOpen: open }),
 
+  setDownloadState: (state) => set({ downloadState: state }),
+
+  bindDownloadProgress: () => {
+    const api = getSupportApi()
+    if (!api) return () => {}
+    let active = true
+    let unsub: () => void = () => {}
+    if (typeof api.onUpdateDownloadProgress === 'function') {
+      try {
+        unsub = api.onUpdateDownloadProgress((state) => {
+          if (active) set({ downloadState: state })
+        })
+      } catch {
+        // 桥接订阅失败时保持空清理，不影响其余更新能力
+      }
+    }
+    if (typeof api.getUpdateDownloadState === 'function') {
+      void api.getUpdateDownloadState()
+        .then((state) => {
+          if (active && state) set({ downloadState: state })
+        })
+        .catch(() => {})
+    }
+    return () => {
+      active = false
+      unsub()
+    }
+  },
+
+  startInAppDownload: async () => {
+    const api = getSupportApi()
+    if (typeof api?.startUpdateDownload !== 'function') {
+      const error = t('当前环境不支持应用内下载更新')
+      set({ downloadState: { phase: 'error', receivedBytes: 0, totalBytes: null, percent: null, bytesPerSecond: null, error } })
+      return { ok: false, error }
+    }
+    try {
+      const state = await api.startUpdateDownload()
+      set({ downloadState: state })
+      return { ok: true }
+    } catch (err) {
+      const error = friendlyBridgeError(err, t('下载更新失败，请稍后重试'))
+      set({ downloadState: { phase: 'error', receivedBytes: 0, totalBytes: null, percent: null, bytesPerSecond: null, error } })
+      return { ok: false, error }
+    }
+  },
+
+  cancelInAppDownload: async () => {
+    const api = getSupportApi()
+    if (typeof api?.cancelUpdateDownload !== 'function') return
+    try {
+      await api.cancelUpdateDownload()
+    } catch (err) {
+      const error = friendlyBridgeError(err, t('取消下载失败，请稍后重试'))
+      set({ downloadState: { phase: 'error', receivedBytes: 0, totalBytes: null, percent: null, bytesPerSecond: null, error } })
+    }
+  },
+
+  installDownloadedUpdate: async () => {
+    // 绝不中断录制/导出/分析/收尾：先查忙碌原因，忙碌时只提示，不调用安装桥接
+    const busy = getBusyNowReason()
+    if (busy === 'recording') {
+      return { ok: false, error: t('当前正在录制，请先停止录制后再安装更新') }
+    }
+    if (busy === 'exporting') {
+      return { ok: false, error: t('当前正在导出切片，请等待导出完成后再安装更新') }
+    }
+    if (busy === 'analyzing' || busy === 'finalizing') {
+      return { ok: false, error: t('当前正在进行 AI 分析，请等待完成后再安装更新') }
+    }
+    const api = getSupportApi()
+    if (typeof api?.installDownloadedUpdate !== 'function') {
+      const error = t('当前环境不支持应用内安装更新')
+      set({ downloadState: { phase: 'error', receivedBytes: 0, totalBytes: null, percent: null, bytesPerSecond: null, error } })
+      return { ok: false, error }
+    }
+    try {
+      set({ downloadState: { phase: 'installing', receivedBytes: 0, totalBytes: null, percent: null, bytesPerSecond: null } })
+      await api.installDownloadedUpdate()
+      return { ok: true }
+    } catch (err) {
+      const error = friendlyBridgeError(err, t('安装更新失败，请稍后重试'))
+      set({ downloadState: { phase: 'error', receivedBytes: 0, totalBytes: null, percent: null, bytesPerSecond: null, error } })
+      return { ok: false, error }
+    }
+  },
   loadInfo: async () => {
     const api = getSupportApi()
     if (!api) {
@@ -101,6 +196,8 @@ export const useUpdateSupportStore = create<UpdateSupportStoreState>((set, get) 
   },
 
   checkUpdate: async (manual) => {
+    // 每次新检查都清掉上一版本的下载进度，避免残留旧进度误导
+    set({ downloadState: null })
     const api = getSupportApi()
     const source: 'manual' | 'auto' = manual ? 'manual' : 'auto'
     if (!api) {
@@ -159,7 +256,7 @@ export const useUpdateSupportStore = create<UpdateSupportStoreState>((set, get) 
     }
     supportPrefsStore.markSkipped(version)
     // 顶栏浮层与设置内联卡片共用同一份 store 行为：立即收起当前结果，手动再次检查仍可重新获取
-    set({ popoverOpen: false, update: null })
+    set({ popoverOpen: false, update: null, downloadState: null })
   },
 
   remindLater: (version) => {
@@ -168,7 +265,7 @@ export const useUpdateSupportStore = create<UpdateSupportStoreState>((set, get) 
       return
     }
     supportPrefsStore.markRemindLater(version)
-    set({ popoverOpen: false, update: null })
+    set({ popoverOpen: false, update: null, downloadState: null })
   },
 
   evaluateAutoPrompt: () => {

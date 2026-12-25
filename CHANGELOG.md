@@ -47,6 +47,13 @@
   - `cookie_helper` 区分 Chrome v20 App-Bound 加密与未配置 Cookie；`stream_expiry` 严格过期键名白名单 + 时间窗防 hex 签名误杀；按 `auth_mode` 统一 probe/ingest Cookie 头；
   - `requirements-ai.txt` 按 `sys_platform` 分流 `onnxruntime-directml`（Windows）与 `onnxruntime`（非 Windows），彻底杜绝 ORT 包覆盖破坏 DML；`prep-bundle.ps1` 钉版 uv/FFmpeg + SHA-256 校验 + DML 自检；安装器补齐 Windows 长路径提示。
 
+### 独立版应用内下载校验更新与分发渠道分流（仍为 v1.7.0）
+
+- **独立版应用内一键下载校验更新**：更新中心为独立安装包新增应用内更新：带进度条与实时速度/剩余状态下载、受控重定向白名单（最多 3 跳，仅公网 HTTPS，放行 `github.com` 初跳→GitHub 官方发布资产域名，内网/回环/明文 HTTP/未知第三方一律拒绝）、落盘前强制校验文件大小 + Windows PE 魔数（`MZ`）+ SHA-256，安装前二次重算 SHA-256；忙碌门禁阻止中断录制，校验通过后以 `/SP- /SILENT /CLOSEAPPLICATIONS /NORESTART /LAUNCHAFTERUPDATE` 优雅停机并静默安装重启；下载不可用时保留可信官网下载页（`https://lsc.lawrence7y.top/#download`）兜底。支持服务版本接口新增 `installerUrl` / `installerSha256` / `installerSize`（仅 `standalone` 可用，`store` 严拒）。
+- **官网 / Microsoft Store 渠道分流（相同发版节奏）**：微软应用商店版（`.appx`）不再发布在官网和 GitHub Release 中，仅在 Microsoft Store 渠道分发与更新，每次发版仍通过 Partner Center 同步提交，与独立版保持相同的更新速度；官网下载区仅保留独立离线安装包入口，移除 Microsoft Store 按钮与旧占位说明。
+- **Store 构建期物理裁剪（政策 10.2.5）**：`LSC_STORE_BUILD=1` 时 Vite `define` 注入 `__LSC_STORE_BUILD__=true`，并把 `standaloneUpdater.ts` 替换为无下载/安装执行的 `standaloneUpdater.storeStub.ts`（`IN_APP_UPDATE_SUPPORTED=false`）；Store 构建不注册/不暴露应用内更新 IPC，`build-msix.ps1` 硬断言产物不含 `support:start-update-download` / `support:install-downloaded-update` / `/LAUNCHAFTERUPDATE`。
+- **持续分析收尾加固**：收尾任务改 O(1) 去重与有界队列，定稿即淘汰审计缓存并改增量追加以消除长跑 O(N²) 复制；停录后仍补扫尾段并将回合入列待确认，收尾路径不再重复收尾或丢失结果。
+
 ### 验证
 
 - `pytest`：**2,756 passed / 0 failed**（含 6 套新增百倍优化与隐患回归守卫；RTX 3060 真机实测全 CUDA 9:16 与 Smart Rendering 全通过）；

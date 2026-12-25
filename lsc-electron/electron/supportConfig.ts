@@ -12,6 +12,7 @@
 
 declare const __LSC_SUPPORT_API_URL__: string | undefined
 declare const __LSC_SUPPORT_DOWNLOAD_HOSTS__: string | undefined
+declare const __LSC_STORE_BUILD__: boolean | undefined
 
 export type SupportChannel = 'store' | 'standalone'
 export type UpdatePriority = 'normal' | 'recommended' | 'important'
@@ -100,6 +101,11 @@ export function parseAllowedDownloadHosts(envValue: string | undefined | null): 
     .split(',')
     .map((item) => item.trim().toLowerCase().replace(/\.+$/, ''))
     .filter((item) => item.length > 0 && /^[a-z0-9.-]+$/.test(item))
+}
+
+/** 是否在 Store 构建期通过 Vite define 注入了 __LSC_STORE_BUILD__=true（未注入/直接 tsc 时为 false）。 */
+export function isBuildTimeStoreBuild(): boolean {
+  return typeof __LSC_STORE_BUILD__ === 'boolean' ? __LSC_STORE_BUILD__ : false
 }
 
 /** 分发者构建期注入的服务地址（未注入时安全返回空串）。 */
@@ -267,6 +273,61 @@ export function validateDownloadUrl(raw: unknown, allowedHosts: string[] = []): 
     if (!matched) return { ok: false, reason: 'host_not_allowed' }
   }
   return { ok: true, url: value }
+}
+
+/** SHA-256 十六进制摘要：去空白后严格 64 位小写十六进制。 */
+export function isValidSha256Hex(raw: unknown): raw is string {
+  if (typeof raw !== 'string') return false
+  return /^[0-9a-f]{64}$/.test(raw.trim())
+}
+
+/** GitHub 官方发布资产（浏览器下载重定向目标）白名单。 */
+const GITHUB_RELEASE_ASSET_HOSTS: readonly string[] = [
+  'objects.githubusercontent.com',
+  'release-assets.githubusercontent.com',
+  'github-releases.githubusercontent.com',
+]
+
+function normalizeHost(host: string): string {
+  return stripBrackets(host).replace(/\.+$/, '')
+}
+
+function hostMatchesAllowed(hostname: string, allowedHosts: string[]): boolean {
+  return allowedHosts.some((allowed) => {
+    const normalized = normalizeHost(allowed)
+    return normalized.length > 0 && (hostname === normalized || hostname.endsWith(`.${normalized}`))
+  })
+}
+
+/**
+ * 校验安装包重定向目标（最多 3 跳，每跳都走这里）。
+ *
+ * 安全级别与 validateDownloadUrl 一致：公网 HTTPS、无凭证/片段、端口仅 443/8443、
+ * 通过 isPublicHostname 与原始数字 IP 检查。主机放行规则：
+ * - 命中 allowedHosts（含子域名匹配）；或
+ * - initialHost 为 github.com 且目标为 GitHub 官方发布资产域名（objects/release-assets/github-releases）；或
+ * - allowedHosts 为空且非上述受信重定向时按公网 HTTPS 放行（与 validateDownloadUrl 一致）；
+ *   allowedHosts 非空时，非白名单主机一律拒绝。
+ */
+export function validateInstallerRedirectUrl(
+  raw: unknown,
+  initialHost: string,
+  allowedHosts: string[] = [],
+): UrlCheckResult {
+  const base = validateDownloadUrl(raw, [])
+  if (!base.ok || !base.url) return base
+  const hostname = normalizeHost(new URL(base.url).hostname)
+  if (hostMatchesAllowed(hostname, allowedHosts)) {
+    return { ok: true, url: base.url }
+  }
+  const origin = normalizeHost(typeof initialHost === 'string' ? initialHost : '')
+  if (origin === 'github.com' && GITHUB_RELEASE_ASSET_HOSTS.includes(hostname)) {
+    return { ok: true, url: base.url }
+  }
+  if (allowedHosts.length > 0) {
+    return { ok: false, reason: 'host_not_allowed' }
+  }
+  return { ok: true, url: base.url }
 }
 
 export function isValidVersion(raw: unknown): raw is string {

@@ -678,6 +678,74 @@ def _range_key(start: float, end: float) -> str:
     return f"{float(start):.3f}:{float(end):.3f}"
 
 
+def ocr_fsm_has_open_round(fsm: Any) -> bool:
+    """判断 OCR 相位 FSM 是否携带未闭合的活跃回合（COMBAT / SETTLE）。"""
+    if fsm is None:
+        return False
+    raw_state = getattr(fsm, "_state", None)
+    if raw_state is None:
+        raw_state = getattr(fsm, "state", None)
+    if raw_state is not None:
+        token = str(
+            getattr(raw_state, "name", None)
+            or getattr(raw_state, "value", None)
+            or raw_state
+        ).strip().lower()
+        return token in ("combat", "settle")
+    combat_start = getattr(fsm, "_combat_start", None)
+    if combat_start is None:
+        combat_start = getattr(fsm, "combat_start", None)
+    return combat_start is not None
+
+
+def prepare_ocr_runtime_for_finalize_tail(
+    state: dict[str, Any] | None,
+    fin_start: float,
+    fin_end: float,
+) -> bool:
+    """收尾尾窗开始前整理 OCR 运行态。
+
+    若本次 `finalize_tail` 紧接上一段实时增量游标（连续尾窗）且 FSM 仍处于
+    COMBAT/SETTLE 携带未闭合活跃回合，则保留 FSM、游标、交战锚点与计时器
+    状态，避免把已处理帧重复喂入，也避免把跨尾窗的活跃回合静默清零。
+    否则按原有非连续/空闲语义重置，使重叠区间可以重新确认。
+    返回是否保留了连续活跃 FSM。
+    """
+    if not isinstance(state, dict):
+        return False
+    rs = state.get("ocr_runtime_state")
+    if not isinstance(rs, dict):
+        return False
+    try:
+        start_val = float(fin_start)
+        end_val = float(fin_end)
+    except (TypeError, ValueError):
+        return False
+
+    last_ts = rs.get("last_processed_ts")
+    last_ts_val: float | None = (
+        float(last_ts)
+        if isinstance(last_ts, (int, float)) and not isinstance(last_ts, bool)
+        else None
+    )
+    cursor_contiguous = (
+        last_ts_val is not None
+        and (start_val - 1.0) <= last_ts_val <= (end_val + 1.0)
+    )
+    if cursor_contiguous and last_ts_val is not None and ocr_fsm_has_open_round(rs.get("ocr_fsm")):
+        return True
+
+    rs["last_processed_ts"] = start_val
+    rs.pop("combat_anchor", None)
+    rs.pop("combat_cand_ts", None)
+    rs.pop("last_timer", None)
+    rs.pop("last_timer_ts", None)
+    rs.pop("last_raw_timer", None)
+    rs.pop("last_raw_ts", None)
+    rs.pop("ocr_fsm", None)
+    return False
+
+
 __all__ = [
     "BROADCAST_PRECISE_BOUNDARY_DELTA_SEC",
     "DEFAULT_COVERAGE_EPSILON_SEC",
@@ -689,5 +757,7 @@ __all__ = [
     "classify_boundary_quality",
     "finalization_requires_full_rescan",
     "merge_ranges",
+    "ocr_fsm_has_open_round",
+    "prepare_ocr_runtime_for_finalize_tail",
     "uncovered_ranges",
 ]

@@ -189,6 +189,52 @@ def test_store_package_entrypoint_strips_runtime_dependency_installers() -> None
     assert "TEMP" in script and "TMP" in script, "esbuild 临时目录未隔离：vite build 会 Access denied"
 
 
+def test_store_build_sets_lsc_store_build_and_rejects_in_app_update_artifacts() -> None:
+    """Store 构建必须置 LSC_STORE_BUILD=1 并硬断言产物不含应用内更新代码（政策 10.2.5）。"""
+    script = _read(ELECTRON / "scripts" / "build-msix.ps1")
+    # 构建期标记：vite define 注入 __LSC_STORE_BUILD__=true，并把 standaloneUpdater 替换为 stub
+    assert '$env:LSC_STORE_BUILD = "1"' in script
+    # finally 恢复上游环境变量，避免污染调用者壳层
+    assert "$prevStoreBuild = $env:LSC_STORE_BUILD" in script
+    assert "Remove-Item Env:\\LSC_STORE_BUILD" in script
+    # Store 产物禁止残留的独立版应用内更新标记（编译产物与 .appx 内条目均扫描）
+    forbidden_markers = (
+        "support:start-update-download",
+        "support:install-downloaded-update",
+        "/LAUNCHAFTERUPDATE",
+    )
+    for needle in forbidden_markers:
+        assert needle in script, needle
+    assert "$storeForbiddenMarkers" in script
+    assert "dist-electron\\main\\main.js" in script
+    assert "dist-electron\\preload\\preload.js" in script
+    assert "Store build artifact" in script
+    assert "Store build failed 10.2.5 in-app update strip check" in script
+    # 任一标记命中必须硬失败而不是警告
+    leak_block = script.split("$storeLeaks", 1)[1]
+    assert "Write-Error" in leak_block
+    assert "exit 1" in leak_block
+
+
+def test_inno_installer_supports_silent_update_restart_guards() -> None:
+    """应用内静默升级重启守卫：WizardSilent + /LAUNCHAFTERUPDATE 专用 Check。"""
+    iss_path = ELECTRON / "build" / "installer.iss"
+    assert iss_path.read_bytes().startswith(b"\xef\xbb\xbf")
+    iss = _read(iss_path)
+    assert "PrivilegesRequired=lowest" in iss
+    assert "CloseApplications=yes" in iss
+    assert "RestartApplications=no" in iss
+    # 静默模式不弹长路径提示（WizardSilent），仅在带 /LAUNCHAFTERUPDATE 的静默升级时重拉新版
+    assert "WizardSilent" in iss
+    assert "function ShouldLaunchAfterSilentUpdate(): Boolean;" in iss
+    assert "/LAUNCHAFTERUPDATE" in iss
+    assert "Pos('/LAUNCHAFTERUPDATE', Uppercase(ParamStr(I))) > 0" in iss
+    assert "skipifnotsilent" in iss
+    assert "Check: ShouldLaunchAfterSilentUpdate" in iss
+    # 普通交互式安装的 postinstall 入口保留，不被更新静默拉起逻辑替代
+    assert "skipifsilent" in iss
+
+
 def test_build_entrypoints_verify_bundle_before_electron_builder() -> None:
     """npm 构建入口必须先校验 .bundle，避免产出装不上的安装包。"""
     pkg = json.loads(_read(ELECTRON / "package.json"))

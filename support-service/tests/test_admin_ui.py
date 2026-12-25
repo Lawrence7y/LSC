@@ -83,6 +83,16 @@ def test_admin_ui_static_no_html_injection_and_edit_form_present() -> None:
     html = (STATIC_DIR / "admin.html").read_text(encoding="utf-8")
     js = (STATIC_DIR / "admin.js").read_text(encoding="utf-8")
     assert 'id="release-edit-form"' in html
+    for field_id in (
+        "release-installer-url",
+        "release-installer-sha256",
+        "release-installer-size",
+        "release-edit-installer-url",
+        "release-edit-installer-sha256",
+        "release-edit-installer-size",
+    ):
+        assert f'id="{field_id}"' in html, field_id
+        assert field_id in js, field_id
     assert 'id="feedback-prev"' in html and 'id="feedback-next"' in html
     assert 'id="feedback-page-info"' in html
     for forbidden in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval("):

@@ -13,7 +13,7 @@ import { openSettingsSection } from '@/services/supportUiBus'
 import { useAppStore } from '@/store/appStore'
 import { setLocale } from '@/i18n'
 import type { ElectronAPI, SupportAPI } from '@/types'
-import { stubElectronApi, unstubElectronApi } from './supportTestFixtures'
+import { stubElectronApi, unstubElectronApi, makeUpdateDownloadState } from './supportTestFixtures'
 
 function makeBaseElectronApi(): ElectronAPI {
   return {
@@ -242,5 +242,162 @@ describe('跳过/稍后在顶栏与设置内行为一致', () => {
     expect(res.available).toBe(true)
     expect(useUpdateSupportStore.getState().update?.version).toBe('3.1.0')
     expect(api.checkUpdate).toHaveBeenCalledTimes(3)
+  })
+})
+
+describe('设置页与顶栏共享的应用内下载更新体验', () => {
+  const MB = 1024 * 1024
+
+  function installInAppApi(overrides: Partial<SupportAPI> = {}): SupportAPI {
+    const api: SupportAPI = {
+      getInfo: vi.fn().mockResolvedValue({ version: '1.6.1', channel: 'standalone', configured: true, inAppUpdateSupported: true }),
+      checkUpdate: vi.fn().mockResolvedValue({ available: true, version: '1.8.0', canInAppUpdate: true, installerSize: 260.5 * MB }),
+      openUpdate: vi.fn().mockResolvedValue(undefined),
+      previewLogs: vi.fn().mockResolvedValue(''),
+      submitFeedback: vi.fn().mockResolvedValue({ id: 'x' }),
+      listFeedback: vi.fn().mockResolvedValue([]),
+      startUpdateDownload: vi.fn().mockResolvedValue(makeUpdateDownloadState({ phase: 'downloading', percent: 1, totalBytes: 260.5 * MB })),
+      cancelUpdateDownload: vi.fn().mockResolvedValue(undefined),
+      installDownloadedUpdate: vi.fn().mockResolvedValue(undefined),
+      getUpdateDownloadState: vi.fn().mockResolvedValue(makeUpdateDownloadState({ phase: 'idle' })),
+      onUpdateDownloadProgress: vi.fn(() => () => {}),
+      ...overrides,
+    }
+    stubElectronApi({ ...makeBaseElectronApi(), support: api })
+    return api
+  }
+
+  beforeEach(() => {
+    setLocale('zh-CN')
+    localStorage.clear()
+    supportPrefsStore.resetForTests()
+    useAppStore.setState({ settingsDrawerOpen: false, rooms: [], clips: [], continuousAnalysisStatus: null })
+    useUpdateSupportStore.setState({
+      info: { version: '1.6.1', channel: 'standalone', configured: true, inAppUpdateSupported: true },
+      update: { available: true, version: '1.8.0', canInAppUpdate: true, installerSize: 260.5 * MB },
+      updateSource: null, checking: false, lastManualError: null, popoverOpen: false,
+      downloadState: null,
+    })
+  })
+
+  afterEach(() => {
+    cleanup()
+    unstubElectronApi()
+    useAppStore.setState({ settingsDrawerOpen: false, rooms: [], clips: [], continuousAnalysisStatus: null })
+  })
+
+  function renderSettingsCard() {
+    render(<MemoryRouter><Host /></MemoryRouter>)
+    act(() => { useAppStore.getState().setSettingsDrawerOpen(true) })
+    return screen.findByTestId('settings-inline-update-card')
+  }
+
+  it('独立版说明文案更新，内联卡片显示「立即下载更新」+ 大小 + 「浏览器打开下载页」，点击调用桥接', async () => {
+    const api = installInAppApi()
+    const card = await renderSettingsCard()
+    expect(document.body.textContent).toContain('独立安装包版（支持应用内下载校验升级，也可通过官网下载页获取安装包）')
+    expect(document.body.textContent).toContain('支持应用内下载校验升级，也可通过官网下载页获取安装包')
+    expect(card.querySelector('button[aria-label="立即下载更新"]')).not.toBeNull()
+    expect(card.textContent).toContain('260.5 MB')
+    expect(card.querySelector('button[aria-label="浏览器打开下载页"]')).not.toBeNull()
+    expect(card.querySelector('button[aria-label="前往下载"]')).toBeNull()
+
+    fireEvent.click(card.querySelector('button[aria-label="立即下载更新"]') as HTMLElement)
+    await waitFor(() => expect(api.startUpdateDownload).toHaveBeenCalledTimes(1))
+    fireEvent.click(card.querySelector('button[aria-label="浏览器打开下载页"]') as HTMLElement)
+    await waitFor(() => expect(api.openUpdate).toHaveBeenCalledTimes(1))
+  })
+
+  it('进度推送同时同步设置内联卡片与顶栏浮层（下载中、校验中、可安装）', async () => {
+    let push: ((state: import('@/types').UpdateDownloadState) => void) | null = null
+    installInAppApi({
+      onUpdateDownloadProgress: vi.fn((cb) => { push = cb; return () => {} }),
+    })
+    const cleanupBinding = useUpdateSupportStore.getState().bindDownloadProgress()
+    const card = await renderSettingsCard()
+    // 同时打开顶栏浮层，校验两处展示共享同一份 downloadState
+    act(() => { useUpdateSupportStore.setState({ popoverOpen: true }) })
+    const pop = screen.getByRole('dialog', { name: '版本与更新' })
+
+    act(() => {
+      push?.(makeUpdateDownloadState({
+        phase: 'downloading', receivedBytes: 85.2 * MB, totalBytes: 260.5 * MB,
+        percent: 32.7, bytesPerSecond: 512 * 1024,
+      }))
+    })
+    expect(card.textContent).toContain('85.2 MB / 260.5 MB')
+    expect(card.textContent).toContain('512 KB/s')
+    expect(pop.textContent).toContain('85.2 MB / 260.5 MB')
+    expect(pop.textContent).toContain('512 KB/s')
+    expect(card.querySelector('button[aria-label="取消下载"]')).not.toBeNull()
+    expect(pop.querySelector('button[aria-label="取消下载"]')).not.toBeNull()
+
+    act(() => { push?.(makeUpdateDownloadState({ phase: 'verifying', percent: 100, bytesPerSecond: null })) })
+    expect(card.textContent).toContain('正在校验安装包完整性 (SHA-256)...')
+    expect(pop.textContent).toContain('正在校验安装包完整性 (SHA-256)...')
+
+    act(() => { push?.(makeUpdateDownloadState({ phase: 'ready', percent: 100, bytesPerSecond: null })) })
+    expect(card.querySelector('button[aria-label="立即安装并重启"]')).not.toBeNull()
+    expect(pop.querySelector('button[aria-label="立即安装并重启"]')).not.toBeNull()
+    cleanupBinding()
+  })
+
+  it('设置内联卡片在导出中点击「立即安装并重启」被阻止并提示，空闲后可安装', async () => {
+    const api = installInAppApi()
+    useUpdateSupportStore.setState({
+      downloadState: makeUpdateDownloadState({ phase: 'ready', percent: 100, bytesPerSecond: null }),
+    })
+    useAppStore.setState({ clips: [{ start: 0, end: 1, label: 'c', export_status: 'queued' }] })
+    const card = await renderSettingsCard()
+    const installBtn = card.querySelector('button[aria-label="立即安装并重启"]') as HTMLElement
+    fireEvent.click(installBtn)
+    await waitFor(() => expect(card.textContent).toContain('当前正在导出切片，请等待导出完成后再安装更新'))
+    expect(api.installDownloadedUpdate).not.toHaveBeenCalled()
+
+    act(() => { useAppStore.setState({ clips: [] }) })
+    fireEvent.click(installBtn)
+    await waitFor(() => expect(api.installDownloadedUpdate).toHaveBeenCalledTimes(1))
+  })
+
+  it('设置内联卡片出错时展示脱敏错误并可「重试下载」；校验中/安装中按钮禁用', async () => {
+    const api = installInAppApi({
+      startUpdateDownload: vi.fn().mockResolvedValue(makeUpdateDownloadState({ phase: 'idle' })),
+    })
+    useUpdateSupportStore.setState({
+      downloadState: makeUpdateDownloadState({ phase: 'error', percent: null, bytesPerSecond: null, error: '下载失败 [url] [redacted]' }),
+    })
+    const card = await renderSettingsCard()
+    expect(card.querySelector('[role="alert"]')?.textContent).toContain('下载失败 [url] [redacted]')
+    fireEvent.click(card.querySelector('button[aria-label="重试下载"]') as HTMLElement)
+    await waitFor(() => expect(api.startUpdateDownload).toHaveBeenCalledTimes(1))
+
+    act(() => {
+      useUpdateSupportStore.setState({
+        downloadState: makeUpdateDownloadState({ phase: 'verifying', percent: 100, bytesPerSecond: null }),
+      })
+    })
+    expect(card.querySelector('button[aria-label="正在校验安装包完整性 (SHA-256)..."]')).toBeDisabled()
+    act(() => {
+      useUpdateSupportStore.setState({
+        downloadState: makeUpdateDownloadState({ phase: 'installing', percent: 100, bytesPerSecond: null }),
+      })
+    })
+    expect(card.querySelector('button[aria-label="正在安装并重启..."]')).toBeDisabled()
+  })
+
+  it('store 渠道内联卡片保持原有「打开商店」，不展示应用内下载/安装按钮与浏览器下载页链接', async () => {
+    const api = installInAppApi({
+      getInfo: vi.fn().mockResolvedValue({ version: '1.6.1', channel: 'store', configured: true, inAppUpdateSupported: true }),
+    })
+    useUpdateSupportStore.setState({
+      info: { version: '1.6.1', channel: 'store', configured: true, inAppUpdateSupported: true },
+    })
+    const card = await renderSettingsCard()
+    expect(card.querySelector('button[aria-label="打开商店"]')).not.toBeNull()
+    expect(card.querySelector('button[aria-label="立即下载更新"]')).toBeNull()
+    expect(card.querySelector('button[aria-label="立即安装并重启"]')).toBeNull()
+    expect(card.querySelector('button[aria-label="浏览器打开下载页"]')).toBeNull()
+    fireEvent.click(card.querySelector('button[aria-label="打开商店"]') as HTMLElement)
+    await waitFor(() => expect(api.openUpdate).toHaveBeenCalledTimes(1))
   })
 })

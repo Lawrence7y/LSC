@@ -34,6 +34,9 @@ from continuous_finalization import (
     merge_ranges,
     uncovered_ranges,
 )
+from continuous_finalization import (
+    prepare_ocr_runtime_for_finalize_tail as _prepare_ocr_runtime_for_finalize_tail,
+)
 from persistence import (
     archive_finalization_job,
     load_recording_history,
@@ -10529,17 +10532,12 @@ def register_room_handlers(server, bridge):
                                         is_broadcast=_is_bcast,
                                     ),
                                 )
-                                # 短尾续扫也重置 FSM，使重叠区间可以重新确认。
-                                _rs = state.get('ocr_runtime_state')
-                                if _rs is not None:
-                                    _rs['last_processed_ts'] = _fin_start
-                                    _rs.pop('combat_anchor', None)
-                                    _rs.pop('combat_cand_ts', None)
-                                    _rs.pop('last_timer', None)
-                                    _rs.pop('last_timer_ts', None)
-                                    _rs.pop('last_raw_timer', None)
-                                    _rs.pop('last_raw_ts', None)
-                                    _rs.pop('ocr_fsm', None)
+                                # 连续尾窗且 FSM 仍携带未闭合活跃回合时保留 FSM
+                                # 与游标；仅非连续/空闲尾窗才重置，使重叠区间
+                                # 可以重新确认。
+                                _prepare_ocr_runtime_for_finalize_tail(
+                                    state, _fin_start, _fin_end,
+                                )
                         else:
                             use_ocr_this_tick, scan_range = _apply_scan_budget_degrade(
                                 state,

@@ -12,7 +12,7 @@ import { getSupportApi } from '@/services/supportService'
 import { supportPrefsStore, type SupportPrefs } from '@/services/supportPrefs'
 import { useUpdateSupportStore } from '@/store/updateSupportStore'
 import { openFeedbackModal } from '@/services/supportUiBus'
-import { PriorityTag, UpdateHighlightsBlock } from '@/components/Support/UpdateCenter'
+import { PriorityTag, UpdateHighlightsBlock, UpdateActionArea } from '@/components/Support/UpdateCenter'
 import { SettingsRow } from './SettingsRow'
 import { ToggleSwitch } from './ToggleSwitch'
 
@@ -78,7 +78,7 @@ export default function AboutSupportRows() {
 
   const channelText = ((): string => {
     if (isStore) return t('Microsoft Store 商店版（通过商店获取更新）')
-    if (info?.channel === 'standalone') return t('独立安装包版（通过可信下载页获取安装包）')
+    if (info?.channel === 'standalone') return t('独立安装包版（支持应用内下载校验升级，也可通过官网下载页获取安装包）')
     return t('读取中')
   })()
 
@@ -117,7 +117,7 @@ export default function AboutSupportRows() {
         description={
           isStore
             ? t('商店版可通过 Microsoft Store 更新；即使尚未检测到版本或服务未配置，也可直接打开商店查看')
-            : t('手动检查会给你明确结果反馈；独立版检查到新版后可打开已验证的可信下载页')
+            : t('支持应用内下载校验升级，也可通过官网下载页获取安装包')
         }
       >
         <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 6, maxWidth: '100%' }}>
@@ -150,15 +150,7 @@ export default function AboutSupportRows() {
                   <Button size="small" type="text" aria-label={t('跳过此版本')} onClick={() => handleSkip(update.version!)}>{t('跳过此版本')}</Button>
                   <Button size="small" type="text" aria-label={t('稍后提醒')} icon={<ClockCircleOutlined />} onClick={() => handleRemindLater(update.version!)}>{t('稍后提醒')}</Button>
                 </div>
-                <Button
-                  type="primary"
-                  size="small"
-                  aria-label={isStore ? t('打开商店') : t('前往下载')}
-                  icon={<DownloadOutlined />}
-                  onClick={() => { void handleOpenDownload() }}
-                >
-                  {isStore ? t('打开商店') : t('前往下载')}
-                </Button>
+                <UpdateActionArea isStore={isStore} availableVersion={update.version} />
               </div>
             </div>
           )}

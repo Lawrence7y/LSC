@@ -260,6 +260,7 @@
         <details><summary>所有内容都可以自动识别和对齐吗？<i data-icon="plus"></i></summary><p>自动识别回合目前面向《无畏契约》。其他直播可手动打点、多视角对齐并批量导出。对齐需要各路有相同的声音，例如游戏音效。遇到静音、解说声盖过原声或中途重连时，建议重新对齐并核对画面。</p></details>
         <details><summary>直播断流或者磁盘空间不足怎么办？<i data-icon="plus"></i></summary><p>网络抖动时，LSC 会尝试自动重连。停止录制后会检查文件，剩余磁盘空间低于 2 GB 时会停止录制。长时间录制前，请在设置中检查存储目录和可用空间。</p></details>
         <details><summary>怎么把切片送到剪映？<i data-icon="plus"></i></summary><p>安装剪映专业版后，在「设置 › 存储与草稿」确认自动识别的草稿目录，也可以手动选择。确认切片边界后生成草稿，再打开剪映继续剪辑。请保留草稿引用的本地素材。</p></details>
+        <details><summary>离线安装包和 Microsoft Store 版有什么区别？从哪里更新？<i data-icon="plus"></i></summary><p>两个渠道功能一致，并保持相同的发版节奏（每次发版同步提交 Partner Center）。独立离线安装包从本页或 GitHub Release 下载，支持应用内一键下载并校验升级：带进度条下载、受控重定向白名单、PE 魔数与 SHA-256 强制校验，校验通过后优雅停机并静默安装重启；也可随时回到本下载页手动下载 v1.7.0 离线包兜底。Microsoft Store 版仅在 Microsoft Store 渠道分发与更新，不再在官网和 GitHub Release 提供下载，请在 Microsoft Store 中获取更新。</p></details>
         <details><summary>软件收费吗？录制内容会上传吗？<i data-icon="plus"></i></summary><p>LSC 免费开源，无需注册 LSC 账号。录制、分析和导出都在本机进行，录制内容不会上传。拉流会连接对应平台；更新检查与反馈功能在你主动点击或开启相应授权后，才会访问已配置的支持服务或应用商店，不默认访问 GitHub。</p><p>如果没有配置有效的 Cookie，LSC 可能尝试从本机 Chrome 或 Edge 默认配置中读取哔哩哔哩、抖音或虎牙的登录状态，仅用于对应平台的请求，不另存，当前没有单独的关闭开关。请在授权范围内录制和使用内容。<a href="https://github.com/Lawrence7y/LSC/blob/main/PRIVACY.md" target="_blank" rel="noopener">查看隐私政策</a></p></details>
       </div>
     </section>
@@ -270,10 +271,10 @@
         <p>适用于 Windows 10 / 11 x64，安装包已包含 Python 与 FFmpeg。<strong>强烈建议升级至 v1.7.0（百倍优化计划）</strong>，畅享零拷贝低占用预览、Smart Rendering 极速导出与全面长跑稳定性加固。</p>
         <div class="hero-actions">
           <a class="button main-action" href="https://github.com/Lawrence7y/LSC/releases/download/v1.7.0/LSC.Setup.1.7.0.exe"><i data-icon="download"></i>下载离线安装包</a>
-          <a class="button watch" href="https://apps.microsoft.com/detail/9nqwm5kprwf1?hl=zh-CN&amp;gl=CN" target="_blank" rel="noopener"><i data-icon="store"></i>Microsoft Store</a>
         </div>
         <div class="release"><span>离线包 v1.7.0 · 约 260.5 MB（较上版瘦身 32.5 MB）</span><a href="https://github.com/Lawrence7y/LSC/releases/tag/v1.7.0" target="_blank" rel="noopener">v1.7.0 更新说明<i data-icon="external"></i></a><a href="https://github.com/Lawrence7y/LSC/releases" target="_blank" rel="noopener">全部版本<i data-icon="external"></i></a></div>
-      <small>商店版的版本和大小以 Microsoft Store 页面为准。</small>
+        <p>独立离线安装包支持应用内一键下载并校验升级：进度条下载、受控重定向白名单、PE 魔数与 SHA-256 强制校验，校验通过后优雅停机并静默安装、自动重启新版；如遇网络异常，可随时回到本下载页手动下载 v1.7.0 离线包兜底。</p>
+        <p>微软应用商店版仅在 Microsoft Store 渠道分发与更新，不再在官网和 GitHub Release 提供下载，但与独立版保持相同的发版节奏（每次发版同步提交 Partner Center）。</p>
       </div>
     </section>
   </main>

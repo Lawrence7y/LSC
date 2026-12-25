@@ -138,7 +138,7 @@
 
 上一轮升级（v1.5.3）：
 
-- **安装包全面升级为 Inno Setup 6 全离线自包含版**：内置嵌入式 Python 3.12、全部核心与 AI/OCR 依赖（单版 `opencv-python-headless` + DirectML）、FFmpeg/FFprobe 与 VC++ 运行库；安装阶段零联网、免 UAC、自动关闭旧实例（NSIS 已下线）。同时**重新启用 Microsoft Store（MSIX/AppX）渠道**：商店版 1.5.3 与 `.exe` 同源于 `release\win-unpacked`，包内额外剔除 `uv` 与运行时依赖安装器以符合商店政策 10.2.5。
+- **安装包全面升级为 Inno Setup 6 全离线自包含版**：内置嵌入式 Python 3.12、全部核心与 AI/OCR 依赖（单版 `opencv-python-headless` + DirectML）、FFmpeg/FFprobe 与 VC++ 运行库；安装阶段零联网、免 UAC、自动关闭旧实例（NSIS 已下线）。同时**重新启用 Microsoft Store（MSIX/AppX）渠道**：商店版与 `.exe` 同源于 `release\win-unpacked`，包内额外剔除 `uv` 与运行时依赖安装器，并通过 `LSC_STORE_BUILD=1` 在构建期物理裁剪独立版更新器，以符合商店政策 10.2.5。微软应用商店版仅在 Microsoft Store 渠道分发与更新，不再在官网和 GitHub Release 提供下载，但与独立版保持相同的发版节奏。
 - **彻底解决用户侧依赖安装失败与最后一公里问题**：修复简体中文 Windows PowerShell 5.1 解析无 BOM 脚本报错、消除 `opencv-python` 双版本混合覆盖（安装包瘦身 ~40 MB）、隔离 `uv` 缓存与临时目录、新增打包后产物隔离校验 `verify-artifact.mjs`、接线设置页国内镜像与依赖修复入口，并修复后端崩溃即时感知、加房验证超时保护、打开文件错误提示与剪映草稿门禁一致性。
 
 </details>
@@ -196,9 +196,8 @@
 
 ### 方式一：安装包（推荐）
 
-- **下载**：从 [Releases](https://github.com/Lawrence7y/LSC/releases) 下载对应版本的 EXE，例如 `LSC.Setup.1.7.0.exe`（Inno Setup 6 自包含安装包）。
-- **Microsoft Store**：[Live Stream Clipper](https://apps.microsoft.com/detail/9NQWM5KPRWF1) —— 商店版（MSIX）与 `.exe` 同一份自包含载荷，装完即用；包内不含 `uv` 与运行时依赖安装器（商店政策要求）。商店版本号跟随 Releases 发布，若商店显示版本较低，以 Releases 为准。
-- **侧载商店包**（不想走商店时）：下载 [`LiveStreamClipper-1.6.1.appx`](https://github.com/Lawrence7y/LSC/releases/download/v1.6.1/LiveStreamClipper-1.6.1.appx) 与签名公钥 [`LSC-Store-SelfSigned.cer`](https://github.com/Lawrence7y/LSC/releases/download/v1.6.1/LSC-Store-SelfSigned.cer)，管理员 PowerShell 先 `Import-Certificate -FilePath .\LSC-Store-SelfSigned.cer -CertStoreLocation Cert:\LocalMachine\Root` 再 `Add-AppxPackage -Path .\LiveStreamClipper-1.6.1.appx`。。
+- **下载（独立离线安装包）**：从 [Releases](https://github.com/Lawrence7y/LSC/releases) 或 [官网下载页](https://lsc.lawrence7y.top/#download) 下载对应版本的 EXE，例如 `LSC.Setup.1.7.0.exe`（Inno Setup 6 自包含安装包）。独立版支持**应用内一键下载并校验升级**：进度条下载、受控重定向白名单、Windows PE 魔数与 SHA-256 强制校验，校验通过后优雅停机并静默安装重启（`/LAUNCHAFTERUPDATE`）；下载失败/不可用时保留可信官网下载页 `https://lsc.lawrence7y.top/#download` 兜底。
+- **Microsoft Store**：[Live Stream Clipper](https://apps.microsoft.com/detail/9NQWM5KPRWF1) —— **商店版仅在 Microsoft Store 渠道分发与更新，不再在官网和 GitHub Release 提供下载**；每次发版仍通过 Partner Center 同步提交，与独立版保持**相同的发版节奏**。商店版（MSIX）与 `.exe` 同一份自包含载荷，装完即用；包内不含 `uv` 与运行时依赖安装器，并通过 `LSC_STORE_BUILD=1` 在构建期物理裁剪 `standaloneUpdater`（替换为 `standaloneUpdater.storeStub.ts`，`IN_APP_UPDATE_SUPPORTED=false`），严格遵守 Microsoft Store 政策 10.2.5。
 - **一次装完，安装阶段不联网**：包内已内置嵌入式 Python 3.12、全部核心与 AI/OCR 依赖（含 DirectML）、FFmpeg/FFprobe、VC++ 运行库 —— 既不需要预装 Python，也不需要联网拉依赖。
 - **不需要管理员权限**：默认装到用户目录（`%LOCALAPPDATA%\Programs`），不弹 UAC；需要装到 Program Files 可在向导里选择“为所有用户安装”。
 
@@ -272,7 +271,9 @@ cd lsc-electron && npm run build
 ```
 
   `vite.config.ts` 只读取这两个公开变量并写入 Electron 主进程产物；运行期环境变量仍可覆盖构建期默认值，`LSC_SUPPORT_ADMIN_KEY` 等管理密钥永远不会被注入前端/主进程产物，只配置在支持服务端。**CI 发布**：`.github/workflows/ci.yml` 的 `release` job 只在 `Build unpacked app` 这一步透传仓库变量 `vars.LSC_SUPPORT_API_URL` 与 `vars.LSC_SUPPORT_DOWNLOAD_HOSTS`（未设置时为空串、沿用禁用行为），部署者需在 GitHub 仓库 Settings → Variables 设置（项目未提供真实域名）；绝不通过 Variables/Secrets 注入管理密钥或令牌。
-- **版本渠道**：桌面端自动区分 Microsoft Store 版（`process.windowsStore`）与独立安装包。商店渠道只有服务端发布记录勾选「商店渠道已实测」且版本高于当前版本时才推荐更新；无法确认（无已发布版本/未标记实测）时不误报已最新，而是给出可理解提示，用户仍可打开固定深链 `ms-windows-store://pdp/?productid=9NQWM5KPRWF1`。商店渠道**不抓取商店网页、不调用非官方接口**，当前打包约束下也未接入需原生扩展或运行期外部工具的 StoreContext 只读更新检测，故保留人工渠道兜底（`storeTested`）。独立版只打开主进程校验并缓存、绑定当前受信服务地址的可信公网 HTTPS 下载页，渲染界面不能传入网址，主进程不跟随重定向；每次检查先失效旧缓存，检查失败/版本撤回后不能再打开旧链接。
+- **版本渠道**：桌面端自动区分 Microsoft Store 版（`process.windowsStore`）与独立安装包。商店渠道只有服务端发布记录勾选「商店渠道已实测」且版本高于当前版本时才推荐更新；无法确认（无已发布版本/未标记实测）时不误报已最新，而是给出可理解提示，用户仍可打开固定深链 `ms-windows-store://pdp/?productid=9NQWM5KPRWF1`。商店渠道**不抓取商店网页、不调用非官方接口**，当前打包约束下也未接入需原生扩展或运行期外部工具的 StoreContext 只读更新检测，故保留人工渠道兜底（`storeTested`）。独立版保留可信官网下载页（`https://lsc.lawrence7y.top/#download`）兜底，`openUpdate()` 只打开主进程校验并缓存、绑定当前受信服务地址的公网 HTTPS 下载页，渲染界面不能传入网址，主进程不跟随不可信重定向；每次检查先失效旧缓存，检查失败/版本撤回后不能再打开旧链接。
+- **独立版应用内下载校验更新**：独立版在用户主动点击「立即下载更新」时由主进程从可信白名单下载源拉取安装包（服务端返回 `installerUrl` / `installerSha256` / `installerSize`，仅 `standalone` 可用，`store` 严拒；直链与摘要仅存主进程内存，不返回渲染层）。下载带进度条与状态回调（`support:update-download-progress`）；受控重定向每跳校验，最多 3 跳，放行 `github.com` 初跳 → `objects.githubusercontent.com` / `release-assets.githubusercontent.com` 等 GitHub 官方发布资产域名，其余重定向主机需命中 `LSC_SUPPORT_DOWNLOAD_HOSTS` 白名单，内网/回环/明文 HTTP/未知第三方一律拒绝；响应体有大小上限与 30 秒无数据超时；落盘前强制校验文件大小、Windows PE 魔数（`MZ`）与 SHA-256（timingSafeEqual），失败即拒绝并删除临时 `.part`；安装前二次重算 SHA-256 并以 `/SP- /SILENT /CLOSEAPPLICATIONS /NORESTART /LAUNCHAFTERUPDATE` 优雅停机静默升级重启；忙碌门禁阻止中断录制。
+- **Store 构建物理裁剪**：`LSC_STORE_BUILD=1` 时 Vite 注入 `__LSC_STORE_BUILD__=true` 并把 `standaloneUpdater.ts` 物理替换为 `standaloneUpdater.storeStub.ts`（`IN_APP_UPDATE_SUPPORTED=false`，`createStandaloneUpdater()` 返回 `null`，不含任何下载/安装执行代码）；Store 构建下 `supportIpc.ts` 不注册 4 个应用内更新 IPC，`preload.ts` 仅暴露核心 6 方法，`build-msix.ps1` 硬断言产物不含 `support:start-update-download` / `support:install-downloaded-update` / `/LAUNCHAFTERUPDATE`，严格遵守 Microsoft Store 政策 10.2.5。微软应用商店版仅在 Microsoft Store 渠道分发与更新，不再在官网和 GitHub Release 提供下载，但与独立版保持相同的发版节奏。
 - **反馈与进度**：反馈内容由用户主动填写；日志仅在界面勾选「预览日志」后附带，且必须是本次纯本地脱敏预览（白名单日志文件尾部 512 KiB 读窗、每文件最多 400 行、允许列表行过滤、去凭证/带引号 JSON 凭证/URL/含空格路径与用户名/房间主播昵称标识/长 ID 与 token，不适合安全脱敏的行直接丢弃，UTF-8 ≤ 256 KiB）的相同内容；截图最多 3 张 PNG/JPEG（每张 ≤ 2 MiB，客户端与服务端均校验魔数）。查询凭证只在主进程用系统 `safeStorage` 加密保存，不传给渲染界面；凭证**按受信服务地址分作用域隔离**，切换服务地址不会把旧 token 发给新服务，刷新时按 id 合并并发记录。自动检查更新与进度提醒默认关闭；用户知情开启后，界面按本机定时策略（自动检查最小间隔 24 小时；进度网络查询约每 4 小时最多一次）发起检查/进度查询，失败不当作已是最新。
 - **服务端保留期**：支持服务启动时与长驻期间（默认每小时后台周期清理，非阻塞、正常退出回收任务）自动删除到期日志正文与截图附件（默认 30 天，可用 `LSC_SUPPORT_CONTENT_RETENTION_DAYS` 配置，兼容旧变量 `LSC_SUPPORT_ATTACHMENT_RETENTION_DAYS`）；反馈描述/联系方式/状态/回复/修复版本等文本与进度保留至管理员删除反馈。
 - **管理台**：`/admin` 提供带管理员认证的轻量页面，用于分页/筛选查阅反馈、受控下载附件、更新状态/回复、关联修复版本、管理各渠道发布（已有记录可直接编辑标题/要点/优先级/下载链接/商店已实测，无需删除重建）、受控编辑发布与手动触发到期内容清理；管理密钥只从服务端环境变量 `LSC_SUPPORT_ADMIN_KEY` 读取（缺失、仅空白或去空格后不足 16 字符即拒绝启动）。管理员代理头 `X-Forwarded-For` 默认不信任，仅在隔离于会覆盖该头的受信代理后开启 `LSC_SUPPORT_TRUST_PROXY=1`（详见 `support-service/README.md`）。
@@ -496,9 +497,9 @@ cd lsc-electron
 只编安装包（已有 `release\win-unpacked` 时）：`npm run build:inno`。编译器定位顺序：`$env:ISCC_PATH` → PATH 里的 `iscc` → 注册表卸载项 → 常见安装目录；找不到会直接给出安装命令（`winget install --id JRSoftware.InnoSetup`）。
 
 > 2026-12 决策：**NSIS 安装包已下线**（旧钩子在依赖安装失败时会 `Abort` 整个安装，用户彻底装不上），交付改以 Inno Setup 6 自包含 `.exe` 为主。
-> **Microsoft Store（MSIX/AppX）渠道已于 2026-12-14 重新启用**：商店包仍要求剔除 `uv` / 运行时依赖安装器（政策 10.2.5），因此它是从同一份 `release\win-unpacked` 载荷上**单独裁剪**出来的可选产物，不影响 `.exe` 口径。
+> **Microsoft Store（MSIX/AppX）渠道已于 2026-12-14 重新启用**：商店包仍要求剔除 `uv` / 运行时依赖安装器（政策 10.2.5），因此它是从同一份 `release\win-unpacked` 载荷上**单独裁剪**出来的产物，不影响 `.exe` 口径；产物仅在 Microsoft Store 渠道分发与更新，不再在官网和 GitHub Release 提供下载，每次发版仍通过 Partner Center 同步提交，与独立版保持相同的发版节奏。
 >
-> 打商店包（需先有 `.bundle` 自包含运行时）：`cd lsc-electron && .\scripts\build-msix.ps1`（首次加 `prep-bundle -WithDeps`），产物 `release\LiveStreamClipper-<version>.appx`。脚本会自检清单身份（`identityName` / `publisher` 必须与 Partner Center 一致）并拒绝任何 Setup.exe 包装式产物。
+> 打商店包（需先有 `.bundle` 自包含运行时）：`cd lsc-electron && .\scripts\build-msix.ps1`（首次加 `prep-bundle -WithDeps`），产物 `release\LiveStreamClipper-<version>.appx`。脚本会设置 `LSC_STORE_BUILD=1`（Vite 将 `standaloneUpdater.ts` 替换为 `standaloneUpdater.storeStub.ts`，物理裁剪应用内下载/安装代码）、自检清单身份（`identityName` / `publisher` 必须与 Partner Center 一致）、拒绝任何 Setup.exe 包装式产物，并硬断言产物不含 `support:start-update-download` / `support:install-downloaded-update` / `/LAUNCHAFTERUPDATE`。
 
 > **默认自包含**：安装包内置 Python 运行时、全部 Python 依赖与 FFmpeg，安装阶段**不联网**。
 > 需要小体积包时可显式构建薄包（仅用于自有机器/内测）：`npm run prep-bundle:thin` + `electron-builder --win dir`。
@@ -646,7 +647,7 @@ npm run verify-bundle    # 缺 python/uv/numpy/ffmpeg 直接失败，避免产�
 确认已执行「一键对齐」（多房场景）；单房场景墙钟映射自动补偿预览延迟，若仍偏移可检查录制是否发生过重连（重连会生成新的录制段）。
 
 **Q：数据存哪里？会上传吗？**
-本机数据本地存储，无遥测、无上报。网络仅用于：拉取直播流；在您手动操作或知情开启自动检查更新/反馈进度提醒后访问所配置的 LSC 支持服务（检查更新只发送当前版本号与渠道；提交反馈发送您填写/勾选的内容，日志需勾选预览且已脱敏，截图会校验；查询进度只发送反馈 ID 与私密凭证请求头）或打开 Microsoft Store 固定页面 / 主进程校验过的 HTTPS 下载页。未配置支持服务地址时不会发起任何支持服务请求，也不会再默认访问 GitHub 检查更新。您提交的反馈内容保存在所配置支持服务端：日志与截图默认 30 天后自动删除，反馈文本与进度保留至管理员删除。自包含安装包不下载运行依赖（已内置）；若使用薄包构建，则只在首次启动时联网一次。
+本机数据本地存储，无遥测、无上报。网络仅用于：拉取直播流；在您手动操作或知情开启自动检查更新/反馈进度提醒后访问所配置的 LSC 支持服务（检查更新只发送当前版本号与渠道；提交反馈发送您填写/勾选的内容，日志需勾选预览且已脱敏，截图会校验；查询进度只发送反馈 ID 与私密凭证请求头）；独立版在您主动点击「立即下载更新」时从可信白名单下载源拉取安装包并做 PE 魔数与 SHA-256 校验；或打开 Microsoft Store 固定页面 / 主进程校验过的 HTTPS 下载页。未配置支持服务地址时不会发起任何支持服务请求，也不会再默认访问 GitHub 检查更新。您提交的反馈内容保存在所配置支持服务端：日志与截图默认 30 天后自动删除，反馈文本与进度保留至管理员删除。自包含安装包不下载运行依赖（已内置）；若使用薄包构建，则只在首次启动时联网一次。Microsoft Store 版在构建期物理裁剪独立版更新器（`standaloneUpdater.storeStub.ts`），不含应用内下载器。
 
 ---
 

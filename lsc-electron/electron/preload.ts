@@ -1,5 +1,8 @@
 import { contextBridge, ipcRenderer } from 'electron'
 
+declare const __LSC_STORE_BUILD__: boolean | undefined
+const IS_STORE_BUILD = typeof __LSC_STORE_BUILD__ === 'boolean' && __LSC_STORE_BUILD__
+
 // backend-error 改为多注册安全：每次 on 独立 wrapper，返回单条注销函数；
 // removeBackendErrorListeners 通过集合全量清除（兼容旧调用方）
 const _backendErrorWrappers = new Set<(_event: any, error: any) => void>()
@@ -18,6 +21,7 @@ export interface SupportInfo {
   version: string
   channel: 'store' | 'standalone'
   configured: boolean
+  inAppUpdateSupported?: boolean
 }
 
 export interface SupportUpdate {
@@ -26,6 +30,18 @@ export interface SupportUpdate {
   title?: string
   highlights?: string[]
   priority?: 'normal' | 'recommended' | 'important'
+  canInAppUpdate?: boolean
+  installerSize?: number
+}
+
+export interface UpdateDownloadState {
+  phase: 'idle' | 'downloading' | 'verifying' | 'ready' | 'installing' | 'error' | 'cancelled'
+  version?: string
+  receivedBytes: number
+  totalBytes: number | null
+  percent: number | null
+  bytesPerSecond: number | null
+  error?: string
 }
 
 export interface SupportFeedbackItem {
@@ -124,6 +140,24 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('support:submit-feedback', data) as Promise<{ id: string }>,
     listFeedback: (refresh: boolean) =>
       ipcRenderer.invoke('support:list-feedback', refresh) as Promise<SupportFeedbackItem[]>,
+    // 应用内更新（仅独立安装版；Store 构建期物理裁剪，通道不注册也不暴露）
+    ...(IS_STORE_BUILD
+      ? {}
+      : {
+          startUpdateDownload: () =>
+            ipcRenderer.invoke('support:start-update-download') as Promise<UpdateDownloadState>,
+          cancelUpdateDownload: () =>
+            ipcRenderer.invoke('support:cancel-update-download') as Promise<void>,
+          installDownloadedUpdate: () =>
+            ipcRenderer.invoke('support:install-downloaded-update') as Promise<void>,
+          getUpdateDownloadState: () =>
+            ipcRenderer.invoke('support:get-update-download-state') as Promise<UpdateDownloadState>,
+          onUpdateDownloadProgress: (callback: (state: UpdateDownloadState) => void) => {
+            const wrapper = (_event: any, state: UpdateDownloadState) => callback(state)
+            ipcRenderer.on('support:update-download-progress', wrapper)
+            return () => ipcRenderer.removeListener('support:update-download-progress', wrapper)
+          },
+        }),
   },
 
   // 系统通知
