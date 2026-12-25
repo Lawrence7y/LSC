@@ -16,20 +16,22 @@
 [![Core Guard](https://github.com/Lawrence7y/LSC/actions/workflows/core-guard.yml/badge.svg)](https://github.com/Lawrence7y/LSC/actions/workflows/core-guard.yml)
 [![Microsoft Store](https://img.shields.io/badge/Microsoft%20Store-5.0★%20·%20153%20Installs-0078D4?style=flat-square&logo=microsoft&logoColor=white)](https://apps.microsoft.com/detail/9NQWM5KPRWF1)
 [![Version](https://img.shields.io/badge/Version-v1.6.2-31B3AE?style=flat-square)](https://github.com/Lawrence7y/LSC/releases/latest)
-[![Website](https://img.shields.io/badge/Website-%E4%BA%A7%E5%93%81%E5%AE%98%E7%BD%91-31B3AE?style=flat-square&logo=github&logoColor=white)](https://lawrence7y.github.io/LSC/)
+[![Website](https://img.shields.io/badge/Website-%E4%BA%A7%E5%93%81%E5%AE%98%E7%BD%91-31B3AE?style=flat-square&logo=cloudflare&logoColor=white)](https://lsc.lawrence7y.top/)
 [![Platform](https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-0078D4?style=flat-square&logo=windows11&logoColor=white)](#-系统要求)
 [![Frontend](https://img.shields.io/badge/Frontend-Electron%20%2B%20React%20%2B%20TS-61DAFB?style=flat-square&logo=electron&logoColor=white)](#-技术架构)
 [![Backend](https://img.shields.io/badge/Backend-Python%20%2B%20FFmpeg-3776AB?style=flat-square&logo=python&logoColor=white)](#-技术架构)
 [![License](https://img.shields.io/badge/License-GPL%20v2-3B82F6?style=flat-square)](#-隐私与许可)
 [![Stars](https://img.shields.io/github/stars/Lawrence7y/LSC?style=flat-square&color=f5c518)](https://github.com/Lawrence7y/LSC/stargazers)
 
-[**产品官网**](https://lawrence7y.github.io/LSC/) · [**从 Microsoft Store 安装**](https://apps.microsoft.com/detail/9NQWM5KPRWF1) · [下载离线安装包](https://github.com/Lawrence7y/LSC/releases/latest) · [产品取舍](#为什么这样设计产品取舍与分发验证) · [操作指南](#-使用指南) · [隐私说明](./PRIVACY.md)
+[**产品官网**](https://lsc.lawrence7y.top/) · [**从 Microsoft Store 安装**](https://apps.microsoft.com/detail/9NQWM5KPRWF1) · [下载离线安装包](https://github.com/Lawrence7y/LSC/releases/latest) · [产品取舍](#为什么这样设计产品取舍与分发验证) · [操作指南](#-使用指南) · [隐私说明](./PRIVACY.md)
 
 </div>
 
 ---
 
 适用于 Windows 10 / 11 x64。最多同时录制 **12 路**、低延迟预览 **4 路**（实际负载取决于码率、编码方式与硬件）。
+
+> **建议更新至 `v1.6.2` 及以上版本**：`v1.6.2` 正式接入独立支持服务，全面升级**版本检测与更新中心**并新增**应用内问题反馈与进度查询**（支持脱敏日志预览与附图）。新版不再默认依赖 GitHub 检查更新，彻底改善国内环境下的更新检测稳定性，建议旧版本用户尽快升级至 `v1.6.2` 及以上。
 
 ## 一个回合，四路视角
 
@@ -522,9 +524,11 @@ npm run verify-bundle    # 缺 python/uv/numpy/ffmpeg 直接失败，避免产�
 
 ## 📜 版本历史
 
-### v1.6.2（2026-12-25）
+### v1.6.2（2026-12-25）— 建议升级
 
-- **新增版本检测与内置用户反馈**：接入独立支持服务（版本检测、渠道分流更新提示、脱敏日志预览与附图反馈、应用内进度查询），不再默认请求 GitHub 检查更新
+- **全新版本检测与更新中心**：接入独立支持服务（不再默认请求 GitHub 检查更新），彻底改善国内网络下检查更新易受限/失败的问题；自动区分独立安装包与 Microsoft Store 双渠道更新指引
+- **内置用户反馈与进度查询**：支持在应用内直接提交 Bug/功能建议、预览脱敏日志与附带截图（PNG/JPEG），并实时查询处理进度与回复
+- **升级建议**：建议所有 `v1.6.1` 及以下版本用户升级至 **`v1.6.2` 及以上版本**，以获得后续稳定的版本推送与问题反馈服务
 
 ### v1.6.1（2026-12-22）
 
