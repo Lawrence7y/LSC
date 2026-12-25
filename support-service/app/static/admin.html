@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>LSC 支持服务管理台</title>
+  <link rel="stylesheet" href="/admin/style.css">
+</head>
+<body>
+  <main id="login-view" class="card login-card">
+    <h1>LSC 支持服务管理台</h1>
+    <p class="muted">管理密钥只保存在服务端环境变量中。请在此输入以建立仅限本页使用的会话。</p>
+    <form id="login-form" autocomplete="off">
+      <label for="admin-key">管理密钥</label>
+      <input id="admin-key" name="key" type="password" required maxlength="512" autocomplete="current-password">
+      <button type="submit">登录</button>
+      <p id="login-error" class="error" role="alert"></p>
+    </form>
+  </main>
+
+  <div id="app-view" hidden>
+    <header class="topbar">
+      <h1>LSC 支持服务管理台</h1>
+      <div class="topbar-actions">
+        <button id="cleanup-button" type="button">清理到期日志与附件</button>
+        <button id="logout-button" type="button" class="secondary">退出登录</button>
+      </div>
+    </header>
+    <p id="global-status" class="status" role="status"></p>
+
+    <section class="panel">
+      <div class="panel-head">
+        <h2>用户反馈</h2>
+        <div class="filter-row">
+          <label for="feedback-status-filter">状态</label>
+          <select id="feedback-status-filter">
+            <option value="">全部</option>
+            <option value="new">new</option>
+            <option value="processing">processing</option>
+            <option value="accepted">accepted</option>
+            <option value="resolved">resolved</option>
+            <option value="closed">closed</option>
+          </select>
+          <button id="refresh-feedback" type="button">刷新</button>
+        </div>
+      </div>
+      <div class="pager-row" id="feedback-pager">
+        <button id="feedback-prev" type="button" class="secondary">上一页</button>
+        <span id="feedback-page-info" class="muted">第 0 / 0 页 · 共 0 条</span>
+        <button id="feedback-next" type="button" class="secondary">下一页</button>
+        <label for="feedback-page-size">每页</label>
+        <select id="feedback-page-size">
+          <option value="20">20</option>
+          <option value="50" selected>50</option>
+          <option value="100">100</option>
+        </select>
+      </div>
+      <div id="feedback-page-error" class="status error" role="alert"></div>
+      <div class="split">
+        <div id="feedback-list" class="list"></div>
+        <div id="feedback-detail" class="detail muted">选择左侧反馈查看详情</div>
+      </div>
+    </section>
+
+    <section class="panel">
+      <h2>版本发布管理</h2>
+      <p class="muted">
+        商店渠道只有在勾选“商店渠道已实测”且版本高于客户端版本时才会被桌面端推荐；无法确认时桌面端仍允许用户直接打开商店页。
+        独立版必须提供公网 HTTPS 下载链接。未发布任何版本的渠道返回“暂无已发布版本”，不会被当作已是最新。
+      </p>
+      <form id="release-form" class="release-form" autocomplete="off">
+        <div class="form-grid">
+          <label for="release-channel">渠道</label>
+          <select id="release-channel">
+            <option value="standalone">standalone（独立安装包）</option>
+            <option value="store">store（Microsoft Store）</option>
+          </select>
+
+          <label for="release-version">版本号</label>
+          <input id="release-version" type="text" required maxlength="64" placeholder="例如 1.6.2">
+
+          <label for="release-title">标题</label>
+          <input id="release-title" type="text" maxlength="120" placeholder="可选">
+
+          <label for="release-priority">推荐级别</label>
+          <select id="release-priority">
+            <option value="normal">normal</option>
+            <option value="recommended">recommended</option>
+            <option value="important">important</option>
+          </select>
+
+          <label for="release-download-url">下载链接（仅独立版）</label>
+          <input id="release-download-url" type="url" maxlength="2048" placeholder="https://...">
+
+          <label for="release-status">初始状态</label>
+          <select id="release-status">
+            <option value="draft">draft（草稿）</option>
+            <option value="published">published（发布）</option>
+          </select>
+
+          <label for="release-highlights">更新要点（每行一条，最多 10 条）</label>
+          <textarea id="release-highlights" rows="3" maxlength="2200"></textarea>
+
+          <label class="checkbox-row" for="release-store-tested">
+            <input id="release-store-tested" type="checkbox">
+            <span>商店渠道已实测（仅商店版渠道有效）</span>
+          </label>
+        </div>
+        <button type="submit">保存发布记录</button>
+      </form>
+      <form id="release-edit-form" class="release-form" autocomplete="off" hidden>
+        <h3 id="release-edit-heading">编辑发布记录</h3>
+        <input id="release-edit-id" type="hidden">
+        <div class="form-grid">
+          <span>渠道 / 版本</span>
+          <strong id="release-edit-ident"></strong>
+
+          <label for="release-edit-title">标题</label>
+          <input id="release-edit-title" type="text" maxlength="120">
+
+          <label for="release-edit-priority">推荐级别</label>
+          <select id="release-edit-priority">
+            <option value="normal">normal</option>
+            <option value="recommended">recommended</option>
+            <option value="important">important</option>
+          </select>
+
+          <label for="release-edit-download-url">下载链接（仅独立版）</label>
+          <input id="release-edit-download-url" type="url" maxlength="2048">
+
+          <label for="release-edit-status">状态</label>
+          <select id="release-edit-status">
+            <option value="draft">draft（草稿）</option>
+            <option value="published">published（发布）</option>
+            <option value="archived">archived（已归档）</option>
+          </select>
+
+          <label for="release-edit-highlights">更新要点（每行一条，最多 10 条）</label>
+          <textarea id="release-edit-highlights" rows="3" maxlength="2200"></textarea>
+
+          <label class="checkbox-row" for="release-edit-store-tested">
+            <input id="release-edit-store-tested" type="checkbox">
+            <span>商店渠道已实测（仅商店版渠道有效）</span>
+          </label>
+        </div>
+        <div class="detail-actions">
+          <button type="submit">保存修改</button>
+          <button id="release-edit-cancel" type="button" class="secondary">取消编辑</button>
+        </div>
+      </form>
+      <div id="release-list" class="list"></div>
+    </section>
+  </div>
+
+  <script src="/admin/app.js" defer></script>
+</body>
+</html>

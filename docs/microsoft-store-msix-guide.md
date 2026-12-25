@@ -3,14 +3,14 @@
 > 本指南解决认证报告中的 **10.2.5 Security - Installing and Updating Store Apps**：
 > *"The product is primarily an installer for another app. Products distributed through the Store may only be installed through the Store."*
 
-## 当前状态（2026-12-22，v1.6.1）
+## 当前状态（2026-12-25，v1.6.2）
 
 | 项 | 值 |
 | :--- | :--- |
 | 商店在架版本 | `1.0.17.0`（Submission 4） |
 | 已提交版本 | `1.6.0.0`（Submission 6，认证中） |
-| 待提交版本 | `1.6.1.0`（修复检查更新 GitHub API 限流） |
-| 包文件名 | `lsc-electron/release/LiveStreamClipper-1.6.1.appx` |
+| 待提交版本 | `1.6.2.0`（新增支持服务版本检测与用户反馈功能） |
+| 包文件名 | `lsc-electron/release/LiveStreamClipper-1.6.2.appx` |
 | 构建入口 | `cd lsc-electron && .\scripts\build-msix.ps1`（首次加 `prep-bundle -WithDeps`） |
 
 2026-12 这版商店包与 Inno Setup `.exe` **同源于一份 `release\win-unpacked` 自包含载荷**，

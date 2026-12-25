@@ -387,17 +387,56 @@ export interface ApiResponse<T = any> {
   error?: string
 }
 
-/** 自动更新状态载荷（主进程 update-status 事件） */
-export interface UpdateStatusPayload {
-  status?: string
-  message?: string
-  percent?: number
+export interface SupportInfo {
+  version: string
+  channel: 'store' | 'standalone'
+  configured: boolean
+}
+
+export interface SupportUpdateCheckResult {
+  available: boolean
   version?: string
-  [key: string]: unknown
+  title?: string
+  highlights?: string[]
+  priority?: 'normal' | 'recommended' | 'important'
+}
+
+export type FeedbackKind = 'bug' | 'suggestion' | 'other'
+
+export interface SubmitFeedbackInput {
+  kind: FeedbackKind
+  category?: string
+  description: string
+  contact?: string
+  logs?: string
+  screenshots?: string[]
+}
+
+export interface FeedbackItem {
+  id: string
+  kind: FeedbackKind
+  summary: string
+  status: string
+  createdAt: string
+  reply?: string
+  fixedVersion?: string
+  updatedAt?: string
+}
+
+/** 桌面桥接 support 对象（window.electronAPI.support，浏览器环境可能缺失） */
+export interface SupportAPI {
+  getInfo(): Promise<SupportInfo>
+  checkUpdate(): Promise<SupportUpdateCheckResult>
+  openUpdate(): Promise<void>
+  previewLogs(): Promise<string>
+  submitFeedback(data: SubmitFeedbackInput): Promise<{ id: string }>
+  listFeedback(refresh: boolean): Promise<FeedbackItem[]>
 }
 
 // Electron API
 export interface ElectronAPI {
+  /** 更新与反馈桥接（与 preload.ts 中 support 对齐；浏览器环境可能缺失） */
+  support?: SupportAPI
   getAppVersion: () => Promise<string>
   getPlatform: () => string
   getBackendWsUrl: () => Promise<string | null>
@@ -410,12 +449,6 @@ export interface ElectronAPI {
   openPath: (path: string) => Promise<{ success: boolean; error?: string }>
   // 在资源管理器中高亮定位文件（区别于 openPath 会用默认程序打开文件）
   showItemInFolder?: (path: string) => Promise<{ success: boolean; error?: string }>
-  // 应用自动更新接口
-  checkForUpdate: () => Promise<{ success: boolean; error?: string }>
-  downloadUpdate: () => Promise<{ success: boolean; error?: string }>
-  installUpdate: () => void
-  onUpdateStatus: (callback: (status: any) => void) => void
-  removeUpdateStatusListeners: () => void
   showNotification?: (payload: { title: string; body: string; silent?: boolean }) => Promise<void>
   setProgressBar?: (progress: number) => Promise<void>
   setTrayState?: (state: 'idle' | 'recording' | 'error') => Promise<void>

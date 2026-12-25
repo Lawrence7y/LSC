@@ -1,0 +1,58 @@
+# Generated standalone Caddy site fragment for LSC support service.
+# Operator-supplied hostname: @@HOSTNAME@@
+# Requires Caddy 2.10+ (request_body directive). Do not overwrite other sites.
+@@HOSTNAME@@ {
+    encode zstd gzip
+
+    request_body {
+        max_size @@MAX_BODY@@
+    }
+
+    @version {
+        method GET
+        path /api/v1/version
+    }
+    @feedback_create {
+        method POST
+        path /api/v1/feedback
+    }
+    @feedback_status {
+        method GET
+        path_regexp feedback_id "^/api/v1/feedback/@@ID_PATTERN@@$"
+    }
+
+    handle @version {
+        reverse_proxy 127.0.0.1:@@PORT@@ {
+            header_up Host {host}
+            header_up X-Forwarded-For {remote_host}
+            header_up X-Forwarded-Proto {scheme}
+            header_up X-Real-IP {remote_host}
+        }
+    }
+    handle @feedback_create {
+        reverse_proxy 127.0.0.1:@@PORT@@ {
+            header_up Host {host}
+            header_up X-Forwarded-For {remote_host}
+            header_up X-Forwarded-Proto {scheme}
+            header_up X-Real-IP {remote_host}
+        }
+    }
+    handle @feedback_status {
+        reverse_proxy 127.0.0.1:@@PORT@@ {
+            header_up Host {host}
+            header_up X-Forwarded-For {remote_host}
+            header_up X-Forwarded-Proto {scheme}
+            header_up X-Real-IP {remote_host}
+        }
+    }
+    handle {
+        respond "Not Found" 404
+    }
+
+    header {
+        -Server
+        -X-Powered-By
+        X-Content-Type-Options nosniff
+        Strict-Transport-Security "max-age=31536000; includeSubDomains"
+    }
+}

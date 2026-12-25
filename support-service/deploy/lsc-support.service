@@ -1,0 +1,40 @@
+[Unit]
+Description=LSC Support Service (FastAPI + SQLite)
+After=network.target
+
+[Service]
+Type=simple
+User=lsc-support
+Group=lsc-support
+WorkingDirectory=/opt/lsc-support/current
+EnvironmentFile=/etc/lsc-support/support.env
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/opt/lsc-support/current/venv/bin/python -m app
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=20
+UMask=0077
+
+# 最小权限沙箱：代码/系统只读，仅数据目录可写
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/lsc-support
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+LockPersonality=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+SystemCallFilter=@system-service
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

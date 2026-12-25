@@ -1,11 +1,43 @@
 import { contextBridge, ipcRenderer } from 'electron'
 
-let _updateStatusCallback: ((status: any) => void) | null = null
-let _updateStatusWrapper: ((_event: any, status: any) => void) | null = null
 // backend-error 改为多注册安全：每次 on 独立 wrapper，返回单条注销函数；
 // removeBackendErrorListeners 通过集合全量清除（兼容旧调用方）
 const _backendErrorWrappers = new Set<(_event: any, error: any) => void>()
 let _appSettingsWrapper: ((_event: any, settings: any) => void) | null = null
+
+export interface SupportFeedbackInput {
+  kind: 'bug' | 'suggestion' | 'other'
+  category?: string
+  description: string
+  contact?: string
+  logs?: string
+  screenshots?: string[]
+}
+
+export interface SupportInfo {
+  version: string
+  channel: 'store' | 'standalone'
+  configured: boolean
+}
+
+export interface SupportUpdate {
+  available: boolean
+  version?: string
+  title?: string
+  highlights?: string[]
+  priority?: 'normal' | 'recommended' | 'important'
+}
+
+export interface SupportFeedbackItem {
+  id: string
+  kind: 'bug' | 'suggestion' | 'other'
+  summary: string
+  status: string
+  createdAt: string
+  reply?: string
+  fixedVersion?: string
+  updatedAt?: string
+}
 
 export interface AppAPI {
   setAutoLaunch(enabled: boolean): Promise<void>
@@ -82,24 +114,16 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('local-media:roots') as Promise<{ ok: boolean; roots: string[] }>,
   },
 
-  // 自动更新
-  checkForUpdate: () => ipcRenderer.invoke('check-for-update'),
-  downloadUpdate: () => ipcRenderer.invoke('download-update'),
-  installUpdate: () => ipcRenderer.invoke('install-update'),
-  onUpdateStatus: (callback: (status: any) => void) => {
-    if (_updateStatusWrapper) {
-      ipcRenderer.removeListener('update-status', _updateStatusWrapper)
-    }
-    _updateStatusWrapper = (_event: any, status: any) => callback(status)
-    _updateStatusCallback = callback
-    ipcRenderer.on('update-status', _updateStatusWrapper)
-  },
-  removeUpdateStatusListeners: () => {
-    if (_updateStatusWrapper) {
-      ipcRenderer.removeListener('update-status', _updateStatusWrapper)
-      _updateStatusWrapper = null
-      _updateStatusCallback = null
-    }
+  // 版本信息与反馈（主进程统一网络；凭证只在主进程；旧 GitHub 更新流已移除）
+  support: {
+    getInfo: () => ipcRenderer.invoke('support:get-info') as Promise<SupportInfo>,
+    checkUpdate: () => ipcRenderer.invoke('support:check-update') as Promise<SupportUpdate>,
+    openUpdate: () => ipcRenderer.invoke('support:open-update') as Promise<void>,
+    previewLogs: () => ipcRenderer.invoke('support:preview-logs') as Promise<string>,
+    submitFeedback: (data: SupportFeedbackInput) =>
+      ipcRenderer.invoke('support:submit-feedback', data) as Promise<{ id: string }>,
+    listFeedback: (refresh: boolean) =>
+      ipcRenderer.invoke('support:list-feedback', refresh) as Promise<SupportFeedbackItem[]>,
   },
 
   // 系统通知

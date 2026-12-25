@@ -150,6 +150,7 @@ export class IslandNotificationManager {
       this.queue.shift()
     }
     this.queue.push(newItem)
+    this.notify()
     return () => this.destroy(newItem.id)
   }
 
@@ -237,7 +238,9 @@ export class IslandNotificationManager {
     }
 
     // 从队列清除匹配项
+    const beforeLen = this.queue.length
     this.queue = this.queue.filter((item) => item.key !== targetKey && item.id !== targetKey)
+    if (this.queue.length !== beforeLen) this.notify()
 
     // 若当前正在展示该项，立即关闭
     if (this.current && (this.current.key === targetKey || this.current.id === targetKey)) {
@@ -267,6 +270,11 @@ export class IslandNotificationManager {
 
   getCurrent(): IslandToastItem | null {
     return this.current
+  }
+
+  /** 当前排队中尚未展示的通知条数 */
+  getQueueLength(): number {
+    return this.queue.length
   }
 }
 

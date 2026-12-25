@@ -406,7 +406,16 @@ jobs:
         # 或 AppX/MSIX。这里只产 unpacked 目录 —— 它是安装包的唯一载荷来源。
         # 注意：pwsh 的 `run: |` 只在**最后一条**命令的退出码上判失败，所以这里
         # 用 `&&` 串联，保证中间任一步（含两个 tsc 工程）炸掉都会让 job 红。
+        #
+        # 支持服务公开配置（**仅** release job 的 vite build 步骤透传）：
+        #   vars.LSC_SUPPORT_API_URL / vars.LSC_SUPPORT_DOWNLOAD_HOSTS 由仓库变量提供，
+        #   vite.config.ts 只把它们作为公开常量注入 Electron 主进程产物，终端用户无需
+        #   再配环境变量；未设置时为空串，沿用禁用行为。绝不注入任何管理密钥/令牌
+        #   （LSC_SUPPORT_ADMIN_KEY 只存在于服务端部署环境，不进 CI/产物）。
         working-directory: lsc-electron
+        env:
+          LSC_SUPPORT_API_URL: ${{ vars.LSC_SUPPORT_API_URL }}
+          LSC_SUPPORT_DOWNLOAD_HOSTS: ${{ vars.LSC_SUPPORT_DOWNLOAD_HOSTS }}
         run: node scripts/verify-bundle.mjs && npx tsc --noEmit && npx tsc --noEmit --project tsconfig.electron.json && npx vite build && npx electron-builder --win dir
 
       - name: Verify packaged artifact (isolated PATH)

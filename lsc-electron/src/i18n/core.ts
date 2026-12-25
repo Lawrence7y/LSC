@@ -92,7 +92,6 @@ function interpolate(text: string, params?: Record<string, string | number>): st
  * 后端/主进程动态拼接的错误文案无法用精确 key 命中，这里按前缀/片段做结构化翻译：
  * - "发生错误：{raw}" → "Error: {raw}"
  * - "{msg}（原始错误：{snippet}）" → "{msg} (raw: {snippet})"
- * - "GitHub API 返回异常状态码: {code}" → "GitHub API returned unexpected status code: {code}"
  * - "网络请求失败: {msg}" → "Network request failed: {msg}"
  */
 function translateDynamicError(key: string): string {
@@ -107,10 +106,6 @@ function translateDynamicError(key: string): string {
     if (tail.endsWith('）')) tail = tail.slice(0, -1)
     const headEn = enDict[head] ?? head
     return `${headEn} (raw: ${tail})`
-  }
-  const ghPrefix = 'GitHub API 返回异常状态码: '
-  if (key.startsWith(ghPrefix)) {
-    return `GitHub API returned unexpected status code: ${key.slice(ghPrefix.length)}`
   }
   const netPrefix = '网络请求失败: '
   if (key.startsWith(netPrefix)) {

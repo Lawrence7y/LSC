@@ -461,3 +461,29 @@ def test_powershell_installer_scripts_keep_utf8_bom_for_zh_cn_ps51() -> None:
     assert missing_bom == [], (
         f"下列 PowerShell 脚本缺少 UTF-8 BOM（简体中文 PS 5.1 会 ParserError）：{missing_bom}"
     )
+
+
+def test_release_job_passes_public_support_service_vars_only_to_vite_build() -> None:
+    """release job 的 vite build 步骤透传公开的仓库变量；不注入任何密钥，其他 job 不写死。"""
+    workflow = _read(ROOT / ".github/workflows/ci.yml")
+    release = workflow.split("\n  release:", 1)[1]
+    step_start = release.index("- name: Build unpacked app (electron-builder --win dir)")
+    step_end = release.index("- name: Verify packaged artifact")
+    step = release[step_start:step_end]
+    assert "LSC_SUPPORT_API_URL: ${{ vars.LSC_SUPPORT_API_URL }}" in step
+    assert "LSC_SUPPORT_DOWNLOAD_HOSTS: ${{ vars.LSC_SUPPORT_DOWNLOAD_HOSTS }}" in step
+    # 注释可以提到“不注入管理密钥”，但 env 值里绝不能出现密钥变量或 secrets 引用
+    assert "LSC_SUPPORT_ADMIN_KEY:" not in step
+    assert "LSC_SUPPORT_ADMIN_KEY: $" not in step
+    assert "secrets." not in step
+    # 仅 release job 的 build 步骤 env 里透传（注释里的变量名不计）
+    env_lines = [line.strip() for line in step.splitlines() if line.strip().startswith(("LSC_SUPPORT_", "VAR"))]
+    assert env_lines.count("LSC_SUPPORT_API_URL: ${{ vars.LSC_SUPPORT_API_URL }}") == 1
+    assert env_lines.count("LSC_SUPPORT_DOWNLOAD_HOSTS: ${{ vars.LSC_SUPPORT_DOWNLOAD_HOSTS }}") == 1
+    workflow_env_lines = [
+        line.strip() for line in workflow.splitlines()
+        if line.strip().startswith(("LSC_SUPPORT_API_URL:", "LSC_SUPPORT_DOWNLOAD_HOSTS:"))
+    ]
+    assert len(workflow_env_lines) == 2
+    # 未配置仓库变量时为空的 env 不会让 vite define 报错（构建助手对空串有单测）
+    assert "npx vite build" in step

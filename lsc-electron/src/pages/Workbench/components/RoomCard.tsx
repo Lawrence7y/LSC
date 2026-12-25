@@ -29,6 +29,8 @@ import { useAppStore } from '@/store/appStore'
 import { confirmDangerous } from '@/utils/confirmDangerous'
 import { useI18n, t } from '@/i18n'
 import { isCredentialError } from '@/utils/roomError'
+import { buildRoomErrorPrefill } from '@/services/supportService'
+import { openFeedbackModal } from '@/services/supportUiBus'
 
 function openCredentialSettings(e: React.MouseEvent) {
   e.stopPropagation()
@@ -919,6 +921,21 @@ export const RoomCard = memo(function RoomCard({
                 {t('去设置凭据')}
               </Button>
             )}
+            <Button
+              size="small"
+              type="link"
+              onClick={(e) => {
+                e.stopPropagation()
+                openFeedbackModal({
+                  kind: 'bug',
+                  category: 'connection',
+                  description: buildRoomErrorPrefill(room).summary,
+                })
+              }}
+              style={{ height: 20, fontSize: 10, padding: '0 4px', marginTop: 4 }}
+            >
+              {t('反馈此问题')}
+            </Button>
           </div>
         ) : !room.is_connected ? (
           <div style={{ textAlign: 'center' }}>
@@ -1168,7 +1185,7 @@ export const RoomCard = memo(function RoomCard({
             </div>
           </div>
         )}
-      
+
         {/* 录制中指示条 */}
         {room.is_recording && (
           <div
@@ -1246,7 +1263,7 @@ export const RoomCard = memo(function RoomCard({
           </div>
         </Tooltip>
       </div>
-      
+
       {/* 操作按钮组：精密扁平现代质感 */}
       <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 2 }}>
         {/* 主操作按钮（连接 / 开始录制 / 停止录制） */}
@@ -1325,7 +1342,7 @@ export const RoomCard = memo(function RoomCard({
                 : t('开始录制')}
           </Button>
         )}
-      
+
         {/* 断开按钮（已连接时显示） */}
         {room.is_connected && (
           <Button
@@ -1358,7 +1375,7 @@ export const RoomCard = memo(function RoomCard({
             {t('断开')}
           </Button>
         )}
-      
+
         {/* 删除按钮 */}
         <Tooltip title={t('删除房间')}>
           <Button

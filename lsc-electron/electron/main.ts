@@ -1,12 +1,12 @@
 import { app, BrowserWindow, ipcMain, dialog, shell, Tray, Menu, nativeImage, Notification, session, type MenuItemConstructorOptions } from 'electron'
 import path from 'path'
 import fs from 'fs'
-import https from 'https'
 import { createHash, randomBytes } from 'crypto'
 import { spawn, execSync, ChildProcess } from 'child_process'
 import { extractBackendWsUrl } from './backendUrl'
 import { MAX_READ_LENGTH, normalizeRoot, parseReadRequest, resolveAllowedMediaPath } from './localMedia'
 import { evaluateOpenPath, OpenPathVerdict } from './safePath'
+import { registerSupportIpc } from './supportIpc'
 import {
   buildDiagnosticEntries,
   buildManifest,
@@ -1717,239 +1717,7 @@ function registerWindowIpc(): void {
     }
   })
 
-  // ===== 版本更新检测 =====
-  // 检测仓库：https://github.com/Lawrence7y/LSC
-  // API：https://api.github.com/repos/Lawrence7y/LSC/releases/latest
-
-  type GitHubReleaseInfo = {
-    tag_name: string
-    name: string
-    html_url: string
-    body: string
-    assets: Array<{ name: string; browser_download_url: string; size: number }>
-  }
-
-  function decodeXmlEntities(input: string): string {
-    return input
-      .replace(/&lt;/g, '<')
-      .replace(/&gt;/g, '>')
-      .replace(/&quot;/g, '"')
-      .replace(/&#39;/g, "'")
-      .replace(/&amp;/g, '&')
-  }
-
-  /**
-   * 备用更新源：GitHub Releases Atom 订阅（github.com 域名，不计入 GitHub API 速率限制）。
-   * API 返回 403/429（匿名请求被限流）时使用。
-   */
-  function fetchLatestReleaseViaAtom(): Promise<GitHubReleaseInfo> {
-    return new Promise((resolve, reject) => {
-      const req = https.request({
-        hostname: 'github.com',
-        path: '/Lawrence7y/LSC/releases.atom',
-        method: 'GET',
-        headers: {
-          'User-Agent': `LSC-App/${app.getVersion()}`,
-          'Accept': 'application/atom+xml',
-        },
-        timeout: 10000,
-      }, (res) => {
-        let body = ''
-        res.setEncoding('utf-8')
-        res.on('data', (chunk) => { body += chunk })
-        res.on('end', () => {
-          if (res.statusCode !== 200) {
-            reject(new Error(`GitHub Releases 订阅返回异常状态码: ${res.statusCode}`))
-            return
-          }
-          const entry = body.match(/<entry>([\s\S]*?)<\/entry>/)?.[1] ?? ''
-          const linkMatch = entry.match(/<link[^>]+href="([^"]*\/releases\/tag\/[^"]+)"/)
-          const tag = linkMatch?.[1].match(/\/releases\/tag\/([^"/]+)/)?.[1] ?? ''
-          if (!linkMatch || !tag) {
-            reject(new Error('GitHub Releases 订阅解析失败'))
-            return
-          }
-          const titleMatch = entry.match(/<title[^>]*>([\s\S]*?)<\/title>/)
-          const contentMatch = entry.match(/<content[^>]*>([\s\S]*?)<\/content>/)
-          const rawContent = contentMatch ? decodeXmlEntities(contentMatch[1]) : ''
-          const plainNotes = rawContent.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()
-          const href = linkMatch[1].startsWith('http') ? linkMatch[1] : `https://github.com${linkMatch[1]}`
-          resolve({
-            tag_name: tag,
-            name: titleMatch ? decodeXmlEntities(titleMatch[1]).trim() : tag,
-            html_url: href.replace(/^http:\/\//, 'https://'),
-            body: plainNotes,
-            assets: [],
-          })
-        })
-      })
-      req.on('timeout', () => {
-        req.destroy()
-        reject(new Error('检查更新超时（可能是网络问题或 GitHub 访问受限），请稍后重试'))
-      })
-      req.on('error', (err) => {
-        reject(new Error(`网络请求失败: ${err.message}`))
-      })
-      req.end()
-    })
-  }
-
-  /**
-   * 向 GitHub API 发起 HTTPS GET 请求，返回响应体 JSON（被限流时回退到 Releases Atom 订阅）。
-   * timeout=10s，失败时抛出含中文的错误信息方便前端展示。
-   */
-  function fetchGitHubLatestRelease(): Promise<GitHubReleaseInfo> {
-    return new Promise((resolve, reject) => {
-      const options = {
-        hostname: 'api.github.com',
-        path: '/repos/Lawrence7y/LSC/releases/latest',
-        method: 'GET',
-        headers: {
-          'User-Agent': `LSC-App/${app.getVersion()}`,
-          'Accept': 'application/vnd.github+json',
-        },
-        timeout: 10000,
-      }
-      const req = https.request(options, (res) => {
-        let body = ''
-        res.setEncoding('utf-8')
-        res.on('data', (chunk) => { body += chunk })
-        res.on('end', () => {
-          if (res.statusCode === 200) {
-            try {
-              resolve(JSON.parse(body))
-            } catch (e) {
-              reject(new Error('GitHub API 返回数据解析失败'))
-            }
-          } else if (res.statusCode === 403 || res.statusCode === 429) {
-            // 匿名 API 配额按 IP 共享，易被耗尽；回退到不限流的 Releases Atom 订阅
-            fetchLatestReleaseViaAtom().then(resolve).catch(() => {
-              reject(new Error('GitHub API 请求过于频繁，请稍后重试'))
-            })
-          } else if (res.statusCode === 404) {
-            reject(new Error('未找到发布版本（仓库可能尚未发布 Release）'))
-          } else {
-            reject(new Error(`GitHub API 返回异常状态码: ${res.statusCode}`))
-          }
-        })
-      })
-      req.on('timeout', () => {
-        req.destroy()
-        reject(new Error('检查更新超时（可能是网络问题或 GitHub 访问受限），请稍后重试'))
-      })
-      req.on('error', (err) => {
-        if ((err as NodeJS.ErrnoException).code === 'ENOTFOUND') {
-          reject(new Error('无法连接到 GitHub，请检查网络连接'))
-        } else {
-          reject(new Error(`网络请求失败: ${err.message}`))
-        }
-      })
-      req.end()
-    })
-  }
-
-  /**
-   * 比较两个 semver 版本字符串（去除开头 v）。
-   * 返回 1 = remote > local（有新版本），0 = 相同，-1 = remote < local。
-   */
-  function compareVersions(local: string, remote: string): number {
-    const normalize = (v: string) => v.replace(/^v/, '').split('.').map(Number)
-    const [la, lb, lc] = normalize(local)
-    const [ra, rb, rc] = normalize(remote)
-    if (ra !== la) return ra > la ? 1 : -1
-    if (rb !== lb) return rb > lb ? 1 : -1
-    if (rc !== lc) return rc > lc ? 1 : -1
-    return 0
-  }
-
-  // 缓存最近一次检查结果，避免短时间内频繁请求 GitHub API
-  let _lastUpdateCheck: { time: number; result: object } | null = null
-  const _UPDATE_CACHE_MS = 5 * 60 * 1000  // 5 分钟缓存
-
-  ipcMain.handle('check-for-update', async () => {
-    appLog('INFO', 'Update', '用户触发检查更新')
-
-    // 通知前端：正在检查
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.send('update-status', { type: 'checking' })
-    }
-
-    // 命中缓存时直接返回
-    if (_lastUpdateCheck && Date.now() - _lastUpdateCheck.time < _UPDATE_CACHE_MS) {
-      appLog('INFO', 'Update', '使用缓存的更新检查结果')
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send('update-status', _lastUpdateCheck.result)
-      }
-      return { success: true }
-    }
-
-    try {
-      const release = await fetchGitHubLatestRelease()
-      const remoteVersion = release.tag_name.replace(/^v/, '')
-      const localVersion = app.getVersion()
-      const cmp = compareVersions(localVersion, remoteVersion)
-
-      let statusPayload: object
-      if (cmp > 0) {
-        // 有新版本
-        statusPayload = {
-          type: 'available',
-          version: remoteVersion,
-          releaseUrl: release.html_url,
-          releaseNotes: release.body || '',
-          assets: release.assets,
-        }
-        appLog('INFO', 'Update', `发现新版本: v${remoteVersion}（当前 v${localVersion}）`)
-      } else {
-        // 已是最新
-        statusPayload = {
-          type: 'not-available',
-          version: localVersion,
-        }
-        appLog('INFO', 'Update', `已是最新版本 v${localVersion}`)
-      }
-
-      _lastUpdateCheck = { time: Date.now(), result: statusPayload }
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send('update-status', statusPayload)
-      }
-      return { success: true }
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err)
-      appLog('ERROR', 'Update', `检查更新失败: ${msg}`)
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send('update-status', { type: 'error', message: msg })
-      }
-      return { success: false, error: msg }
-    }
-  })
-
-  // 打开 GitHub Release 页面（浏览器下载）
-  ipcMain.handle('download-update', async () => {
-    appLog('INFO', 'Update', '用户点击下载更新，跳转到 GitHub Release 页面')
-    // 使用缓存的 releaseUrl，否则直接跳转仓库 releases 页
-    const releaseUrl =
-      (_lastUpdateCheck?.result as Record<string, string> | undefined)?.releaseUrl ||
-      'https://github.com/Lawrence7y/LSC/releases/latest'
-    try {
-      const parsed = new URL(releaseUrl)
-      if (parsed.protocol !== 'https:') {
-        appLog('ERROR', 'Update', `Refused non-HTTPS URL: ${releaseUrl}`)
-        return { success: false, error: '仅支持 HTTPS 链接' }
-      }
-      await shell.openExternal(releaseUrl)
-      return { success: true }
-    } catch (err) {
-      appLog('ERROR', 'Update', `打开 Release 页面失败: ${err}`)
-      return { success: false, error: String(err) }
-    }
-  })
-
-  // 安装更新（保留接口兼容性，提示用户手动安装）
-  ipcMain.handle('install-update', () => {
-    appLog('INFO', 'Update', 'install-update called（手动下载模式，跳转 GitHub）')
-    shell.openExternal('https://github.com/Lawrence7y/LSC/releases/latest').catch(() => {})
-  })
+  // 版本更新与反馈：统一由 supportIpc.ts 注册（主进程网络层，不再内置 GitHub 更新流）
 
   // 系统通知
   ipcMain.handle('show-notification', (_event, payload: {
@@ -2134,6 +1902,13 @@ function registerWindowIpc(): void {
       appLog('ERROR', 'IPC', `导出诊断包失败: ${err}`)
       return { success: false, error: String(err) }
     }
+  })
+
+  // 支持与更新 IPC（仅主窗口可调用；服务地址/凭证只在主进程）
+  registerSupportIpc({
+    isTrustedSender: (event) =>
+      !!mainWindow && !mainWindow.isDestroyed() && event.sender === mainWindow.webContents,
+    log: (level, message) => appLog(level, 'Support', message),
   })
 }
 

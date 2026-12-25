@@ -15,7 +15,7 @@
 [![CI](https://github.com/Lawrence7y/LSC/actions/workflows/ci.yml/badge.svg)](https://github.com/Lawrence7y/LSC/actions/workflows/ci.yml)
 [![Core Guard](https://github.com/Lawrence7y/LSC/actions/workflows/core-guard.yml/badge.svg)](https://github.com/Lawrence7y/LSC/actions/workflows/core-guard.yml)
 [![Microsoft Store](https://img.shields.io/badge/Microsoft%20Store-5.0★%20·%20153%20Installs-0078D4?style=flat-square&logo=microsoft&logoColor=white)](https://apps.microsoft.com/detail/9NQWM5KPRWF1)
-[![Version](https://img.shields.io/badge/Version-v1.6.1-31B3AE?style=flat-square)](https://github.com/Lawrence7y/LSC/releases/latest)
+[![Version](https://img.shields.io/badge/Version-v1.6.2-31B3AE?style=flat-square)](https://github.com/Lawrence7y/LSC/releases/latest)
 [![Website](https://img.shields.io/badge/Website-%E4%BA%A7%E5%93%81%E5%AE%98%E7%BD%91-31B3AE?style=flat-square&logo=github&logoColor=white)](https://lawrence7y.github.io/LSC/)
 [![Platform](https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-0078D4?style=flat-square&logo=windows11&logoColor=white)](#-系统要求)
 [![Frontend](https://img.shields.io/badge/Frontend-Electron%20%2B%20React%20%2B%20TS-61DAFB?style=flat-square&logo=electron&logoColor=white)](#-技术架构)
@@ -166,7 +166,7 @@
 | ✂️ **剪映衔接** | 一键生成剪映草稿（.draft），无缝继续精剪 |
 | 📱 **竖屏导出** | 9:16 letterbox 等比缩放 + 补黑边，保留完整画面 |
 | 🌐 **多平台支持** | 抖音 / B站 / 虎牙 / 斗鱼 / 快手 / 小红书 / 微博 / **Twitch / Kick** / 直链 / 通用页面 |
-| 🔐 **本地优先** | 无账户、无遥测，所有数据本地存储，敏感信息自动脱敏 |
+| 🔐 **本地优先** | 无账户、无遥测，本机数据本地存储，敏感信息自动脱敏；反馈仅在主动提交时发送到已配置的支持服务 |
 
 ---
 
@@ -193,7 +193,7 @@
 
 ### 方式一：安装包（推荐）
 
-- **下载**：从 [Releases](https://github.com/Lawrence7y/LSC/releases) 下载对应版本的 EXE，例如 `LSC.Setup.1.6.1.exe`（Inno Setup 6 自包含安装包）。
+- **下载**：从 [Releases](https://github.com/Lawrence7y/LSC/releases) 下载对应版本的 EXE，例如 `LSC.Setup.1.6.2.exe`（Inno Setup 6 自包含安装包）。
 - **Microsoft Store**：[Live Stream Clipper](https://apps.microsoft.com/detail/9NQWM5KPRWF1) —— 商店版（MSIX）与 `.exe` 同一份自包含载荷，装完即用；包内不含 `uv` 与运行时依赖安装器（商店政策要求）。商店版本号跟随 Releases 发布，若商店显示版本较低，以 Releases 为准。
 - **侧载商店包**（不想走商店时）：下载 [`LiveStreamClipper-1.6.1.appx`](https://github.com/Lawrence7y/LSC/releases/download/v1.6.1/LiveStreamClipper-1.6.1.appx) 与签名公钥 [`LSC-Store-SelfSigned.cer`](https://github.com/Lawrence7y/LSC/releases/download/v1.6.1/LSC-Store-SelfSigned.cer)，管理员 PowerShell 先 `Import-Certificate -FilePath .\LSC-Store-SelfSigned.cer -CertStoreLocation Cert:\LocalMachine\Root` 再 `Add-AppxPackage -Path .\LiveStreamClipper-1.6.1.appx`。。
 - **一次装完，安装阶段不联网**：包内已内置嵌入式 Python 3.12、全部核心与 AI/OCR 依赖（含 DirectML）、FFmpeg/FFprobe、VC++ 运行库 —— 既不需要预装 Python，也不需要联网拉依赖。
@@ -238,7 +238,59 @@ set QT_QPA_PLATFORM=offscreen
 pytest -v                        # Python 测试套件
 ruff check lsc/                  # Python 静态检查
 cd lsc-electron && npx tsc --noEmit   # TypeScript 类型检查
+cd lsc-electron && npx tsc -p tsconfig.electron.json --noEmit   # Electron 主进程类型检查
+
+# 桌面桥接契约 / 脱敏 / 主进程控制器行为测试（编译 electron TS 后用 Node 跑合成数据）
+pytest -v tests/test_support_desktop_bridge.py
+
+# 独立支持服务测试（隔离 venv + 临时 SQLite + 合成数据）
+cd support-service && python -m venv .venv && .venv\Scripts\python.exe -m pip install -r requirements-dev.txt
+.venv\Scripts\python.exe -m pytest -q
 ```
+
+---
+
+</details>
+
+<details>
+<summary>版本检测与反馈（独立支持服务）</summary>
+
+## 🛰 版本检测与反馈
+
+自本版本起，**默认的 GitHub 检查更新流程已移除**，改为可配置的独立支持服务（`support-service/`，FastAPI + SQLite，独立依赖与进程，不进入录制进程）：
+
+- **服务地址**：运行时可从主进程环境变量 `LSC_SUPPORT_API_URL` 覆盖，也可由分发者在**构建期注入**（Vite 主进程 `define` 常量 `__LSC_SUPPORT_API_URL__` / `__LSC_SUPPORT_DOWNLOAD_HOSTS__`，终端用户无需配置环境变量；仅注入服务地址与可信下载域名，不注入任何密钥；未设置时注入空串并沿用禁用行为）。生产必须是 HTTPS 域名（如 `https://support.example.com`，仅为占位示例，项目未内置真实域名）；仅开发模式允许 `http://127.0.0.1:<端口>` / `http://localhost:<端口>`。未配置时：反馈提交禁用并明确告知，独立版无法检查更新；商店版仍可直接打开固定商店页。
+- **构建期注入示例**（在打包命令的环境里设置；CI 同样适用）：
+
+```powershell
+$env:LSC_SUPPORT_API_URL = 'https://support.example.com'
+$env:LSC_SUPPORT_DOWNLOAD_HOSTS = 'downloads.example.com,cdn.example.com'  # 可选：可信下载域名允许列表
+cd lsc-electron && npm run build
+```
+
+  `vite.config.ts` 只读取这两个公开变量并写入 Electron 主进程产物；运行期环境变量仍可覆盖构建期默认值，`LSC_SUPPORT_ADMIN_KEY` 等管理密钥永远不会被注入前端/主进程产物，只配置在支持服务端。**CI 发布**：`.github/workflows/ci.yml` 的 `release` job 只在 `Build unpacked app` 这一步透传仓库变量 `vars.LSC_SUPPORT_API_URL` 与 `vars.LSC_SUPPORT_DOWNLOAD_HOSTS`（未设置时为空串、沿用禁用行为），部署者需在 GitHub 仓库 Settings → Variables 设置（项目未提供真实域名）；绝不通过 Variables/Secrets 注入管理密钥或令牌。
+- **版本渠道**：桌面端自动区分 Microsoft Store 版（`process.windowsStore`）与独立安装包。商店渠道只有服务端发布记录勾选「商店渠道已实测」且版本高于当前版本时才推荐更新；无法确认（无已发布版本/未标记实测）时不误报已最新，而是给出可理解提示，用户仍可打开固定深链 `ms-windows-store://pdp/?productid=9NQWM5KPRWF1`。商店渠道**不抓取商店网页、不调用非官方接口**，当前打包约束下也未接入需原生扩展或运行期外部工具的 StoreContext 只读更新检测，故保留人工渠道兜底（`storeTested`）。独立版只打开主进程校验并缓存、绑定当前受信服务地址的可信公网 HTTPS 下载页，渲染界面不能传入网址，主进程不跟随重定向；每次检查先失效旧缓存，检查失败/版本撤回后不能再打开旧链接。
+- **反馈与进度**：反馈内容由用户主动填写；日志仅在界面勾选「预览日志」后附带，且必须是本次纯本地脱敏预览（白名单日志文件尾部 512 KiB 读窗、每文件最多 400 行、允许列表行过滤、去凭证/带引号 JSON 凭证/URL/含空格路径与用户名/房间主播昵称标识/长 ID 与 token，不适合安全脱敏的行直接丢弃，UTF-8 ≤ 256 KiB）的相同内容；截图最多 3 张 PNG/JPEG（每张 ≤ 2 MiB，客户端与服务端均校验魔数）。查询凭证只在主进程用系统 `safeStorage` 加密保存，不传给渲染界面；凭证**按受信服务地址分作用域隔离**，切换服务地址不会把旧 token 发给新服务，刷新时按 id 合并并发记录。自动检查更新与进度提醒默认关闭；用户知情开启后，界面按本机定时策略（自动检查最小间隔 24 小时；进度网络查询约每 4 小时最多一次）发起检查/进度查询，失败不当作已是最新。
+- **服务端保留期**：支持服务启动时与长驻期间（默认每小时后台周期清理，非阻塞、正常退出回收任务）自动删除到期日志正文与截图附件（默认 30 天，可用 `LSC_SUPPORT_CONTENT_RETENTION_DAYS` 配置，兼容旧变量 `LSC_SUPPORT_ATTACHMENT_RETENTION_DAYS`）；反馈描述/联系方式/状态/回复/修复版本等文本与进度保留至管理员删除反馈。
+- **管理台**：`/admin` 提供带管理员认证的轻量页面，用于分页/筛选查阅反馈、受控下载附件、更新状态/回复、关联修复版本、管理各渠道发布（已有记录可直接编辑标题/要点/优先级/下载链接/商店已实测，无需删除重建）、受控编辑发布与手动触发到期内容清理；管理密钥只从服务端环境变量 `LSC_SUPPORT_ADMIN_KEY` 读取（缺失、仅空白或去空格后不足 16 字符即拒绝启动）。管理员代理头 `X-Forwarded-For` 默认不信任，仅在隔离于会覆盖该头的受信代理后开启 `LSC_SUPPORT_TRUST_PROXY=1`（详见 `support-service/README.md`）。
+- **本地联调**（详细部署与生产 HTTPS 配置见 [support-service/README.md](./support-service/README.md)）：
+
+```bash
+cd support-service
+python -m venv .venv
+.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
+# 设置至少 16 字符的随机管理密钥（占位示例，请自行生成强密钥）
+# PowerShell: $env:LSC_SUPPORT_ADMIN_KEY = '请替换为随机强密钥'
+set "LSC_SUPPORT_ADMIN_KEY=请替换为随机强密钥"
+.venv\Scripts\python.exe -m app
+# 管理台: http://127.0.0.1:8787/admin
+
+# 另开终端启动桌面端（开发模式允许本机回环 HTTP）
+set LSC_SUPPORT_API_URL=http://127.0.0.1:8787
+cd lsc-electron && npm run dev
+```
+
+本地诊断包导出仍保留（仅本机生成、手动保存，不上传）。隐私说明见 [PRIVACY.md](./PRIVACY.md)。
 
 ---
 
@@ -470,6 +522,10 @@ npm run verify-bundle    # 缺 python/uv/numpy/ffmpeg 直接失败，避免产�
 
 ## 📜 版本历史
 
+### v1.6.2（2026-12-25）
+
+- **新增版本检测与内置用户反馈**：接入独立支持服务（版本检测、渠道分流更新提示、脱敏日志预览与附图反馈、应用内进度查询），不再默认请求 GitHub 检查更新
+
 ### v1.6.1（2026-12-22）
 
 - **修复检查更新报「GitHub API 请求过多」**：API 限流时自动回退到 GitHub Releases Atom 订阅
@@ -579,7 +635,7 @@ npm run verify-bundle    # 缺 python/uv/numpy/ffmpeg 直接失败，避免产�
 确认已执行「一键对齐」（多房场景）；单房场景墙钟映射自动补偿预览延迟，若仍偏移可检查录制是否发生过重连（重连会生成新的录制段）。
 
 **Q：数据存哪里？会上传吗？**
-所有数据本地存储，无遥测、无上报。网络仅用于：拉取直播流、手动检查更新；自包含安装包不下载运行依赖（已内置）；若使用薄包构建，则只在首次启动时联网一次。
+本机数据本地存储，无遥测、无上报。网络仅用于：拉取直播流；在您手动操作或知情开启自动检查更新/反馈进度提醒后访问所配置的 LSC 支持服务（检查更新只发送当前版本号与渠道；提交反馈发送您填写/勾选的内容，日志需勾选预览且已脱敏，截图会校验；查询进度只发送反馈 ID 与私密凭证请求头）或打开 Microsoft Store 固定页面 / 主进程校验过的 HTTPS 下载页。未配置支持服务地址时不会发起任何支持服务请求，也不会再默认访问 GitHub 检查更新。您提交的反馈内容保存在所配置支持服务端：日志与截图默认 30 天后自动删除，反馈文本与进度保留至管理员删除。自包含安装包不下载运行依赖（已内置）；若使用薄包构建，则只在首次启动时联网一次。
 
 ---
 
@@ -601,7 +657,7 @@ cd lsc-electron && npx tsc --noEmit && npx tsc --noEmit --project tsconfig.elect
 
 ## 🔒 隐私与许可
 
-- **隐私**：本地存储、无遥测、敏感信息脱敏，详见 [PRIVACY.md](./PRIVACY.md)
+- **隐私**：本机数据本地存储、无遥测、敏感信息脱敏；仅在您手动操作或知情开启自动检查/进度提醒后访问所配置的支持服务（日志与截图按保留期自动删除，反馈文本与进度保留至管理员删除），详见 [PRIVACY.md](./PRIVACY.md)
 - **许可证**：本项目基于 **GPL v2** 发布
 - **技术栈**：Electron · React · TypeScript · Vite · Ant Design · Zustand · Python · FFmpeg · WebSocket
 

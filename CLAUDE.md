@@ -33,7 +33,8 @@
 
 - `python-backend/`：桥接服务。`main.py`（入口）、`server.py`（WS 服务器）、`broadcast_hub.py`（FIFO 广播）、`persistence.py`（持久化）、`handlers/room_handler.py`（主 handler）、`handlers/timeline_handlers.py`（精确切片）。
 - `lsc/`：核心包。`analyzer/`（分析管线）、`core/models.py`（DTO）、`core/services/`（录制/导出/MSE/共享进样）、`platforms/`（平台适配器）、`recorder/`（FFmpeg 录制）、`exporter/`（切片导出）、`editor/audio_aligner.py`（音频对齐）、`core/orchestrator.py`（`RoomOrchestrator` 编排线程）。
-- `lsc-electron/`：前端桌面。`electron/main.ts`（主进程）、`src/store/appStore.ts`（Zustand 状态）、`src/services/mediaSourcePlayer.ts`（MSE 播放器）、`src/pages/Workbench/`（工作台）、`src/utils/timelineCoords.ts`（三轴换算）。
+- `lsc-electron/`：前端桌面。`electron/main.ts`（主进程）、`electron/support*.ts`（支持服务主进程适配：`supportConfig`/`supportLogs`/`supportValidation`/`supportClient`/`supportCredentials`/`supportController`/`supportIpc`）、`src/store/appStore.ts`（Zustand 状态）、`src/services/mediaSourcePlayer.ts`（MSE 播放器）、`src/pages/Workbench/`（工作台）、`src/utils/timelineCoords.ts`（三轴换算）。
+- `support-service/`：**独立**的版本信息与反馈后端（FastAPI + SQLite，自带轻量管理台 `/admin`）。独立 venv/依赖/进程/端口（默认 `127.0.0.1:8787`），不被 `python-backend/` 或 `lsc/` 加载，不影响录制。管理密钥只从 `LSC_SUPPORT_ADMIN_KEY` 环境变量读取，缺失/过短/弱口令拒绝启动。详见 `support-service/README.md`。
 
 ---
 
@@ -344,6 +345,8 @@ mypy --show-error-codes                      # Mypy（CI 阻塞项，105 文件�
 cd lsc-electron && npx tsc --noEmit          # 前端类型
 cd lsc-electron && npx tsc --noEmit --project tsconfig.electron.json
 cd lsc-electron && npm test                  # 前端单测
+pytest -v tests/test_support_desktop_bridge.py  # 桌面桥接契约/脱敏/主进程控制器行为（编译 electron TS + Node 合成数据）
+cd support-service && .venv\Scripts\python.exe -m pytest -q  # 支持服务（独立 venv、临时 DB、合成数据）
 ```
 
 版本钉死：`ruff==0.15.16`、`mypy==2.1.0`（`ci.yml`/`.pre-commit-config.yaml`/本地三处同 pin）。`src/i18n/coverage.test.ts` 硬约束：每个中文 `t('…')` 必须在 `en.part.*.ts` 有键。
@@ -353,9 +356,25 @@ cd lsc-electron && npm test                  # 前端单测
 - Windows 后端：`%APPDATA%\lsc-electron\logs\backend.log`
 - 主进程：`%APPDATA%\lsc-electron\logs\debug.log`
 
-### 9.5 版本检测
+### 9.5 版本检测与反馈（支持服务，已移除默认 GitHub 更新流）
 
-手动触发，调 GitHub API `repos/Lawrence7y/LSC/releases/latest`。5 分钟缓存，10s 超时。`compareVersions` 三元组数值比较。发现新版跳浏览器下载，不自动安装。
+- **桌面契约**：`window.electronAPI.support` 精确六方法：`getInfo()` / `checkUpdate()` / `openUpdate()` / `previewLogs()` / `submitFeedback(data)` / `listFeedback(refresh)`（见 `electron/preload.ts` 与 `supportIpc.ts`）。失败 reject 简明脱敏 Error，不把失败当已是最新。
+- **服务地址**：主进程运行时环境变量 `LSC_SUPPORT_API_URL` 优先，其次使用分发者构建期经 Vite `define` 注入的 `__LSC_SUPPORT_API_URL__` / `__LSC_SUPPORT_DOWNLOAD_HOSTS__`（`vite.config.ts` → `electron/supportBuildConfig.ts`；仅注入这两个公开配置，绝不注入管理密钥/令牌；主进程用 `typeof __LSC_SUPPORT_API_URL__ === 'string'` 安全降级，未注入/未设置沿用禁用行为）。生产必须 HTTPS；仅开发模式允许本机回环 HTTP；运行时可覆盖构建期默认值。未配置时反馈禁用并明确告知，商店版仍可打开固定商店页，独立版不能打开未知链接。主进程统一网络（`supportClient.ts`），不跟随重定向，限制响应大小/超时。
+- **渠道与商店**：`process.windowsStore === true` 为 `store`，否则 `standalone`。商店版只有服务端发布记录 `storeTested=true` 且版本高于当前版本才推荐；**无已发布版本或未标记实测时不得返回 `{available:false}` 冒充已最新**，应 reject 可理解提示（UI 展示错误）；只有已发布且（商店）已实测且版本不高于当前版本才是真已最新。`openUpdate()` 商店版固定打开 `ms-windows-store://pdp/?productid=9NQWM5KPRWF1`（失败回退 `https://apps.microsoft.com/detail/9NQWM5KPRWF1`）；独立版只打开上次 `checkUpdate()` 校验并缓存、绑定当前受信服务地址的公网 HTTPS 下载页（无凭证/片段、仅 443/8443、拒绝私网/回环），渲染进程不能传网址；每次 `checkUpdate()` 开始即失效旧缓存，失败/版本撤回/服务地址变更后禁止继续打开旧链接。
+- **商店检测限制**：当前打包约束下未接入 Windows StoreContext 官方只读更新检测（Electron/Node 无内置 WinRT 投影，需原生扩展或运行期外部工具，均不允许）；不抓取商店网页、不调用非官方接口，保留 `storeTested` 人工渠道兜底。
+- **反馈**：`description` 1..2000 字符、`category<=80`、`contact<=120`；`logs` 仅允许本次 `previewLogs()` 返回的相同内容（取消勾选必须省略）；截图最多 3 张 PNG/JPEG data URL，每张解码 <= 2 MiB 且校验魔数；版本/平台/渠道由主进程补充，忽略渲染层伪造字段。提交成功后查询凭证只在主进程用 `safeStorage` 加密落盘，**按受信服务地址作用域隔离**到 `userData/support/credentials/<sha256(baseUrl)前缀>.json`，不返回渲染进程；切换服务地址不显示/不向新服务发送旧作用域 token；无加密能力时仅内存保留、不写明文。
+- **并发与持久化**：`listFeedback(true)` 不得用旧快照整表覆盖 `this.entries`——按 id 合并刷新结果，保留刷新期间并发提交的新凭证；并发刷新按 `updatedAt` 防旧响应覆盖新状态；`saveCredentialEntries` 采用临时文件 + 原子替换，任何失败都不得 unlink 旧凭证文件（仅清理临时文件并返回 false）。
+- **日志预览**：纯本地，只读 `debug.log`/`backend.log`/`backend-stdout.log` 尾部（512 KiB 读窗、每文件最多 400 行、允许列表行过滤），额外脱敏 Cookie/Token/Authorization（含带引号 JSON 凭证与转义残留）、URL、邮箱、IP、含空格绝对路径/用户名、房间/主播/昵称标识（含带引号/中文键）、长数字 ID 与长 token；脱敏后安全闸发现未打码敏感键值/不适合安全脱敏的行直接丢弃，输出 UTF-8 <= 256 KiB。
+- **本地诊断导出保留**：`export-diagnostic-pack` 仍仅本机手动保存（脱敏设置快照 + 日志尾部），不上传。
+- **支持服务**（`support-service/`）：`GET /api/v1/version?channel=&current=`（无已发布版本允许：`published=false`、`available=false`、`version=null`；商店渠道需 `storeTested=true` 才 `available`）；`POST /api/v1/feedback`（返回一次性 `id`+`token`，服务端只存 token 哈希）；`GET /api/v1/feedback/{id}`（`X-Feedback-Token` 查进度，错误统一 404）；管理接口 Bearer/登录 Cookie（写操作需 `X-Requested-With: lsc-admin`）管理反馈、受控下载附件、关联修复版本、发布管理、到期内容清理。
+- **保留期与自动清理**：日志正文与截图附件均按服务端保留期（`LSC_SUPPORT_CONTENT_RETENTION_DAYS`，默认 30 天；兼容旧变量 `LSC_SUPPORT_ATTACHMENT_RETENTION_DAYS`）到期自动删除；反馈描述/联系方式/状态回复/修复版本等文本与进度保留至管理员删除反馈。启动时同步清理一次 + FastAPI lifespan 后台任务按 `LSC_SUPPORT_CLEANUP_INTERVAL_SECONDS`（默认 3600）周期在线程中清理（非阻塞、正常退出 cancel/await 回收）+ 管理台/接口手动触发。旧库无需迁移（基于已有 `created_at`/`expires_at` 生效）。清理接口返回 `{attachmentsDeleted, logsCleared, deleted}`。
+- **隐私文案**：PRIVACY/README 必须如实写明手动与用户授权后的周期检查（自动检查最小间隔 24h）/进度查询（约 4h）、日志与截图保留期、反馈文本保留至管理员删除、凭证分作用域存储，不得出现“所有数据只存本地/仅用户点击才联网/无任何云端保留”等矛盾表述。
+- **CI 发布注入**：`.github/workflows/ci.yml` 的 `release` job 只在 `Build unpacked app` 步骤 env 透传 `vars.LSC_SUPPORT_API_URL` / `vars.LSC_SUPPORT_DOWNLOAD_HOSTS`（公开配置，空串=禁用；**绝不**注入 `LSC_SUPPORT_ADMIN_KEY`/secrets）；守卫 `tests/test_installer_pipeline_guards.py::test_release_job_passes_public_support_service_vars_only_to_vite_build`。部署者需在仓库 Variables 设置，项目不提供真实域名。
+- **上传预览脱敏强化**：`supportLogs.ts` 覆盖 `ttwid`/`sessionid(_ss)`/`odin_tt`/`msToken`/`a_bogus`/`DedeUserID`/`buvid*`/`passport_csrf_token`/`udb_uid`/`udb_guid`/`x-secsdk-csrf-token`、`auth_header`/`cookie_header` 等认证头（含空格值/混合大小写/带引号键）、带引号/转义 JSON、无 scheme 裸域直播路径（含无斜杠 `?query`/`#fragment`）；命中凭据后从敏感值起隐藏到行末（避免未闭合单引号/括号/分号等分隔歧义），未闭合双引号/结构异常行整行丢弃；安全诊断行保留原样。守卫 `tests/support_desktop_bridge.cjs`（合成结构化日志样本）。
+- **管理密钥/主机校验**：`LSC_SUPPORT_ADMIN_KEY` 拒绝纯空白及去首尾空白后长度不足 16；`security.py` 的 `is_public_hostname` 与桌面端同口径，拒绝前导零八进制/十六进制/整数/简写数字 IP 与非法主机标签；默认不信任 `X-Forwarded-For`，`trust_proxy` 仅在受信代理覆盖该头时开启（取最右并通过规范 IP 校验）。守卫 `support-service/tests/test_config.py`、`test_admin_security.py`。
+- **管理台交互**：`admin.js/html/css` 支持反馈 `limit/offset/total` 上下页、筛选回第 1 页、翻页失败不改 offset、total 缩水退回有效页、删除后页码修正、快速切换详情用请求序号丢弃旧响应（加载新详情前移除旧表单；保存/删除及后续 loadFeedback 必须校验选中 ID 与 detailRequestSeq，旧响应/旧错误/旧清空动作不得覆盖新选中条目及未保存输入）、已有发布记录原地 `PATCH` 编辑（不删除重建；已发布条目编辑不重写 `publishedAt`；防重复提交），保持 CSRF 头与 textContent 渲染。集成守卫 `support-service/tests/test_admin_ui.py`（happy-dom + 真实本地服务临时 DB）。
+- **更新时间精度与刷新语义**：`updated_at` 在 PATCH 时用微秒精度（同秒更新也可区分提醒签名，历史秒级数据兼容）；`supportController.listFeedback(true)` 逐条串行，成功项合并、单条失败保留旧记录、全部失败才 reject（不无限制并发）。守卫 `tests/support_desktop_bridge.cjs`。
+- **生产配置**：HTTPS 反向代理或 uvicorn TLS、`LSC_SUPPORT_TRUST_PROXY=1`（仅受信代理覆盖 `X-Forwarded-For` 的隔离部署）、`LSC_SUPPORT_SECURE_COOKIES=always`、密钥由部署平台注入，详见 `support-service/README.md`。
 
 ---
 
@@ -390,6 +409,11 @@ cd lsc-electron && npm test                  # 前端单测
 | 23 | `subprocess.run(text=True)` 不显式传 `encoding="utf-8"` | ⚠️ 无守卫 |
 | 24 | 把 `recorded_duration` 直接参与 `windowStart` 计算 | ⚠️ 无守卫 |
 | 25 | 内联 `applyAlignmentSeek` 的 seek 逻辑（唯一入口 `previewAlignment.ts`） | `lsc-electron/src/utils/previewAlignment.test.ts` |
+| 26 | 恢复默认 GitHub 检查更新/下载流，或让渲染进程传入下载网址/获取反馈 token | `tests/test_support_desktop_bridge.py` |
+| 27 | 反馈日志全量读取/未脱敏/未预览就上传，或自动附带设置快照 | `tests/test_support_desktop_bridge.py` |
+| 28 | 支持服务管理密钥写默认值/缺失仍启动，或附件可公开访问/路径穿越 | `support-service/tests/test_config.py`、`support-service/tests/test_admin_security.py` |
+| 29 | 支持服务只清附件不清日志、清理依赖人工或阻塞事件循环/退出不回收任务 | `support-service/tests/test_retention.py` |
+| 30 | 构建期注入管理密钥/令牌，或抓取商店网页/调用非官方接口检测商店更新 | `tests/test_support_desktop_bridge.py` |
 
 ---
 

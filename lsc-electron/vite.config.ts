@@ -2,9 +2,14 @@ import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import path from 'path'
 import electron from 'vite-plugin-electron'
+import { buildSupportMainDefines } from './electron/supportBuildConfig'
 
 export default defineConfig(({ mode }) => {
   const isProd = mode === 'production'
+  // 分发者可在构建期设置 LSC_SUPPORT_API_URL / LSC_SUPPORT_DOWNLOAD_HOSTS，
+  // 由 Vite define 写入 Electron 主进程产物，终端用户无需配置环境变量。
+  // 仅注入公开配置，绝不注入管理密钥或任何凭据；未设置时为空串（沿用禁用行为）。
+  const supportMainDefines = buildSupportMainDefines(process.env)
   const electronBuild = {
     sourcemap: !isProd,
     minify: isProd,
@@ -26,6 +31,7 @@ export default defineConfig(({ mode }) => {
             options.startup()
           },
           vite: {
+            define: supportMainDefines,
             build: {
               ...electronBuild,
               outDir: 'dist-electron/main',

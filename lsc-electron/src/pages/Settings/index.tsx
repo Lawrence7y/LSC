@@ -14,6 +14,7 @@ import {
   UserOutlined,
   KeyOutlined,
   InfoCircleOutlined,
+  MessageOutlined,
   FileTextOutlined,
   DragOutlined,
 } from '@ant-design/icons'
@@ -25,11 +26,13 @@ import { useI18n, LOCALES, type I18nT } from '@/i18n'
 import { RecordSettings, AppSettings, PipIndexPreset } from '@/types'
 import { EXPORT_PRESETS } from '@/services/exportPresets'
 import { encoderId, encoderStatus, recordingEncoderOptions } from '@/utils/encoderStatus'
+import { consumePendingSettingsSection, OPEN_SETTINGS_SECTION_EVENT } from '@/services/supportUiBus'
 import { SettingsSection } from './SettingsSection'
 import { SettingsRow } from './SettingsRow'
 import { ToggleSwitch } from './ToggleSwitch'
 import { DepStatus } from './DepStatus'
 import { PlatformSelfCheck } from './PlatformSelfCheck'
+import AboutSupportRows, { HelpFeedbackSection } from './AboutSupportRows'
 import {
   CookieStatusLine,
   cookieStatusFrom,
@@ -52,6 +55,7 @@ function getSections(t: I18nT): { id: string; label: string; icon?: ReactNode }[
     { id: 'account', label: t('平台凭证 Cookie'), icon: <UserOutlined /> },
     { id: 'shortcuts', label: t('快捷键与鼠标操作'), icon: <KeyOutlined /> },
     { id: 'about', label: t('关于与更新'), icon: <InfoCircleOutlined /> },
+    { id: 'help', label: t('帮助与反馈'), icon: <MessageOutlined /> },
     { id: 'logs', label: t('运行日志'), icon: <FileTextOutlined /> },
   ]
 }
@@ -115,13 +119,6 @@ export default function Settings() {
   const depCheckTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const [appVersion, setAppVersion] = useState('')
-  const [updateStatus, setUpdateStatus] = useState<{
-    type: 'checking' | 'available' | 'not-available' | 'error'
-    version?: string
-    message?: string
-    releaseUrl?: string
-    releaseNotes?: string
-  } | null>(null)
   const [twitchCookieText, setTwitchCookieText] = useState('')
   const [twitchCookieStatus, setTwitchCookieStatus] = useState<CookieStatus | null>(null)
   const [savingTwitchCookie, setSavingTwitchCookie] = useState(false)
@@ -138,7 +135,8 @@ export default function Settings() {
   const [huyaCookieStatus, setHuyaCookieStatus] = useState<CookieStatus | null>(null)
   const [savingHuyaCookie, setSavingHuyaCookie] = useState(false)
   const [detectedJianyingDir, setDetectedJianyingDir] = useState('')
-  const [activeSection, setActiveSection] = useState('general')
+  const initialPendingSectionRef = useRef<'about' | 'help' | null>(consumePendingSettingsSection())
+  const [activeSection, setActiveSection] = useState<string>(initialPendingSectionRef.current || 'general')
   const [exportingDiag, setExportingDiag] = useState(false)
   // 依赖安装镜像（主进程持久化，不在 settings.json 里）
   const [pipIndex, setPipIndex] = useState<PipIndexPreset>('')
@@ -148,11 +146,75 @@ export default function Settings() {
 
   useEffect(() => {
     window.electronAPI?.getAppVersion().then((v: string) => setAppVersion(v)).catch((e: unknown) => console.error('[Settings] getAppVersion failed:', e))
-    window.electronAPI?.onUpdateStatus((status: any) => {
-      setUpdateStatus(status)
-    })
+  }, [])
+
+  // 定位到 about / help：直接滚动真实滚动容器 .settings-main 自身（不使用其父元素，也不依赖 scrollIntoView 跨容器猜测）
+  useEffect(() => {
+    let disposed = false
+    const timers: ReturnType<typeof setTimeout>[] = []
+
+    const getScroller = (id: string): HTMLElement | null => {
+      const el = document.getElementById(id)
+      // 只取 section 所在的 .settings-main 自身
+      const fromEl = el?.closest('.settings-main') as HTMLElement | null
+      if (fromEl) return fromEl
+      return document.querySelector('.settings-main') as HTMLElement | null
+    }
+
+    const scrollNow = (id: string): boolean => {
+      if (disposed) return false
+      const el = document.getElementById(id)
+      const scroller = getScroller(id)
+      if (!el || !scroller) return false
+      // 计算目标 section 相对 .settings-main 可视顶部的偏移，直接设置 scrollTop（兼容 happy-dom 与 Electron）
+      const offset = el.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop - 8
+      const targetTop = Math.max(0, Math.round(offset))
+      try {
+        scroller.scrollTo({ top: targetTop, behavior: 'auto' })
+      } catch {
+        // ignore unsupported options
+      }
+      // 某些环境 scrollTo 未同步改变 scrollTop，兜底直接赋值确保生效
+      if (Math.abs(scroller.scrollTop - targetTop) > 1) scroller.scrollTop = targetTop
+      return true
+    }
+
+    const focusSection = (id: string) => {
+      if (!id || disposed) return
+      setActiveSection(id)
+      // 清理上一轮未完成的定位 timer，避免遗留 timer 把新位置拉回旧位置
+      for (const timer of timers.splice(0)) clearTimeout(timer)
+      const schedule = (delay: number) => {
+        const t = setTimeout(() => {
+          const idx = timers.indexOf(t)
+          if (idx >= 0) timers.splice(idx, 1)
+          scrollNow(id)
+        }, delay)
+        timers.push(t)
+      }
+      // 首次挂载时 Modal 可能仍在做 zoom 动画（transform scale），布局矩形为缩放后的值；
+      // 在 0ms 立即设置一次，再在动画中段与结束后（无遗留 timer 泄漏）按实际几何校正。
+      scrollNow(id)
+      schedule(120)
+      schedule(360)
+    }
+
+    const initial = initialPendingSectionRef.current || consumePendingSettingsSection()
+    initialPendingSectionRef.current = null
+    if (initial) focusSection(initial)
+
+    const onOpenSection = (e: Event) => {
+      const id = (e as CustomEvent<{ sectionId?: string }>).detail?.sectionId
+      if (id === 'about' || id === 'help') {
+        consumePendingSettingsSection()
+        focusSection(id)
+      }
+    }
+    window.addEventListener(OPEN_SETTINGS_SECTION_EVENT, onOpenSection)
     return () => {
-      window.electronAPI?.removeUpdateStatusListeners()
+      disposed = true
+      for (const timer of timers.splice(0)) clearTimeout(timer)
+      window.removeEventListener(OPEN_SETTINGS_SECTION_EVENT, onOpenSection)
     }
   }, [])
 
@@ -417,23 +479,6 @@ export default function Settings() {
     handleRecordChange('jianying_draft_dir', '')
     send('get_jianying_draft_dir', {})
     message.success(t('已恢复自动探测剪映草稿目录'))
-  }
-
-  const handleCheckUpdate = async () => {
-    setUpdateStatus(null)
-    const result = await window.electronAPI?.checkForUpdate()
-    if (result && !result.success) {
-      message.error(t('检查更新失败: {error}', { error: result.error ?? '' }))
-    }
-  }
-
-  const handleDownloadUpdate = async () => {
-    const result = await window.electronAPI?.downloadUpdate()
-    if (result && !result.success) {
-      message.error(t('打开下载页失败: {error}', { error: result.error ?? '' }))
-    } else {
-      message.info(t('已在浏览器中打开 GitHub Release 下载页'))
-    }
   }
 
   const handleExportDiagnosticPack = async () => {
@@ -1272,7 +1317,7 @@ export default function Settings() {
           <SettingsSection
             id="about"
             title={t('关于与更新')}
-            description={t('客户端版本信息与自动更新检查')}
+            description={t('客户端版本信息、安装渠道与更新提醒偏好')}
           >
             <SettingsRow
               label={t('当前版本')}
@@ -1280,55 +1325,7 @@ export default function Settings() {
             >
               <span style={{ fontSize: 13, color: 'var(--text-secondary)', fontFamily: 'var(--font-mono)' }}>v{appVersion || '1.0.0'}</span>
             </SettingsRow>
-            <SettingsRow label={t('在线更新')}>
-              <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 6 }}>
-                <>
-                    {updateStatus?.type === 'checking' && (
-                      <span style={{ fontSize: 12, color: 'var(--text-tertiary)' }}>{t('正在检查更新...')}</span>
-                    )}
-                    {updateStatus?.type === 'not-available' && (
-                      <span style={{ fontSize: 12, color: 'var(--state-success)' }}>
-                        {t('✓ 已是最新版本 v{version}', { version: updateStatus.version ?? '' })}
-                      </span>
-                    )}
-                    {updateStatus?.type === 'available' && (
-                      <>
-                        <span style={{ fontSize: 12, color: 'var(--brand-400)', fontWeight: 500 }}>
-                          {t('发现新版本 v{version}', { version: updateStatus.version ?? '' })}
-                        </span>
-                        {updateStatus.releaseNotes && (
-                          <span style={{
-                            fontSize: 11,
-                            color: 'var(--text-tertiary)',
-                            maxWidth: 220,
-                            whiteSpace: 'pre-wrap',
-                            wordBreak: 'break-word',
-                            lineHeight: 1.5,
-                          }}>
-                            {String(updateStatus.releaseNotes).slice(0, 120)}{String(updateStatus.releaseNotes).length > 120 ? '...' : ''}
-                          </span>
-                        )}
-                        <Button
-                          type="primary"
-                          size="small"
-                          icon={<DownloadOutlined />}
-                          onClick={() => { void handleDownloadUpdate() }}
-                        >
-                          {t('前往下载')}
-                        </Button>
-                      </>
-                    )}
-                    {updateStatus?.type === 'error' && (
-                      <span style={{ fontSize: 12, color: 'var(--state-error)' }}>
-                        {updateStatus.message || t('更新失败')}
-                      </span>
-                    )}
-                    <Button onClick={() => { void handleCheckUpdate() }} loading={updateStatus?.type === 'checking'}>
-                      {t('检查更新')}
-                    </Button>
-                </>
-              </div>
-            </SettingsRow>
+            <AboutSupportRows />
             <SettingsRow label={t('新手引导')} description={t('重新查看首次使用指引')}>
               <Button size="small" onClick={handleOpenOnboarding}>
                 {t('查看新手引导')}
@@ -1344,6 +1341,14 @@ export default function Settings() {
                 {t('导出诊断包')}
               </Button>
             </SettingsRow>
+          </SettingsSection>
+
+          <SettingsSection
+            id="help"
+            title={t('帮助与反馈')}
+            description={t('提交问题与建议、跟踪我的反馈处理进度')}
+          >
+            <HelpFeedbackSection />
           </SettingsSection>
 
           <SettingsSection

@@ -15,6 +15,13 @@ import SystemMonitor from './SystemMonitor'
 import { PillNotification } from './PillNotification'
 import { islandManager, type IslandToastItem } from '@/services/notificationBridge'
 import Settings from '@/pages/Settings'
+import FeedbackModal from '@/components/Support/FeedbackModal'
+import {
+  VersionBadgeWithPopover,
+  FeedbackHeaderButton,
+  UpdateSupportController,
+} from '@/components/Support/UpdateCenter'
+import { OPEN_SETTINGS_SECTION_EVENT } from '@/services/supportUiBus'
 
 const { Content } = Layout
 
@@ -44,6 +51,17 @@ export default function MainLayout() {
       setActiveToast(item && item.phase !== 'exiting' ? item : null)
     })
   }, [])
+
+  // 跨组件请求打开设置弹窗：打开 Modal 并把目标 section 交给 Settings 挂载后消费定位
+  useEffect(() => {
+    const onOpenSection = (e: Event) => {
+      const sectionId = (e as CustomEvent<{ sectionId?: string }>).detail?.sectionId
+      if (sectionId === 'help' || sectionId === 'about') setSettingsDrawerOpen(true)
+    }
+    window.addEventListener(OPEN_SETTINGS_SECTION_EVENT, onOpenSection)
+    return () => window.removeEventListener(OPEN_SETTINGS_SECTION_EVENT, onOpenSection)
+  }, [setSettingsDrawerOpen])
+
   const themeTransitionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   const connectionLabels: Record<ConnectionStatus, string> = {
@@ -132,8 +150,8 @@ export default function MainLayout() {
           userSelect: 'none',
         }}
       >
-        {/* 左侧：Logo 与产品名 */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
+        {/* 左侧：Logo、产品名与小版本标签 */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 9, flexShrink: 0, whiteSpace: 'nowrap' }}>
           <img
             src="./assets/icon.png"
             alt="LSC Logo"
@@ -145,7 +163,7 @@ export default function MainLayout() {
               flexShrink: 0,
             }}
           />
-          <div style={{ display: 'flex', alignItems: 'baseline', gap: 6 }}>
+          <div style={{ display: 'flex', alignItems: 'baseline', gap: 6, whiteSpace: 'nowrap' }}>
             <span
               style={{
                 fontSize: 14,
@@ -168,10 +186,11 @@ export default function MainLayout() {
               Live Stream Clipper
             </span>
           </div>
+          <VersionBadgeWithPopover />
         </div>
 
         {/* 中间：集群连接状态与系统负载胶囊（下方挂载灵动通知） */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, whiteSpace: 'nowrap' }}>
           <div style={{ position: 'relative', display: 'inline-flex' }}>
             <div
               style={{
@@ -241,8 +260,9 @@ export default function MainLayout() {
           )}
         </div>
 
-        {/* 右侧：双主题切换与设置 */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+        {/* 右侧：反馈、双主题切换与设置 */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0, whiteSpace: 'nowrap' }}>
+          <FeedbackHeaderButton />
           <Tooltip title={appSettings.theme === 'dark' ? t('切换为浅色模式（青+白）') : t('切换为暗色模式（青+黑）')}>
             <Button
               type="text"
@@ -326,6 +346,10 @@ export default function MainLayout() {
       >
         <Outlet />
       </Content>
+
+      {/* 全局反馈弹窗与更新提醒调度（不遮挡工作台，默认不挤占灵动岛业务通知） */}
+      <FeedbackModal />
+      <UpdateSupportController />
 
       {/* 设置模态窗 — 宽幅双栏，舒展不挤压 */}
       <Modal
