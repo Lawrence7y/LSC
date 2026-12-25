@@ -257,8 +257,8 @@ def test_live_first_window_does_not_advance_cursor_and_resets_ocr_state() -> Non
     assert src.count("_reset_ocr_runtime_for_noncontiguous_window(") >= 3, (
         "helper 定义 + 插队窗 + 回填窗三处调用"
     )
-    # 收尾/停止补扫路径必须保留它们自己的重置与定向窗口（不得被本策略改写）
-    assert "_rs['last_processed_ts'] = _fin_start" in src
+    # 收尾/停止补扫路径必须保留它们自己的整理/重置与定向窗口（不得被本策略改写）
+    assert "_prepare_ocr_runtime_for_finalize_tail(" in src
     assert "_STOP_TAIL_WINDOW_CAP_SEC" in src
 
 
