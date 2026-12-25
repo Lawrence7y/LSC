@@ -210,7 +210,8 @@ def node_binary() -> str:
 @pytest.fixture(scope="session")
 def compiled_electron(tmp_path_factory: pytest.TempPathFactory, node_binary: str) -> Path:
     tsc = ELECTRON_DIR / "node_modules" / "typescript" / "bin" / "tsc"
-    assert tsc.exists(), "缺少 lsc-electron/node_modules/typescript"
+    if not tsc.exists():
+        pytest.skip("lsc-electron/node_modules/typescript 未安装；CI 由 electron-typecheck job 执行")
     out_dir = tmp_path_factory.mktemp("support-build")
     result = subprocess.run(
         [node_binary, str(tsc), "-p", "tsconfig.electron.json", "--outDir", str(out_dir)],
@@ -245,6 +246,8 @@ def test_desktop_support_bridge_behavior(compiled_electron: Path, node_binary: s
 
 def test_electron_typecheck_no_emit(node_binary: str) -> None:
     tsc = ELECTRON_DIR / "node_modules" / "typescript" / "bin" / "tsc"
+    if not tsc.exists():
+        pytest.skip("lsc-electron/node_modules/typescript 未安装；CI 由 electron-typecheck job 执行")
     result = subprocess.run(
         [node_binary, str(tsc), "-p", "tsconfig.electron.json", "--noEmit"],
         cwd=str(ELECTRON_DIR),

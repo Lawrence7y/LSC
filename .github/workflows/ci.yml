@@ -133,6 +133,12 @@ jobs:
         working-directory: lsc-electron
         run: npx tsc --noEmit --project tsconfig.electron.json
 
+      - name: Run desktop support bridge tests
+        run: |
+          mkdir -p /tmp/support-build
+          node lsc-electron/node_modules/typescript/bin/tsc -p lsc-electron/tsconfig.electron.json --outDir /tmp/support-build
+          SUPPORT_BUILD_DIR=/tmp/support-build node tests/support_desktop_bridge.cjs
+
   test:
     runs-on: ${{ matrix.os }}
     strategy:
