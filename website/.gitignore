@@ -1,0 +1,4 @@
+# 160 MiB 原片不入 Git 仓库（超过 GitHub 100 MiB 单文件限制），页面通过 GitHub Releases 加载
+assets/LSC-Four-Views-1080p60.mp4
+# 未在页面引用的旧版备份素材
+v1-originals/

@@ -1,0 +1,670 @@
+@keyframes driftCursor {
+  0%,
+  100% {
+    left: 26%;
+  }
+  65% {
+    left: 78%;
+  }
+}
+@keyframes orbitLight {
+  0%,
+  100% {
+    opacity: 0.4;
+    scale: 0.75;
+  }
+  50% {
+    opacity: 1;
+    scale: 1.14;
+  }
+}
+@keyframes matchPulse {
+  0% {
+    box-shadow: 0 0 0 1px #54b0af;
+  }
+  100% {
+    box-shadow: 0 0 0 18px #54b0af00;
+  }
+}
+@keyframes scanDesk {
+  0% {
+    transform: translateY(-100%);
+    opacity: 0;
+  }
+  12% {
+    opacity: 1;
+  }
+  90% {
+    opacity: 1;
+  }
+  100% {
+    transform: none;
+    opacity: 0;
+  }
+}
+@keyframes inRange {
+  0% {
+    clip-path: inset(0 100% 0 0);
+  }
+  100% {
+    clip-path: inset(0 0 0 0);
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .intro.visible .edit-cursor {
+    animation: driftCursor 6s infinite var(--ease);
+  }
+  .intro.visible .light-orbit span {
+    animation: orbitLight 3.4s ease-in-out infinite;
+  }
+  .intro.visible .light-orbit span:nth-child(2) {
+    animation-delay: -1.2s;
+  }
+  .intro.visible .light-orbit span:nth-child(3) {
+    animation-delay: -2.1s;
+  }
+  .art .back {
+    translate: calc(var(--pass, 0) * 10%) calc(var(--pass, 0) * -15%);
+    rotate: calc(var(--pass, 0) * 9deg);
+  }
+  .art .middle {
+    translate: calc(var(--pass, 0) * 5%) calc(var(--pass, 0) * -6%);
+  }
+  .art .front {
+    translate: calc(var(--pass, 0) * -7%) calc(var(--pass, 0) * 10%);
+    rotate: calc(var(--pass, 0) * 5deg);
+  }
+  .art .glass-edit {
+    translate: calc(var(--pass, 0) * -12%) calc(var(--pass, 0) * 34%);
+  }
+  .console {
+    transform: perspective(1200px) rotateY(calc(-14deg * var(--fold, 0)))
+      rotateZ(calc(-5deg * var(--fold, 0))) translateY(calc(var(--fold, 0) * -8%))
+      scale(calc(1 - 0.21 * var(--fold, 0)));
+    transform-origin: 50% 65%;
+  }
+  .console.synced figure {
+    animation: matchPulse 0.85s var(--ease);
+  }
+  .console.synced figcaption b {
+    background: #93ead8;
+  }
+  .scanning .scanner {
+    animation: scanDesk 1s ease-in-out 3;
+  }
+  .scanning .audit span:nth-child(2) {
+    animation: inRange 1.4s 1.5s var(--ease) backwards;
+  }
+  .scanning .ocr-output i .laser {
+    animation: scan 1s ease 3;
+  }
+  .desk.visible figcaption b {
+    animation: blink 1.8s infinite;
+  }
+  .editor.visible .make-draft .launch {
+    animation: shoot 0.82s ease 2;
+  }
+  .drafting .result-tracks span {
+    animation: inRange 0.72s var(--ease);
+  }
+  .result-tracks button:hover span {
+    filter: brightness(1.18);
+  }
+  .volume-btn:is(:hover, :focus-visible) svg,
+  .play-cut:is(:hover, :focus-visible) svg,
+  .playback:is(:hover, :focus-visible) svg {
+    transform: scale(1.18);
+  }
+  .replay-scan:is(:hover, :focus-visible) svg {
+    transform: rotate(-180deg);
+  }
+}
+@media (max-width: 1120px) {
+  .watch small {
+    display: none;
+  }
+  .story {
+    --rail: 62px;
+  }
+  .story-copy p {
+    font-size: 15px;
+  }
+  .sequence,
+  .edit-story {
+    column-gap: 4%;
+    grid-template-columns: minmax(0, 37fr) minmax(0, 59fr);
+  }
+  .desk,
+  .edit-desk {
+    --board-h: calc(31vw + 100px);
+  }
+  .edit-desk {
+    --board-h: calc(23vw + 322px);
+  }
+  .chapters {
+    gap: 3.2vw;
+  }
+  .chapters a {
+    gap: 7px;
+    font-size: 14px;
+  }
+  .chapters i {
+    width: 32px;
+    height: 32px;
+    padding: 7px;
+  }
+  .console {
+    padding-inline: 10px;
+  }
+  .console-bar,
+  .transport {
+    height: 47px;
+  }
+  .console-bar {
+    gap: 9px;
+    font-size: 13px;
+  }
+  .transport {
+    gap: 7px;
+  }
+  .audio-row {
+    height: 35px;
+    font-size: 12px;
+  }
+  .waveform svg {
+    height: 29px;
+  }
+  .scan-grid {
+    grid-template-columns: minmax(0, 54fr) minmax(0, 40fr);
+    gap: 6%;
+  }
+  .ocr-output {
+    font-size: 13px;
+    padding: 10px 14px;
+    gap: 12px;
+    top: -20px;
+  }
+  .audit {
+    font-size: 12px;
+    width: 94%;
+    left: 3%;
+    padding: 8px;
+    bottom: -23px;
+  }
+  .audit span {
+    padding: 7px 0;
+  }
+  .editor-body {
+    padding: 0 3px 3px;
+  }
+  .editor {
+    padding: 10px;
+  }
+  .output-switch {
+    gap: 4px;
+  }
+  .output-switch button {
+    font-size: 13px;
+  }
+  .result-tracks button {
+    font-size: 11px;
+  }
+  .drafting .result-tracks button {
+    grid-template-columns: 15% 1fr;
+  }
+  .drafting .result-tracks button:before {
+    left: calc(15% + 10px);
+  }
+}
+@media (min-width: 781px) and (max-height: 765px) {
+  .edit-desk {
+    width: min(100%, max(460px, calc((100svh - var(--bar) - var(--rail) - 265px) * 2.3)));
+    --board-h: calc(100svh - var(--bar) - var(--rail) - 50px);
+  }
+  .editor .cut-preview {
+    aspect-ratio: 2.7;
+  }
+  .editor .result-tracks span {
+    max-height: 41px;
+  }
+  .editor-state {
+    margin-top: 5px;
+  }
+  .desk,
+  .edit-desk {
+    margin-block: 0;
+  }
+  .desk {
+    width: min(100%, max(480px, calc((100svh - var(--bar) - var(--rail) - 150px) * 1.74)));
+    justify-self: center;
+  }
+}
+@media (min-width: 781px) and (max-height: 670px) {
+  .chapters {
+    position: relative;
+    top: 0;
+  }
+  .story {
+    --rail: 0px;
+  }
+  .chapters {
+    height: 55px;
+  }
+  .desk,
+  .edit-desk {
+    top: calc(var(--bar) + 5px);
+  }
+}
+@media (max-width: 960px) {
+  .console-bar .demo-label {
+    display: none;
+  }
+  .console-bar {
+    gap: 5px;
+  }
+  .layout-btn {
+    font-size: 12px;
+  }
+  .story-copy h3 {
+    font-size: clamp(25px, 3.4vw, 33px);
+  }
+  .story-copy p {
+    font-size: 15px;
+    line-height: 1.8;
+    margin-top: 16px;
+  }
+  .sync-actions {
+    gap: 12px;
+  }
+  .story-copy .button {
+    font-size: 14px;
+    min-height: 44px;
+    padding-inline: 15px;
+  }
+  .scan-state {
+    margin-left: 10px;
+    font-size: 12px;
+  }
+  .film-chapters button {
+    padding-inline: 6px;
+  }
+  .result-tracks {
+    gap: 7px;
+  }
+  .editor .output-switch output {
+    font-size: 12px;
+  }
+  .editor .output-switch button {
+    padding: 6px 8px;
+  }
+  .light-orbit {
+    width: 73vw;
+    left: 72%;
+  }
+  .edit-desk {
+    --board-h: calc(23vw + 310px);
+  }
+}
+@media (max-width: 780px) {
+  .story {
+    --rail: 64px;
+    padding: 22px 0 38px;
+  }
+  .story-title h2 {
+    font-size: clamp(29px, 6.5vw, 40px);
+  }
+  .story-title {
+    margin-bottom: 26px;
+  }
+  .story-title p {
+    font-size: clamp(12px, 2.3vw, 14px);
+    letter-spacing: 0;
+    margin: 13px auto 0;
+    text-wrap: balance;
+  }
+  .light-orbit {
+    left: 50%;
+    width: 120%;
+    top: 76%;
+  }
+  .intro .orb-b {
+    left: 1.5%;
+  }
+  .intro .glass-edit {
+    left: 7%;
+  }
+  .chapters {
+    gap: 0;
+    justify-content: space-evenly;
+  }
+  .chapters a {
+    flex-direction: column;
+    justify-content: center;
+    gap: 4px;
+    font-size: 12px;
+    padding: 0 4px;
+  }
+  .chapters i {
+    width: 27px;
+    height: 27px;
+    padding: 5px;
+    border-radius: 9px;
+  }
+  .chapters a::after {
+    height: 2px;
+    bottom: 1px;
+  }
+  .sequence,
+  .edit-story,
+  .scan-grid {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    padding: 0 0 45px;
+  }
+  .sequence article,
+  .edit-story article {
+    min-height: 0;
+    padding: 37px 0 25px;
+  }
+  .story-copy br {
+    display: none;
+  }
+  .story-copy h3 {
+    font-size: clamp(22px, 4.8vw, 30px);
+  }
+  .story-copy p {
+    max-width: none;
+    font-size: 14px;
+    line-height: 1.82;
+    margin-top: 12px;
+  }
+  .story-copy button {
+    margin-top: 16px;
+  }
+  .story-copy .inline {
+    font-size: 14px;
+  }
+  .desk,
+  .edit-desk {
+    position: relative;
+    top: 0;
+    margin: 0;
+    width: 100%;
+  }
+  .desk {
+    z-index: 2;
+  }
+  .console {
+    border-radius: 16px;
+    padding-inline: 9px;
+  }
+  .console-bar,
+  .transport {
+    height: 43px;
+    font-size: 12px;
+  }
+  .console-bar > span i {
+    width: 19px;
+    height: 19px;
+  }
+  .layout-btn {
+    font-size: 11px;
+    padding: 5px 7px;
+  }
+  .screens figcaption {
+    font-size: 11px;
+    gap: 4px;
+  }
+  .screens {
+    gap: 6px;
+  }
+  .screens figure {
+    border-radius: 7px;
+  }
+  .screens figcaption b {
+    width: 5px;
+    height: 5px;
+  }
+  .transport button {
+    width: 27px;
+    height: 34px;
+  }
+  .transport {
+    padding: 0;
+    gap: 6px;
+  }
+  .audio-board {
+    margin-top: 12px;
+  }
+  .audio-row {
+    height: 31px;
+  }
+  .waveform svg {
+    height: 25px;
+  }
+  .sync-actions {
+    margin-top: 14px;
+  }
+  .sync-actions button {
+    margin-top: 0;
+  }
+  .sequence #sync {
+    scroll-margin-top: calc(var(--rail) + min(51vw, 336px) + 94px);
+    padding-top: 24px;
+  }
+  .scan-scene {
+    padding: 51px 0 67px;
+  }
+  .scan-grid {
+    padding: 0;
+    gap: 48px;
+  }
+  .scan-grid .story-copy {
+    order: -1;
+  }
+  .ocr-output {
+    gap: 10px;
+    padding: 9px 12px;
+    font-size: 12px;
+    border-radius: 11px;
+  }
+  .ocr-output i {
+    width: 19px;
+    height: 19px;
+  }
+  .scan-frame {
+    border-radius: 14px;
+  }
+  .audit {
+    font-size: 11px;
+    bottom: -20px;
+  }
+  .audit span {
+    padding-block: 5px;
+  }
+  .edit-story {
+    padding-top: 10px;
+    padding-bottom: 0;
+  }
+  .edit-desk {
+    scroll-margin: calc(var(--rail) + 5px) 0 5px;
+  }
+  .editor {
+    border-radius: 16px;
+  }
+  .cut-preview {
+    aspect-ratio: 2.06;
+    border-radius: 10px;
+  }
+  .play-cut {
+    width: 43px;
+    height: 43px;
+  }
+  .play-cut i {
+    width: 17px;
+    height: 17px;
+  }
+  .cut-source {
+    font-size: 11px;
+    top: 7px;
+    left: 7px;
+  }
+  .cut-audio {
+    width: 31px;
+    height: 31px;
+    font-size: 14px;
+    bottom: 7px;
+    right: 7px;
+  }
+  .range-wrap {
+    --film: 46px;
+    --knob: 25px;
+    margin: 28px 11px 13px;
+  }
+  .trim-info,
+  .trim-info output {
+    font-size: 13px;
+  }
+  .result-tracks span {
+    height: 47px;
+  }
+  .result-tracks button {
+    font-size: 11px;
+  }
+  .result-tracks {
+    gap: 8px;
+  }
+  .editor-state {
+    font-size: 11px;
+  }
+  .drafting .result-tracks button {
+    grid-template-columns: 18% 1fr;
+  }
+  .drafting .result-tracks button::before {
+    left: calc(18% + 10px);
+  }
+  .edit-story #export {
+    min-height: 0;
+    scroll-margin-top: calc(var(--rail) + 234px);
+  }
+  .story .specs {
+    margin-bottom: 0;
+  }
+  .film-chapters {
+    gap: 1px;
+    padding: 9px 9px 0;
+  }
+  .film-chapters button {
+    font-size: 10px;
+    flex: 1;
+    padding: 6px 0 5px;
+  }
+  .film-chapters span {
+    display: block;
+    font-size: 12px;
+  }
+  .demo-caption {
+    padding: 10px 14px;
+    font-size: 12px;
+    gap: 9px;
+  }
+}
+@media (max-width: 780px) and (min-height: 750px) {
+  .desk {
+    position: sticky;
+    top: calc(var(--bar) + var(--rail) + 4px);
+  }
+  .desk::before {
+    inset: -5px -4%;
+    background: linear-gradient(#f8fbfc, #f3fafc 88%, transparent);
+    border-radius: 0;
+  }
+  .desk .console {
+    box-shadow: 0 12px 35px -15px #365b7629;
+  }
+}
+@media (max-width: 390px) {
+  .chapters a {
+    font-size: 11px;
+  }
+  .story-title p {
+    max-width: 24em;
+  }
+  .editor .output-switch button {
+    padding-inline: 4px;
+    font-size: 12px;
+  }
+  .output-switch button {
+    gap: 4px;
+  }
+  .editor .output-switch output {
+    font-size: 11px;
+  }
+  .story-copy h3 {
+    font-size: 21px;
+  }
+  .story-copy p {
+    font-size: 14px;
+  }
+  .result-tracks button {
+    font-size: 10px;
+  }
+  .result-tracks {
+    gap: 6px;
+  }
+  .scan-state {
+    font-size: 11px;
+  }
+  .screens figcaption {
+    font-size: 10px;
+  }
+  .transport {
+    font-size: 11px;
+    gap: 4px;
+  }
+  .ocr-output {
+    gap: 7px;
+  }
+}
+@media (max-width: 375px) and (max-height: 750px) {
+  .sequence #sync {
+    scroll-margin-top: calc(var(--rail) + 221px);
+  }
+  .sequence #sync p {
+    line-height: 1.65;
+  }
+  .sequence #sync .audio-row {
+    height: 28px;
+  }
+  .sequence #sync .waveform svg {
+    height: 22px;
+  }
+}
+@media (max-height: 530px) and (orientation: landscape) {
+  .chapters {
+    position: static;
+  }
+  .desk,
+  .edit-desk {
+    position: relative;
+    top: 0;
+    align-self: center;
+  }
+  dialog:not(.large) {
+    width: min(96vw, calc((95dvh - 55px) * 1.77778));
+  }
+  .viewer-top {
+    padding: 3px 8px 3px 15px;
+  }
+  .viewer-top h2 {
+    font-size: 14px;
+  }
+  .film-chapters,
+  .demo-caption {
+    display: none;
+  }
+  #original {
+    max-height: calc(92dvh - 50px);
+  }
+}

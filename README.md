@@ -16,13 +16,14 @@
 [![Core Guard](https://github.com/Lawrence7y/LSC/actions/workflows/core-guard.yml/badge.svg)](https://github.com/Lawrence7y/LSC/actions/workflows/core-guard.yml)
 [![Microsoft Store](https://img.shields.io/badge/Microsoft%20Store-5.0★%20·%20153%20Installs-0078D4?style=flat-square&logo=microsoft&logoColor=white)](https://apps.microsoft.com/detail/9NQWM5KPRWF1)
 [![Version](https://img.shields.io/badge/Version-v1.6.1-31B3AE?style=flat-square)](https://github.com/Lawrence7y/LSC/releases/latest)
+[![Website](https://img.shields.io/badge/Website-%E4%BA%A7%E5%93%81%E5%AE%98%E7%BD%91-31B3AE?style=flat-square&logo=github&logoColor=white)](https://lawrence7y.github.io/LSC/)
 [![Platform](https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-0078D4?style=flat-square&logo=windows11&logoColor=white)](#-系统要求)
 [![Frontend](https://img.shields.io/badge/Frontend-Electron%20%2B%20React%20%2B%20TS-61DAFB?style=flat-square&logo=electron&logoColor=white)](#-技术架构)
 [![Backend](https://img.shields.io/badge/Backend-Python%20%2B%20FFmpeg-3776AB?style=flat-square&logo=python&logoColor=white)](#-技术架构)
 [![License](https://img.shields.io/badge/License-GPL%20v2-3B82F6?style=flat-square)](#-隐私与许可)
 [![Stars](https://img.shields.io/github/stars/Lawrence7y/LSC?style=flat-square&color=f5c518)](https://github.com/Lawrence7y/LSC/stargazers)
 
-[**从 Microsoft Store 安装**](https://apps.microsoft.com/detail/9NQWM5KPRWF1) · [下载离线安装包](https://github.com/Lawrence7y/LSC/releases/latest) · [产品取舍](#为什么这样设计产品取舍与分发验证) · [操作指南](#-使用指南) · [隐私说明](./PRIVACY.md)
+[**产品官网**](https://lawrence7y.github.io/LSC/) · [**从 Microsoft Store 安装**](https://apps.microsoft.com/detail/9NQWM5KPRWF1) · [下载离线安装包](https://github.com/Lawrence7y/LSC/releases/latest) · [产品取舍](#为什么这样设计产品取舍与分发验证) · [操作指南](#-使用指南) · [隐私说明](./PRIVACY.md)
 
 </div>
 

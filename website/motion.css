@@ -1,0 +1,525 @@
+/* The board clap, blades, audio meters and scan each have a separate motion. */
+[data-icon] svg,
+[data-icon] svg * {
+  transform-origin: center;
+  transform-box: fill-box;
+}
+[data-icon] svg {
+  transition: transform 0.36s var(--ease);
+}
+[data-icon] .lid {
+  transform-origin: 7% 85%;
+}
+[data-icon] .blade {
+  transform-origin: 12px 12px;
+  transform-box: view-box;
+}
+[data-icon] .vertical,
+[data-icon='menu'] path {
+  transition: transform 0.35s var(--ease);
+}
+[open] .vertical {
+  transform: rotate(90deg);
+}
+[aria-expanded='true'] [data-icon='menu'] path:first-child {
+  transform: translateY(4px) rotate(45deg);
+}
+[aria-expanded='true'] [data-icon='menu'] path:last-child {
+  transform: translateY(-4px) rotate(-45deg);
+}
+@keyframes clap {
+  0%,
+  100% {
+    transform: rotate(0);
+  }
+  36% {
+    transform: rotate(-24deg);
+  }
+  68% {
+    transform: rotate(6deg);
+  }
+  84% {
+    transform: rotate(-5deg);
+  }
+}
+@keyframes roll {
+  0%,
+  100% {
+    transform: rotate(0);
+  }
+  32% {
+    transform: rotate(-15deg);
+  }
+  64% {
+    transform: rotate(9deg);
+  }
+}
+@keyframes spin-in {
+  0% {
+    transform: scale(0.75) rotate(-20deg);
+    opacity: 0.58;
+  }
+  70% {
+    transform: scale(1.12) rotate(5deg);
+  }
+  100% {
+    transform: none;
+    opacity: 1;
+  }
+}
+@keyframes slide {
+  0%,
+  100% {
+    transform: translateX(0);
+  }
+  53% {
+    transform: translateX(2px) scale(1.11);
+  }
+}
+@keyframes pressure {
+  0%,
+  100% {
+    transform: scale(1);
+  }
+  52% {
+    transform: scale(0.65);
+    opacity: 0.65;
+  }
+}
+@keyframes drop {
+  0%,
+  100% {
+    transform: none;
+  }
+  30% {
+    transform: translateY(-3.5px);
+  }
+  62% {
+    transform: translateY(2px);
+  }
+}
+@keyframes shoot {
+  0%,
+  100% {
+    transform: none;
+  }
+  40% {
+    transform: translateY(-5px);
+    opacity: 0.35;
+  }
+  43% {
+    transform: translateY(3px);
+    opacity: 0;
+  }
+}
+@keyframes scan {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  25% {
+    transform: translateY(-7px);
+  }
+  75% {
+    transform: translateY(7px);
+  }
+}
+@keyframes snip-a {
+  0%,
+  100% {
+    transform: rotate(0);
+  }
+  50% {
+    transform: rotate(32deg);
+  }
+}
+@keyframes snip-b {
+  0%,
+  100% {
+    transform: rotate(0);
+  }
+  50% {
+    transform: rotate(-32deg);
+  }
+}
+@keyframes meter {
+  0%,
+  100% {
+    transform: scaleY(1);
+  }
+  30% {
+    transform: scaleY(0.44);
+  }
+  62% {
+    transform: scaleY(1.16);
+  }
+  84% {
+    transform: scaleY(0.72);
+  }
+}
+@keyframes hinge {
+  45% {
+    transform: translateY(2px) skewX(-13deg) scaleY(0.66);
+  }
+}
+@keyframes shift {
+  50% {
+    transform: scaleX(0.7);
+  }
+}
+@keyframes orbit {
+  0% {
+    stroke-dasharray: 0 64;
+    transform: rotate(-90deg);
+  }
+  100% {
+    stroke-dasharray: 64 0;
+    transform: rotate(270deg);
+  }
+}
+@keyframes highlight {
+  from {
+    background-position: 94% 0;
+    opacity: 0;
+  }
+  25%,
+  60% {
+    opacity: 0.9;
+  }
+  to {
+    background-position: 3% 0;
+    opacity: 0;
+  }
+}
+@keyframes skim {
+  0% {
+    transform: translateX(-140%) skewX(-18deg);
+  }
+  100% {
+    transform: translateX(600%) skewX(-18deg);
+  }
+}
+@keyframes wave-in {
+  from {
+    opacity: 0.6;
+    transform: scaleY(0.2);
+  }
+  to {
+    opacity: 1;
+    transform: scaleY(1);
+  }
+}
+@keyframes breeze {
+  0%,
+  100% {
+    translate: 0 0;
+  }
+  50% {
+    translate: 0 -1.2cqw;
+  }
+}
+@keyframes reflect {
+  0% {
+    background-position: 100% 0;
+    opacity: 0;
+  }
+  15%,
+  80% {
+    opacity: 0.95;
+  }
+  100% {
+    background-position: 0 0;
+    opacity: 0;
+  }
+}
+@keyframes cut-in {
+  from {
+    opacity: 0.65;
+    transform: translateX(-6%);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@keyframes progress {
+  0% {
+    width: 17%;
+  }
+  100% {
+    width: 86%;
+  }
+}
+@keyframes blink {
+  50% {
+    opacity: 0.5;
+    box-shadow: 0 0 0 4px #ffffff30;
+  }
+}
+@keyframes sprout {
+  0% {
+    transform: scaleX(0.12);
+    opacity: 0.3;
+  }
+  100% {
+    transform: none;
+    opacity: 1;
+  }
+}
+@keyframes streaming {
+  0%,
+  100% {
+    transform: translateY(1%);
+  }
+  50% {
+    transform: translateY(-3%);
+  }
+}
+@keyframes mark-in {
+  0% {
+    transform: translateY(0);
+  }
+  42% {
+    transform: translateY(-4px) scale(1.15) rotate(-7deg);
+  }
+  100% {
+    transform: none;
+  }
+}
+@keyframes flicker {
+  0%,
+  100% {
+    color: inherit;
+  }
+  35% {
+    color: #5799ab;
+    filter: drop-shadow(0 4px 5px #6095ba44);
+  }
+}
+@keyframes appear {
+  from {
+    opacity: 0.68;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .stage {
+    --x: 0;
+    --y: 0;
+  }
+  .art .pane {
+    transition: transform 0.7s var(--ease);
+  }
+  .stage:is(:hover, :focus-visible) .back {
+    transform: translate(calc(1.1% + 2.4% * var(--x)), calc(-1% + 2.2% * var(--y)));
+  }
+  .stage:is(:hover, :focus-visible) .middle {
+    transform: translate(0.3%, -0.4%);
+  }
+  .stage:is(:hover, :focus-visible) .front {
+    transform: translate(calc(-1.1% - 2.7% * var(--x)), calc(0.8% - 2.4% * var(--y)));
+  }
+  .stage:is(:hover, :focus-visible) .screen-play {
+    scale: 1.11;
+  }
+  .stage:is(:hover, :focus-visible) .glint {
+    animation: highlight 1.1s ease-out;
+  }
+  .button::after {
+    position: absolute;
+    inset: 0 auto 0 0;
+    content: '';
+    width: 23%;
+    background: linear-gradient(90deg, transparent, #fff4, transparent);
+    transform: translateX(-140%);
+    pointer-events: none;
+  }
+  .button:is(:hover, :focus-visible)::after {
+    animation: skim 0.84s ease-out;
+  }
+  .intro.visible .glint {
+    animation: reflect 1.8s 0.34s ease-in-out;
+  }
+  .intro.visible .current {
+    animation: streaming 9s ease-in-out infinite;
+  }
+  .intro.visible .rec b {
+    animation: blink 1.8s ease-in-out infinite;
+  }
+  .intro.visible .track span {
+    animation: progress 13s linear infinite alternate;
+  }
+  .intro.visible .float-tool,
+  .intro.visible .orb {
+    animation: breeze 5.2s ease-in-out infinite;
+  }
+  .intro.visible .sound,
+  .intro.visible .orb-b {
+    animation-delay: -2.7s;
+    animation-duration: 4.7s;
+  }
+  .intro.visible .orb-a {
+    animation-delay: -1.8s;
+  }
+  .intro.visible .cut .a {
+    animation: snip-a 0.68s 0.45s 2;
+  }
+  .intro.visible .cut .b {
+    animation: snip-b 0.68s 0.45s 2;
+  }
+  .intro.visible .sound path {
+    animation: meter 1.8s calc(-0.37s * var(--n)) ease-in-out infinite;
+  }
+  .intro.visible .cut i,
+  .intro.visible .sound i {
+    animation: spin-in 0.56s var(--ease);
+  }
+  .intro.visible .hero-copy h1 {
+    animation: appear 0.56s var(--ease);
+  }
+  .intro.visible .hero-copy h1 span {
+    display: inline-block;
+    animation: cut-in 0.65s var(--ease);
+  }
+  .intro.visible .status {
+    animation: pressure 2.7s ease-in-out infinite;
+  }
+  .brand:not(:hover, :focus-visible) .lid,
+  .download.visible [data-icon]:not(:hover) .lid {
+    animation: clap 0.75s 0.16s;
+  }
+  .brand:is(:hover, :focus-visible) svg,
+  .download [data-icon='brand']:hover svg {
+    transform: rotate(-7deg) scale(1.1);
+  }
+  :is(a, button, li, summary):is(:hover, :focus-visible, :active) .lid,
+  .download [data-icon]:hover .lid {
+    animation: clap 0.62s;
+  }
+  a:is(:hover, :focus-visible, :active) .drop {
+    animation: drop 0.72s 2;
+  }
+  :is(a, button):is(:hover, :focus-visible, :active) .go {
+    animation: slide 0.63s;
+  }
+  :is(a, button):is(:hover, :focus-visible, :active) .ring {
+    animation: orbit 0.63s;
+  }
+  :is(button, a):is(:hover, :focus-visible, :active) [data-icon='triangle'] svg {
+    transform: scale(1.09);
+  }
+  :is(button, a):is(:hover, :focus-visible, :active) [data-icon='github'] svg {
+    animation: roll 0.6s;
+  }
+  :is(button, a):is(:hover, :focus-visible, :active) [data-icon='external'] svg {
+    transform: translate(2px, -2px);
+  }
+  :is(button, a):is(:hover, :focus-visible, :active) [data-icon='zoom'] svg {
+    transform: scale(1.13);
+  }
+  :is(button, a):is(:hover, :focus-visible, :active) [data-icon='arrow'] svg {
+    animation: slide 0.78s 2;
+  }
+  :is(button, a):is(:hover, :focus-visible, :active) [data-icon='expand'] svg {
+    transform: scale(1.18);
+  }
+  :is(button, a):is(:hover, :focus-visible, :active) [data-icon='close'] svg {
+    transform: rotate(90deg);
+  }
+  button:is(:hover, :focus-visible, :active) [data-icon='settings'] svg {
+    transform: rotate(62deg);
+  }
+  summary:is(:hover, :focus-visible) svg {
+    transform: rotate(90deg);
+  }
+  [open] summary:is(:hover, :focus-visible) svg {
+    transform: none;
+  }
+  button:is(:hover, :focus-visible, :active) .apart {
+    animation: shift 0.6s 2;
+  }
+  button:is(:hover, :focus-visible, :active) .blink {
+    animation: pressure 0.68s 2;
+  }
+  button:is(:hover, :focus-visible, :active) .launch {
+    animation: shoot 0.68s 2;
+  }
+  button:is(:hover, :focus-visible, :active) .laser {
+    animation: scan 0.88s 2;
+  }
+  button:is(:hover, :focus-visible, :active) [data-icon='cut'] .blade.a {
+    animation: snip-a 0.55s 2;
+  }
+  button:is(:hover, :focus-visible, :active) [data-icon='cut'] .blade.b {
+    animation: snip-b 0.55s 2;
+  }
+  .platforms li:is(:hover, :active) i {
+    transform: translateY(-2px) scale(1.12);
+  }
+  .platforms li i {
+    transition: transform 0.35s var(--ease);
+  }
+  [data-icon='menu']:hover svg {
+    transform: scaleX(0.85);
+  }
+  a:is(:hover, :focus-visible, :active) .box {
+    animation: spin-in 0.48s;
+  }
+  :is(button, a):is(:hover, :focus-visible, :active)
+    :is([data-icon='windows'], [data-icon='grid'])
+    :is(rect, path) {
+    animation: spin-in 0.48s var(--delay, 0s) var(--ease);
+  }
+  :is([data-icon='windows'], [data-icon='grid']) :nth-child(2) {
+    --delay: 0.08s;
+  }
+  :is([data-icon='windows'], [data-icon='grid']) :nth-child(3) {
+    --delay: 0.15s;
+  }
+  :is([data-icon='windows'], [data-icon='grid']) :nth-child(4) {
+    --delay: 0.21s;
+  }
+  .platforms li:nth-child(2n) {
+    --d: 0.14s;
+  }
+  .platforms li:nth-child(3n) {
+    --d: 0.26s;
+  }
+  .platforms li:nth-child(4n) {
+    --d: 0.34s;
+  }
+  .platforms.visible li svg {
+    animation: mark-in 0.64s calc(0.2s + var(--d, 0s)) var(--ease);
+  }
+  .platforms.visible li:is(:hover, :active) svg {
+    animation:
+      flicker 0.72s ease-out,
+      roll 0.6s;
+  }
+  [role='tabpanel']:not([hidden]),
+  details[open] p,
+  dialog[open],
+  nav.visible {
+    animation: appear 0.35s var(--ease);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    scroll-behavior: auto;
+  }
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+  .button:hover,
+  button:active,
+  .button:active {
+    transform: none;
+  }
+}

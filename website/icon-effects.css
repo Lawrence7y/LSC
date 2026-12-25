@@ -1,0 +1,1114 @@
+/* Stage-light mechanical icon choreography and material accents.
+   Loaded after motion.css: selectors below only target icons and their inner parts.
+   Infinite loops exist ONLY inside .intro.visible and .platforms.visible. */
+
+[data-icon] svg {
+  pointer-events: none;
+  user-select: none;
+}
+.float-tool [data-icon] svg,
+.platforms [data-icon] svg {
+  overflow: hidden;
+}
+
+/* ---------- Part origins and rest states ---------- */
+[data-icon='brand'] .lid {
+  transform-origin: 3.45px 9.25px;
+  transform-box: view-box;
+}
+[data-icon='brand'] .cb-body-g {
+  transform-origin: 12px 21.5px;
+  transform-box: view-box;
+}
+[data-icon='brand'] .hinge-pin,
+[data-icon='brand'] .go,
+[data-icon='brand'] .play-halo {
+  transform-origin: center;
+  transform-box: fill-box;
+}
+[data-icon='brand'] .play-halo,
+[data-icon='brand'] .cb-sheen {
+  opacity: 0;
+}
+.brand [data-icon='brand'] svg,
+.download [data-icon='brand'] svg {
+  filter: drop-shadow(0 1.2px 1.4px rgba(53, 111, 124, 0.16));
+  transition: transform 0.45s cubic-bezier(0.26, 0.8, 0.24, 1), filter 0.35s ease;
+}
+[data-icon='brand'] .cb-frame,
+[data-icon='brand'] .lid-edge {
+  transition: stroke-width 0.25s ease;
+}
+
+[data-icon='cut'] svg .blade {
+  transform-origin: 11.6px 12px;
+  transform-box: view-box;
+}
+[data-icon='cut'] .pivot-g {
+  transform-origin: 11.6px 12px;
+  transform-box: view-box;
+}
+[data-icon='cut'] .cut-flash {
+  transform-origin: 20.2px 12px;
+  transform-box: view-box;
+  opacity: 0;
+}
+[data-icon='cut'] .bow {
+  transition: stroke-width 0.3s ease;
+}
+
+[data-icon='sound'] .eq-bar {
+  transform-origin: center;
+  transform-box: fill-box;
+}
+[data-icon='sound'] .sound-pulse {
+  transform-origin: center;
+  transform-box: fill-box;
+  opacity: 0;
+}
+
+[data-icon='grid'] .grid-tiles {
+  transform-origin: 12px 12px;
+  transform-box: view-box;
+}
+[data-icon='grid'] .g-tile {
+  transform-box: view-box;
+  transition: transform 0.5s cubic-bezier(0.26, 0.8, 0.24, 1), opacity 0.3s ease, fill-opacity 0.3s ease;
+}
+[data-icon='grid'] .gt-1 { transform-origin: 6.25px 6.25px; }
+[data-icon='grid'] .gt-2 { transform-origin: 17.75px 6.25px; }
+[data-icon='grid'] .gt-3 { transform-origin: 6.25px 17.75px; }
+[data-icon='grid'] .gt-4 { transform-origin: 17.75px 17.75px; }
+[data-icon='grid'] .gt-1 { --gd: 0s; }
+[data-icon='grid'] .gt-2 { --gd: 0.05s; }
+[data-icon='grid'] .gt-3 { --gd: 0.1s; }
+[data-icon='grid'] .gt-4 { --gd: 0.15s; }
+
+[data-icon='scan'] .scan-corners {
+  transform-origin: 12px 12px;
+  transform-box: view-box;
+}
+[data-icon='scan'] .laser,
+[data-icon='scan'] .scan-glow {
+  transform-origin: 12px 12px;
+  transform-box: view-box;
+}
+[data-icon='scan'] .scan-glow {
+  opacity: 0;
+}
+
+[data-icon='export'] .launch {
+  transform-origin: 12px 12px;
+  transform-box: view-box;
+}
+[data-icon='export'] .tray {
+  transform-origin: 12px 15px;
+  transform-box: view-box;
+}
+
+[data-icon='pause'] .pa-bar {
+  transform-origin: center;
+  transform-box: fill-box;
+}
+[data-icon='replay'] .rp-spin {
+  transform-origin: 12px 12px;
+  transform-box: view-box;
+}
+[data-icon='check'] .check-mark {
+  stroke-dasharray: 1;
+  stroke-dashoffset: 0;
+}
+[data-icon='check'] .check-unit {
+  transform-origin: 12px 12px;
+  transform-box: view-box;
+}
+[data-icon='check'] .check-glint {
+  transform-origin: center;
+  transform-box: fill-box;
+  opacity: 0;
+}
+[data-icon='chevron'] .chev-body,
+[data-icon='chevron'] .chev-ghost {
+  transform-origin: 12px 12px;
+  transform-box: view-box;
+}
+[data-icon='chevron'] .chev-ghost {
+  opacity: 0;
+}
+[data-icon='volume'] .vol-body,
+[data-icon='volume'] .vol-w1,
+[data-icon='volume'] .vol-w2 {
+  transform-origin: 11px 12px;
+  transform-box: view-box;
+  transition: stroke-opacity 0.25s ease;
+}
+.volume-btn[aria-pressed='false'] [data-icon='volume'] .vol-w1,
+.volume-btn[aria-pressed='false'] [data-icon='volume'] .vol-w2 {
+  stroke-opacity: 0.16;
+}
+.volume-btn[aria-pressed='true'] [data-icon='volume'] .vol-w1,
+.volume-btn[aria-pressed='true'] [data-icon='volume'] .vol-w2 {
+  stroke-opacity: 1;
+}
+.align[aria-pressed='true'] [data-icon='align'] .apart {
+  transition: transform 0.45s cubic-bezier(0.26, 0.8, 0.24, 1);
+}
+
+/* Platform part origins */
+.platforms [data-icon] > svg {
+  transition: transform 0.38s cubic-bezier(0.26, 0.8, 0.24, 1), filter 0.38s ease;
+}
+.platforms li i {
+  transition: transform 0.38s cubic-bezier(0.26, 0.8, 0.24, 1), box-shadow 0.38s ease;
+}
+[data-icon='bilibili'] .bl-tv-g { transform-origin: 12px 14px; transform-box: view-box; }
+[data-icon='bilibili'] .bl-ant-l { transform-origin: 8.6px 4.9px; transform-box: view-box; }
+[data-icon='bilibili'] .bl-ant-r { transform-origin: 15.4px 4.9px; transform-box: view-box; }
+[data-icon='bilibili'] .bl-eye,
+[data-icon='huya'] .hy-eye,
+[data-icon='twitch'] .tw-eye,
+[data-icon='douyu'] .dy-iris {
+  transform-origin: center;
+  transform-box: fill-box;
+}
+[data-icon='tiktok'] .tk-unit { transform-origin: 12px 14px; transform-box: view-box; }
+[data-icon='tiktok'] .tk-echo-off { transform: translate(-1px, 0.8px); }
+[data-icon='huya'] .hy-unit { transform-origin: 12px 18px; transform-box: view-box; }
+[data-icon='huya'] .hy-gaze,
+[data-icon='twitch'] .tw-eyes { transform-origin: 12px 12px; transform-box: view-box; }
+[data-icon='douyu'] .dy-swim { transform-origin: 8px 12px; transform-box: view-box; }
+[data-icon='douyu'] .dy-bubble { transform-origin: center; transform-box: fill-box; opacity: 0; }
+[data-icon='kuaishou'] .ks-body { transform-origin: 12px 18px; transform-box: view-box; }
+[data-icon='kuaishou'] .ks-reels-g { transform-origin: 12px 8px; transform-box: view-box; }
+[data-icon='kuaishou'] .ks-spoke-l { transform-origin: 9.28px 5.69px; transform-box: view-box; }
+[data-icon='kuaishou'] .ks-spoke-r { transform-origin: 17.62px 6.51px; transform-box: view-box; }
+[data-icon='xiaohongshu'] .xhs-flip { transform-origin: 12px 12px; transform-box: view-box; }
+[data-icon='sinaweibo'] .wb-body { transform-origin: 10px 16px; transform-box: view-box; }
+[data-icon='sinaweibo'] .wb-wave { transform-origin: 16.5px 10.5px; transform-box: view-box; }
+[data-icon='twitch'] .tw-bubble { transform-origin: 12px 12px; transform-box: view-box; }
+[data-icon='kick'] .kk-stem { transform-origin: 5.3px 12px; transform-box: view-box; }
+[data-icon='kick'] .kk-up,
+[data-icon='kick'] .kk-dn { transform-origin: 10px 12px; transform-box: view-box; }
+
+/* Static state styling outside motion media (colour/opacity only, never loops) */
+.chapters a[aria-current] [data-icon] svg {
+  filter: drop-shadow(0 1px 1px rgba(48, 126, 135, 0.22));
+}
+.platforms li:is(:hover, :focus-visible, :active) i > svg {
+  animation: none;
+}
+.volume-btn[aria-pressed='true'] [data-icon='volume'] .vol-body {
+  fill-opacity: 0.22;
+}
+
+/* ---------- Keyframes ---------- */
+@keyframes lsc-cb-lid {
+  0%, 100% { transform: rotate(0deg); }
+  22% { transform: rotate(-13deg); }
+  38% { transform: rotate(-17.5deg); }
+  52% { transform: rotate(2.6deg); }
+  67% { transform: rotate(-3.2deg); }
+  82% { transform: rotate(0.7deg); }
+}
+@keyframes lsc-cb-body {
+  0%, 44%, 100% { transform: translateY(0) scale(1); }
+  53% { transform: translateY(0.65px) scale(1.016, 0.985); }
+  72% { transform: translateY(-0.2px) scale(1); }
+}
+@keyframes lsc-cb-pin {
+  0% { transform: rotate(0deg); }
+  45% { transform: rotate(120deg); }
+  100% { transform: rotate(360deg); }
+}
+@keyframes lsc-cb-go {
+  0%, 48%, 100% { transform: translateX(0) scale(1); }
+  68% { transform: translateX(1px) scale(1.13); }
+  85% { transform: translateX(-0.2px) scale(0.98); }
+}
+@keyframes lsc-cb-halo {
+  0%, 48% { opacity: 0; transform: scale(0.72) rotate(0deg); }
+  66% { opacity: 0.45; }
+  100% { opacity: 0; transform: scale(1.12) rotate(55deg); }
+}
+@keyframes lsc-cb-sheen {
+  0% { opacity: 0; transform: translateX(0); }
+  18% { opacity: 0.9; }
+  72% { opacity: 0.7; }
+  100% { opacity: 0; transform: translateX(42px); }
+}
+@keyframes lsc-cb-breathe {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.025); }
+}
+
+@keyframes lsc-cut-close-a {
+  0%, 100% { transform: rotate(0deg); }
+  16% { transform: rotate(7deg); }
+  36% { transform: rotate(-19deg); }
+  48% { transform: rotate(-12deg); }
+  64% { transform: rotate(-19deg); }
+  82% { transform: rotate(3deg); }
+}
+@keyframes lsc-cut-close-b {
+  0%, 100% { transform: rotate(0deg); }
+  16% { transform: rotate(-7deg); }
+  36% { transform: rotate(19deg); }
+  48% { transform: rotate(12deg); }
+  64% { transform: rotate(19deg); }
+  82% { transform: rotate(-3deg); }
+}
+@keyframes lsc-cut-amb-a {
+  0%, 34%, 100% { transform: rotate(0deg); }
+  6% { transform: rotate(5deg); }
+  14% { transform: rotate(-18deg); }
+  21% { transform: rotate(-11deg); }
+  28% { transform: rotate(-16deg); }
+}
+@keyframes lsc-cut-amb-b {
+  0%, 34%, 100% { transform: rotate(0deg); }
+  6% { transform: rotate(-5deg); }
+  14% { transform: rotate(18deg); }
+  21% { transform: rotate(11deg); }
+  28% { transform: rotate(16deg); }
+}
+@keyframes lsc-cut-pivot {
+  0%, 30% { transform: rotate(0deg); }
+  38%, 58% { transform: rotate(90deg); }
+  68%, 100% { transform: rotate(180deg); }
+}
+@keyframes lsc-cut-amb-pivot {
+  0%, 12%, 26%, 100% { transform: rotate(0deg); }
+  15%, 23% { transform: rotate(90deg); }
+  30%, 99% { transform: rotate(180deg); }
+}
+@keyframes lsc-cut-flash {
+  0%, 30%, 46%, 58%, 74%, 100% { opacity: 0; transform: scale(0.4); }
+  36%, 64% { opacity: 0.9; transform: scale(1); }
+}
+@keyframes lsc-cut-amb-flash {
+  0%, 12%, 17%, 25%, 32%, 100% { opacity: 0; transform: scale(0.4); }
+  14%, 28% { opacity: 0.75; transform: scale(0.95); }
+}
+
+@keyframes lsc-eq-wave {
+  0%, 100% { transform: scaleY(0.78); }
+  20% { transform: scaleY(1.18); }
+  40% { transform: scaleY(0.52); }
+  60% { transform: scaleY(1.24); }
+  80% { transform: scaleY(0.66); }
+}
+@keyframes lsc-eq-burst {
+  0%, 100% { transform: scaleY(1); }
+  18% { transform: scaleY(0.42); }
+  38% { transform: scaleY(1.22); }
+  60% { transform: scaleY(0.62); }
+  80% { transform: scaleY(1.12); }
+}
+@keyframes lsc-sound-ring {
+  0% { opacity: 0; transform: scale(0.78); }
+  35% { opacity: 0.26; }
+  100% { opacity: 0; transform: scale(1.05); }
+}
+@keyframes lsc-sound-ring-amb {
+  0%, 55%, 100% { opacity: 0; transform: scale(0.82); }
+  72% { opacity: 0.2; }
+  92% { opacity: 0; transform: scale(1.04); }
+}
+
+@keyframes lsc-grid-turn {
+  0% { transform: rotate(0deg); }
+  62% { transform: rotate(98deg); }
+  84% { transform: rotate(87deg); }
+  100% { transform: rotate(90deg); }
+}
+@keyframes lsc-grid-pulse {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(0.84); }
+}
+
+@keyframes lsc-scan-sweep {
+  0%, 100% { transform: translateY(0); }
+  22% { transform: translateY(-7px); }
+  68% { transform: translateY(7px); }
+}
+@keyframes lsc-scan-glow {
+  0%, 100% { opacity: 0; transform: translateY(0); }
+  22% { opacity: 0.22; transform: translateY(-7px); }
+  68% { opacity: 0.22; transform: translateY(7px); }
+}
+@keyframes lsc-scan-lock {
+  0%, 100% { transform: scale(1); }
+  30% { transform: scale(0.9); }
+  62% { transform: scale(0.85); }
+  84% { transform: scale(0.94); }
+}
+
+@keyframes lsc-exp-launch {
+  0%, 100% { transform: translateY(0); }
+  26% { transform: translateY(1px); }
+  56% { transform: translateY(-1.9px); }
+  78% { transform: translateY(-0.45px); }
+}
+@keyframes lsc-exp-tray {
+  0%, 100% { transform: translateY(0); }
+  28% { transform: translateY(0.9px); }
+  58% { transform: translateY(0.2px); }
+  80% { transform: translateY(0.4px); }
+}
+
+@keyframes lsc-pa-a {
+  0%, 100% { transform: translateX(0) scaleY(1); }
+  45% { transform: translateX(-0.9px) scaleY(0.88); }
+}
+@keyframes lsc-pa-b {
+  0%, 100% { transform: translateX(0) scaleY(1); }
+  45% { transform: translateX(0.9px) scaleY(0.88); }
+}
+@keyframes lsc-pop-in {
+  from { transform: scale(0.78); opacity: 0.3; }
+  to { transform: scale(1); opacity: 1; }
+}
+@keyframes lsc-rp-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(-360deg); }
+}
+@keyframes lsc-check-draw {
+  0% { stroke-dashoffset: 1; }
+  58%, 100% { stroke-dashoffset: 0; }
+}
+@keyframes lsc-check-pop {
+  0%, 100% { transform: scale(1); }
+  58% { transform: scale(1.12); }
+}
+@keyframes lsc-check-glint {
+  0%, 48%, 100% { opacity: 0; transform: scale(0.3); }
+  62% { opacity: 0.85; transform: scale(1.1); }
+}
+@keyframes lsc-chev-nudge {
+  0%, 100% { transform: translateX(0); }
+  42% { transform: translateX(1.6px); }
+  72% { transform: translateX(0.6px); }
+}
+@keyframes lsc-chev-ghost {
+  0% { opacity: 0; transform: translateX(-1.8px); }
+  30% { opacity: 0.45; }
+  80%, 100% { opacity: 0; transform: translateX(1px); }
+}
+@keyframes lsc-vol-cone {
+  0%, 100% { transform: translateX(0) scaleX(1); }
+  35% { transform: translateX(-0.55px) scaleX(0.94); }
+  65% { transform: translateX(0.3px) scaleX(1.03); }
+}
+@keyframes lsc-vol-wave {
+  0% { opacity: 0.2; transform: scale(0.88); }
+  45% { opacity: 1; transform: scale(1.04); }
+  100% { opacity: 1; transform: scale(1); }
+}
+@keyframes lsc-vol-chime {
+  0% { opacity: 0.15; transform: scale(0.85); }
+  55% { opacity: 1; transform: scale(1.05); }
+  100% { opacity: 1; transform: scale(1); }
+}
+
+/* Platform keyframes */
+@keyframes lsc-bl-ant {
+  0%, 100% { transform: rotate(0deg); }
+  25% { transform: rotate(10deg); }
+  75% { transform: rotate(-10deg); }
+}
+@keyframes lsc-bl-ant-l {
+  0%, 100% { transform: rotate(0deg); }
+  24% { transform: rotate(-18deg); }
+  50% { transform: rotate(14deg); }
+  76% { transform: rotate(-6deg); }
+}
+@keyframes lsc-bl-ant-r {
+  0%, 100% { transform: rotate(0deg); }
+  24% { transform: rotate(18deg); }
+  50% { transform: rotate(-14deg); }
+  76% { transform: rotate(6deg); }
+}
+@keyframes lsc-eye-blink {
+  0%, 91%, 100% { transform: scaleY(1); }
+  95% { transform: scaleY(0.12); }
+}
+@keyframes lsc-eye-flash {
+  0%, 100% { transform: scaleY(1); }
+  18% { transform: scaleY(0.14); }
+  34%, 84% { transform: scaleY(1); }
+}
+@keyframes lsc-bl-eye-glance {
+  0%, 100% { transform: translateX(0) scaleY(1); }
+  16% { transform: translateX(0) scaleY(0.14); }
+  32% { transform: translateX(0.65px) scaleY(1); }
+  60% { transform: translateX(-0.55px) scaleY(1); }
+  80% { transform: translateX(0) scaleY(1); }
+}
+@keyframes lsc-bl-hop {
+  0%, 100% { transform: translateY(0); }
+  35% { transform: translateY(-1px); }
+  68% { transform: translateY(0.2px); }
+}
+
+@keyframes lsc-tk-idle {
+  0%, 100% { transform: rotate(0deg); }
+  30% { transform: rotate(-2.4deg); }
+  65% { transform: rotate(2.4deg); }
+}
+@keyframes lsc-tk-beat {
+  0%, 100% { transform: scale(1) rotate(0deg); }
+  20% { transform: scale(1.05, 0.95) rotate(-3deg); }
+  44% { transform: translateY(-0.7px) scale(0.98, 1.02) rotate(4deg); }
+  70% { transform: scale(1.02, 0.98) rotate(-1.5deg); }
+}
+@keyframes lsc-tk-echo-shift {
+  0%, 100% { transform: translate(-1px, 0.8px); }
+  36% { transform: translate(-1.9px, 1.35px); }
+  70% { transform: translate(-0.6px, 0.5px); }
+}
+@keyframes lsc-tk-echo-amb {
+  0%, 100% { opacity: 0.2; transform: translate(-1px, 0.8px); }
+  40% { opacity: 0.3; transform: translate(-1.45px, 1.05px); }
+  75% { opacity: 0.16; transform: translate(-0.85px, 0.7px); }
+}
+
+@keyframes lsc-gaze-drift {
+  0%, 62%, 100% { transform: translateX(0); }
+  72% { transform: translateX(0.85px); }
+  86% { transform: translateX(-0.7px); }
+}
+@keyframes lsc-gaze-dart {
+  0%, 100% { transform: translateX(0); }
+  25% { transform: translateX(1.2px); }
+  55% { transform: translateX(-1px); }
+  80% { transform: translateX(0); }
+}
+@keyframes lsc-hy-perk {
+  0%, 100% { transform: rotate(0deg) translateY(0) scale(1); }
+  28% { transform: rotate(-8deg) translateY(-0.9px) scale(1.04); }
+  58% { transform: rotate(5deg) translateY(-0.5px) scale(1.02); }
+  80% { transform: rotate(-2deg); }
+}
+
+@keyframes lsc-dy-sway {
+  0%, 100% { transform: rotate(0deg); }
+  25% { transform: rotate(3.2deg); }
+  75% { transform: rotate(-3.2deg); }
+}
+@keyframes lsc-dy-dart {
+  0%, 100% { transform: rotate(0deg) translateX(0); }
+  22% { transform: rotate(-6deg) translateX(-0.5px); }
+  45% { transform: rotate(6deg) translateX(0.8px); }
+  70% { transform: rotate(-4deg) translateX(-0.25px); }
+}
+@keyframes lsc-dy-iris {
+  0%, 100% { transform: translate(0, 0); }
+  30% { transform: translate(-0.75px, -0.45px); }
+  64% { transform: translate(0.55px, 0.2px); }
+}
+@keyframes lsc-bubble-amb {
+  0%, 68%, 100% { opacity: 0; transform: translateY(1px) scale(0.8); }
+  76% { opacity: 0.45; }
+  94% { opacity: 0; transform: translateY(-2.4px) scale(1.05); }
+}
+@keyframes lsc-bubble-pop {
+  0% { opacity: 0; transform: translateY(1.4px) scale(0.6); }
+  25% { opacity: 0.72; }
+  78%, 100% { opacity: 0; transform: translateY(-2.8px) scale(1.1); }
+}
+
+@keyframes lsc-rotate-cw {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+@keyframes lsc-ks-shutter {
+  0%, 100% { transform: translateY(0) scale(1); }
+  34% { transform: translateY(0.55px) scale(1.03, 0.94); }
+  68% { transform: translateY(-0.2px) scale(0.99, 1.02); }
+}
+@keyframes lsc-ks-reel-rock {
+  0%, 100% { transform: rotate(0deg); }
+  35% { transform: rotate(-4deg); }
+  70% { transform: rotate(2.5deg); }
+}
+
+@keyframes lsc-xhs-idle {
+  0%, 80%, 100% { transform: rotate(0deg) scale(1); }
+  86% { transform: rotate(-3.5deg) scale(0.97); }
+  92% { transform: rotate(2.5deg) scale(1.02); }
+}
+@keyframes lsc-xhs-flip {
+  0%, 100% { transform: rotate(0deg) scaleX(1); }
+  32% { transform: rotate(-6deg) scaleX(0.58); }
+  64% { transform: rotate(3deg) scaleX(1.05); }
+}
+@keyframes lsc-xhs-halo {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(56, 105, 120, 0); }
+  40% { box-shadow: 0 0 0 4px rgba(56, 105, 120, 0.14); }
+}
+
+@keyframes lsc-wb-emit {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  42% { opacity: 0.35; transform: scale(0.94); }
+  70% { opacity: 1; transform: scale(1.02); }
+}
+@keyframes lsc-wb-tilt {
+  0%, 100% { transform: translateY(0) rotate(0deg); }
+  40% { transform: translateY(0.35px) rotate(-3.5deg); }
+  72% { transform: translateY(-0.2px) rotate(1.5deg); }
+}
+
+@keyframes lsc-tw-wink-a {
+  0%, 84%, 90%, 100% { transform: scaleY(1); }
+  87% { transform: scaleY(0.14); }
+}
+@keyframes lsc-tw-wink-b {
+  0%, 89%, 95%, 100% { transform: scaleY(1); }
+  92% { transform: scaleY(0.14); }
+}
+@keyframes lsc-tw-wink-now {
+  0%, 100% { transform: scaleY(1); }
+  45% { transform: scaleY(0.14); }
+}
+@keyframes lsc-tw-pop {
+  0%, 100% { transform: scale(1) translateY(0); }
+  25% { transform: scale(0.95, 1.06) translateY(-0.9px); }
+  52% { transform: scale(1.05, 0.95) translateY(0.25px); }
+  76% { transform: scale(0.99, 1.01); }
+}
+
+@keyframes lsc-kk-amb {
+  0%, 84%, 100% { transform: translateX(0); }
+  91% { transform: translateX(0.4px); }
+}
+@keyframes lsc-kk-up {
+  0%, 100% { transform: translateX(0); }
+  26% { transform: translateX(1.25px); }
+  58% { transform: translateX(-0.4px); }
+  82% { transform: translateX(0.12px); }
+}
+@keyframes lsc-kk-dn {
+  0%, 100% { transform: translateX(0); }
+  32% { transform: translateX(0.95px); }
+  64% { transform: translateX(-0.3px); }
+  86% { transform: translateX(0.1px); }
+}
+@keyframes lsc-kk-stem {
+  0%, 100% { transform: scaleX(1); }
+  30% { transform: scaleX(0.96); }
+}
+
+/* Motion-enabled choreography: finite on interaction, loops gated to visible regions */
+@media (prefers-reduced-motion: no-preference) {
+  /* Clapperboard: one poised clap on first paint, then semantic triggers only */
+  .brand [data-icon='brand'] .lid {
+    animation: lsc-cb-lid 1.05s 0.2s cubic-bezier(0.3, 0.7, 0.25, 1) 1;
+  }
+  .brand:not(:hover, :focus-visible) [data-icon='brand'] .lid {
+    animation: lsc-cb-lid 1.05s 0.2s cubic-bezier(0.3, 0.7, 0.25, 1) 1;
+  }
+  .download.visible [data-icon='brand'] .lid {
+    animation: lsc-cb-lid 1.05s 0.2s cubic-bezier(0.3, 0.7, 0.25, 1) 1;
+  }
+  .brand:is(:hover, :focus-visible) [data-icon='brand'] svg,
+  .download [data-icon='brand']:hover svg {
+    transform: scale(1.05);
+  }
+  .brand:is(:hover, :focus-visible, :active) [data-icon='brand'] .lid,
+  [data-icon='brand']:is(:hover, :active) .lid {
+    animation: lsc-cb-lid 0.86s cubic-bezier(0.3, 0.7, 0.25, 1) 1;
+  }
+  .brand:is(:hover, :focus-visible, :active) [data-icon='brand'] .cb-body-g,
+  [data-icon='brand']:is(:hover, :active) .cb-body-g {
+    animation: lsc-cb-body 0.86s cubic-bezier(0.3, 0.7, 0.25, 1) 1;
+  }
+  .brand:is(:hover, :focus-visible, :active) [data-icon='brand'] .hinge-pin,
+  [data-icon='brand']:is(:hover, :active) .hinge-pin {
+    animation: lsc-cb-pin 0.86s cubic-bezier(0.3, 0.7, 0.25, 1) 1;
+  }
+  .brand:is(:hover, :focus-visible, :active) [data-icon='brand'] .go,
+  [data-icon='brand']:is(:hover, :active) .go {
+    animation: lsc-cb-go 0.86s cubic-bezier(0.26, 0.8, 0.24, 1) 1;
+  }
+  .brand:is(:hover, :focus-visible, :active) [data-icon='brand'] .play-halo,
+  [data-icon='brand']:is(:hover, :active) .play-halo {
+    animation: lsc-cb-halo 1s ease-out 1;
+  }
+  .brand:is(:hover, :focus-visible, :active) [data-icon='brand'] .cb-sheen,
+  [data-icon='brand']:is(:hover, :active) .cb-sheen {
+    animation: lsc-cb-sheen 1.05s ease-out 1;
+  }
+  .console-bar span:hover [data-icon='brand'] .lid {
+    animation: lsc-cb-lid 0.86s cubic-bezier(0.3, 0.7, 0.25, 1) 1;
+  }
+  .intro.visible [data-icon='brand'] .cb-body-g {
+    animation: lsc-cb-breathe 5.2s ease-in-out infinite;
+  }
+
+  /* Hero 3D tools: pointer parallax inside the glass tiles */
+  .float-tool.cut i,
+  .float-tool.sound i {
+    transition: transform 0.45s cubic-bezier(0.26, 0.8, 0.24, 1), filter 0.4s ease;
+  }
+  .stage:is(:hover, :focus-visible) .float-tool.cut i {
+    transform: perspective(340px) rotateY(calc(var(--x, 0) * 22deg)) rotateX(calc(var(--y, 0) * -22deg));
+    filter: drop-shadow(0 0.25cqw 0 #fff) drop-shadow(0 0.6cqw 0.5cqw rgba(37, 98, 115, 0.26));
+  }
+  .stage:is(:hover, :focus-visible) .float-tool.sound i {
+    transform: perspective(340px) rotateY(calc(var(--x, 0) * -22deg)) rotateX(calc(var(--y, 0) * -20deg));
+    filter: drop-shadow(0 0.25cqw 0 #fff) drop-shadow(0 0.6cqw 0.5cqw rgba(98, 96, 160, 0.24));
+  }
+
+  /* Hero loops — calm cadence, negative delays, only while .intro is visible */
+  .intro.visible .float-tool.cut [data-icon='cut'] .blade-a {
+    animation: lsc-cut-amb-a 5.8s cubic-bezier(0.35, 0.7, 0.3, 1) -1.4s infinite;
+  }
+  .intro.visible .float-tool.cut [data-icon='cut'] .blade-b {
+    animation: lsc-cut-amb-b 5.8s cubic-bezier(0.35, 0.7, 0.3, 1) -1.4s infinite;
+  }
+  .intro.visible .float-tool.cut [data-icon='cut'] .pivot-g {
+    animation: lsc-cut-amb-pivot 5.8s cubic-bezier(0.35, 0.7, 0.3, 1) -1.4s infinite;
+  }
+  .intro.visible .float-tool.cut [data-icon='cut'] .cut-flash {
+    animation: lsc-cut-amb-flash 5.8s ease-out -1.4s infinite;
+  }
+  .intro.visible .float-tool.sound [data-icon='sound'] .eq-bar {
+    animation: lsc-eq-wave 2.3s ease-in-out calc(var(--n) * -0.29s) infinite;
+  }
+  .intro.visible .float-tool.sound [data-icon='sound'] .sound-pulse {
+    animation: lsc-sound-ring-amb 4.6s ease-out -1.1s infinite;
+  }
+
+  /* Hero & standalone cut interactions (finite double-snip) */
+  .stage:is(:hover, :focus-visible, :active) .float-tool.cut [data-icon='cut'] .blade-a,
+  [data-icon='cut']:is(:hover, :active) .blade-a,
+  .chapters a:is(:hover, :focus-visible, :active) [data-icon='cut'] .blade-a,
+  a:is(:hover, :focus-visible, :active) [data-icon='cut'] .blade-a,
+  button:is(:hover, :focus-visible, :active) [data-icon='cut'] .blade-a {
+    animation: lsc-cut-close-a 0.95s cubic-bezier(0.26, 0.8, 0.24, 1) 1;
+  }
+  .stage:is(:hover, :focus-visible, :active) .float-tool.cut [data-icon='cut'] .blade-b,
+  [data-icon='cut']:is(:hover, :active) .blade-b,
+  .chapters a:is(:hover, :focus-visible, :active) [data-icon='cut'] .blade-b,
+  a:is(:hover, :focus-visible, :active) [data-icon='cut'] .blade-b,
+  button:is(:hover, :focus-visible, :active) [data-icon='cut'] .blade-b {
+    animation: lsc-cut-close-b 0.95s cubic-bezier(0.26, 0.8, 0.24, 1) 1;
+  }
+  .stage:is(:hover, :focus-visible, :active) .float-tool.cut [data-icon='cut'] .pivot-g,
+  [data-icon='cut']:is(:hover, :active) .pivot-g,
+  .chapters a:is(:hover, :focus-visible, :active) [data-icon='cut'] .pivot-g,
+  a:is(:hover, :focus-visible, :active) [data-icon='cut'] .pivot-g,
+  button:is(:hover, :focus-visible, :active) [data-icon='cut'] .pivot-g {
+    animation: lsc-cut-pivot 0.95s cubic-bezier(0.26, 0.8, 0.24, 1) 1;
+  }
+  .stage:is(:hover, :focus-visible, :active) .float-tool.cut [data-icon='cut'] .cut-flash,
+  [data-icon='cut']:is(:hover, :active) .cut-flash,
+  .chapters a:is(:hover, :focus-visible, :active) [data-icon='cut'] .cut-flash,
+  a:is(:hover, :focus-visible, :active) [data-icon='cut'] .cut-flash,
+  button:is(:hover, :focus-visible, :active) [data-icon='cut'] .cut-flash {
+    animation: lsc-cut-flash 0.95s ease-out 1;
+  }
+
+  /* Sound bars outside hero loops */
+  .chapters a:is(:hover, :focus-visible, :active) [data-icon='sound'] .eq-bar,
+  a:is(:hover, :focus-visible, :active) [data-icon='sound'] .eq-bar,
+  button:is(:hover, :focus-visible, :active) [data-icon='sound'] .eq-bar,
+  [data-icon='sound']:is(:hover, :active) .eq-bar {
+    animation: lsc-eq-burst 0.95s cubic-bezier(0.26, 0.8, 0.24, 1) calc(var(--n) * 0.055s) 1;
+  }
+  .chapters a:is(:hover, :focus-visible, :active) [data-icon='sound'] .sound-pulse,
+  a:is(:hover, :focus-visible, :active) [data-icon='sound'] .sound-pulse,
+  button:is(:hover, :focus-visible, :active) [data-icon='sound'] .sound-pulse,
+  [data-icon='sound']:is(:hover, :active) .sound-pulse {
+    animation: lsc-sound-ring 1s ease-out 1;
+  }
+  /* On the hero stage, hovering overrides ambient bars with a crisp ripple */
+  .stage:is(:hover, :focus-visible, :active) .float-tool.sound [data-icon='sound'] .eq-bar {
+    animation: lsc-eq-burst 1.05s cubic-bezier(0.26, 0.8, 0.24, 1) calc(var(--n) * 0.06s) 2;
+  }
+  .stage:is(:hover, :focus-visible, :active) .float-tool.sound [data-icon='sound'] .sound-pulse {
+    animation: lsc-sound-ring 1.1s ease-out 2;
+  }
+
+  /* Chapter rail: five distinct part mechanisms + persistent selected pose */
+  .chapters a:is(:hover, :focus-visible, :active) [data-icon='grid'] .grid-tiles,
+  button:is(:hover, :focus-visible, :active) [data-icon='grid'] .grid-tiles,
+  .gallery-list button:is(:hover, :focus-visible, :active) [data-icon='grid'] .grid-tiles {
+    animation: lsc-grid-turn 0.85s cubic-bezier(0.28, 0.75, 0.25, 1) 1;
+  }
+  .chapters a:is(:hover, :focus-visible, :active) [data-icon='grid'] .g-tile,
+  button:is(:hover, :focus-visible, :active) [data-icon='grid'] .g-tile,
+  a:is(:hover, :focus-visible, :active) [data-icon='grid'] .g-tile {
+    animation: lsc-grid-pulse 0.7s ease-in-out var(--gd, 0s) 1;
+  }
+  .chapters a[aria-current] [data-icon='grid'] .gt-1 {
+    fill: currentColor;
+    fill-opacity: 0.22;
+    transform: scale(0.88);
+  }
+  .gallery-list button.selected [data-icon='grid'] .gt-1 {
+    fill: currentColor;
+    fill-opacity: 0.22;
+  }
+
+  /* Layout switch: morph 2x2 grid into single big pane (grid -> single view) */
+  .layout-btn[aria-pressed='true'] [data-icon='grid'] .gt-1,
+  .console.single .layout-btn [data-icon='grid'] .gt-1 {
+    transform: translate(5.75px, 5.75px) scale(2.353);
+  }
+  .layout-btn[aria-pressed='true'] [data-icon='grid'] .gt-2,
+  .layout-btn[aria-pressed='true'] [data-icon='grid'] .gt-3,
+  .layout-btn[aria-pressed='true'] [data-icon='grid'] .gt-4,
+  .console.single .layout-btn [data-icon='grid'] :is(.gt-2, .gt-3, .gt-4) {
+    opacity: 0;
+    transform: scale(0.4);
+  }
+  .layout-btn[aria-pressed='true']:is(:hover, :focus-visible, :active) [data-icon='grid'] .gt-1,
+  .console.single .layout-btn:is(:hover, :focus-visible, :active) [data-icon='grid'] .gt-1 {
+    animation: none;
+    transform: translate(5.75px, 5.75px) scale(2.353);
+  }
+
+  /* Scan icon: corners lock, laser sweeps, soft beam halo follows */
+  .chapters a:is(:hover, :focus-visible, :active) [data-icon='scan'] .laser,
+  button:is(:hover, :focus-visible, :active) [data-icon='scan'] .laser,
+  a:is(:hover, :focus-visible, :active) [data-icon='scan'] .laser,
+  [data-icon='scan']:is(:hover, :active) .laser,
+  .scan-scene.scanning [data-icon='scan'] .laser {
+    animation: lsc-scan-sweep 1s cubic-bezier(0.36, 0.66, 0.3, 1) 2;
+  }
+  .chapters a:is(:hover, :focus-visible, :active) [data-icon='scan'] .scan-glow,
+  button:is(:hover, :focus-visible, :active) [data-icon='scan'] .scan-glow,
+  a:is(:hover, :focus-visible, :active) [data-icon='scan'] .scan-glow,
+  [data-icon='scan']:is(:hover, :active) .scan-glow,
+  .scan-scene.scanning [data-icon='scan'] .scan-glow {
+    animation: lsc-scan-glow 1s cubic-bezier(0.36, 0.66, 0.3, 1) 2;
+  }
+  .chapters a:is(:hover, :focus-visible, :active) [data-icon='scan'] .scan-corners,
+  button:is(:hover, :focus-visible, :active) [data-icon='scan'] .scan-corners,
+  a:is(:hover, :focus-visible, :active) [data-icon='scan'] .scan-corners,
+  [data-icon='scan']:is(:hover, :active) .scan-corners,
+  .scan-scene.scanning [data-icon='scan'] .scan-corners {
+    animation: lsc-scan-lock 1s ease-in-out 2;
+  }
+  .chapters a[aria-current] [data-icon='scan'] .scan-corners {
+    transform: scale(0.9);
+  }
+  .chapters a[aria-current] [data-icon='scan'] .laser {
+    stroke-width: 2.3;
+  }
+
+  /* Export icon: tray flex, arrow launches */
+  .chapters a:is(:hover, :focus-visible, :active) [data-icon='export'] .launch,
+  button:is(:hover, :focus-visible, :active) [data-icon='export'] .launch,
+  a:is(:hover, :focus-visible, :active) [data-icon='export'] .launch,
+  [data-icon='export']:is(:hover, :active) .launch {
+    animation: lsc-exp-launch 0.88s cubic-bezier(0.26, 0.8, 0.24, 1) 1;
+  }
+  .chapters a:is(:hover, :focus-visible, :active) [data-icon='export'] .tray,
+  button:is(:hover, :focus-visible, :active) [data-icon='export'] .tray,
+  a:is(:hover, :focus-visible, :active) [data-icon='export'] .tray,
+  [data-icon='export']:is(:hover, :active) .tray {
+    animation: lsc-exp-tray 0.88s cubic-bezier(0.26, 0.8, 0.24, 1) 1;
+  }
+  .chapters a[aria-current] [data-icon='export'] .launch {
+    transform: translateY(-1px);
+  }
+  .chapters a[aria-current] [data-icon='export'] .tray {
+    transform: translateY(0.5px);
+  }
+  .chapters a[aria-current] [data-icon='cut'] .blade-a { transform: rotate(-9deg); }
+  .chapters a[aria-current] [data-icon='cut'] .blade-b { transform: rotate(9deg); }
+  .chapters a[aria-current] [data-icon='sound'] .eq-bar {
+    animation: none;
+    transform: scaleY(var(--p, 0.8));
+  }
+  .chapters a[aria-current]:is(:hover, :focus-visible, :active) [data-icon='sound'] .eq-bar {
+    animation: lsc-eq-burst 0.95s cubic-bezier(0.26, 0.8, 0.24, 1) calc(var(--n) * 0.055s) 1;
+  }
+
+  /* Pause / replay / check / chevron / volume */
+  .playback [data-icon='pause'] {
+    animation: lsc-pop-in 0.34s cubic-bezier(0.26, 0.8, 0.24, 1);
+  }
+  button:is(:hover, :focus-visible, :active) [data-icon='pause'] .pa-a,
+  [data-icon='pause']:is(:hover, :active) .pa-a {
+    animation: lsc-pa-a 0.5s cubic-bezier(0.26, 0.8, 0.24, 1) 1;
+  }
+  button:is(:hover, :focus-visible, :active) [data-icon='pause'] .pa-b,
+  [data-icon='pause']:is(:hover, :active) .pa-b {
+    animation: lsc-pa-b 0.5s cubic-bezier(0.26, 0.8, 0.24, 1) 1;
+  }
+  button:is(:hover, :focus-visible, :active) [data-icon='replay'] .rp-spin,
+  a:is(:hover, :focus-visible, :active) [data-icon='replay'] .rp-spin,
+  [data-icon='replay']:is(:hover, :active) .rp-spin {
+    animation: lsc-rp-spin 0.85s cubic-bezier(0.3, 0.75, 0.25, 1) 1;
+  }
+  button:is(:hover, :focus-visible, :active) [data-icon='check'] .check-mark,
+  a:is(:hover, :focus-visible, :active) [data-icon='check'] .check-mark,
+  [data-icon='check']:is(:hover, :active) .check-mark {
+    animation: lsc-check-draw 0.72s cubic-bezier(0.3, 0.7, 0.25, 1) 1;
+  }
+  button:is(:hover, :focus-visible, :active) [data-icon='check'] .check-unit,
+  a:is(:hover, :focus-visible, :active) [data-icon='check'] .check-unit,
+  [data-icon='check']:is(:hover, :active) .check-unit {
+    animation: lsc-check-pop 0.72s ease-out 1;
+  }
+  button:is(:hover, :focus-visible, :active) [data-icon='check'] .check-glint,
+  a:is(:hover, :focus-visible, :active) [data-icon='check'] .check-glint,
+  [data-icon='check']:is(:hover, :active) .check-glint {
+    animation: lsc-check-glint 0.85s ease-out 1;
+  }
+  button:is(:hover, :focus-visible, :active) [data-icon='chevron'] .chev-body,
+  a:is(:hover, :focus-visible, :active) [data-icon='chevron'] .chev-body,
+  [data-icon='chevron']:is(:hover, :active) .chev-body {
+    animation: lsc-chev-nudge 0.56s cubic-bezier(0.26, 0.8, 0.24, 1) 1;
+  }
+  button:is(:hover, :focus-visible, :active) [data-icon='chevron'] .chev-ghost,
+  a:is(:hover, :focus-visible, :active) [data-icon='chevron'] .chev-ghost,
+  [data-icon='chevron']:is(:hover, :active) .chev-ghost {
+    animation: lsc-chev-ghost 0.56s ease-out 1;
+  }
+  button:is(:hover, :focus-visible, :active) [data-icon='volume'] .vol-body,
+  .volume-btn:is(:hover, :focus-visible, :active) [data-icon='volume'] .vol-body {
+    animation: lsc-vol-cone 0.58s cubic-bezier(0.26, 0.8, 0.24, 1) 1;
+  }
+  .volume-btn:is(:hover, :focus-visible, :active) [data-icon='volume'] .vol-w1 {
+    animation: lsc-vol-wave 0.62s ease-out 1;
+  }
+  .volume-btn:is(:hover, :focus-visible, :active) [data-icon='volume'] .vol-w2 {
+    animation: lsc-vol-wave 0.62s ease-out 0.08s 1;
+  }
+  .volume-btn[aria-pressed='true'] [data-icon='volume'] .vol-w1 {
+    animation: lsc-vol-chime 0.62s ease-out 1;
+  }
+  .volume-btn[aria-pressed='true'] [data-icon='volume'] .vol-w2 {
+    animation: lsc-vol-chime 0.62s ease-out 0.09s 1;
+  }
+
+  /* ---------- Nine platforms: ambient loops ONLY in .platforms.visible ---------- */
+  .platforms.visible li:nth-child(1) .bl-ant-l {
+    animation: lsc-bl-ant 4.4s ease-in-out -0.8s infinite;
+  }
+  .platforms.visible li:nth-child(1) .bl-ant-r {
+    animation: lsc-bl-ant 4.4s ease-in-out -3s infinite;
+  }
+  .platforms.visible li:nth-child(1) .bl-eye {
+    animation: lsc-eye-blink 5.2s linear -1.6s infinite;
+  }
+  .platforms.visible li:nth-child(1) .bl-eye + .bl-eye {
+    animation-delay: -1.56s;
+  }
+  .platforms.visible li:nth-child(2) .tk-unit {
+    animation: lsc-tk-idle 3.8s ease-in-out -1.2s infinite;
+  }
+  .platforms.visible li:nth-child(2) .tk-echo-off {
+    animation: lsc-tk-echo-amb 3.8s ease-in-out -1.2s infinite;
+  }
+  .platforms.visible li:nth-child(3) .hy-gaze {
+    animation: lsc-gaze-drift 5.8s ease-in-out -2.2s infinite;
+  }
+  .platforms.visible li:nth-child(3) .hy-eye {
+    animation: lsc-eye-blink 6.2s linear -3.7s infinite;
+  }
+  .platforms.visible li:nth-child(4) .dy-swim {
+    animation: lsc-dy-sway 4.6s ease-in-out -1.7s infinite;
+  }
+  .platforms.visible li:nth-child(4) .dy-bubble {
+    animation: lsc-bubble-amb 5.4s ease-out -2.4s infinite;
+  }
+  .platforms.visible li:nth-child(4) .dy-bubble.b2 {
+    animation-delay: -1.9s;
+  }
+  .platforms.visible li:nth-child(5) .ks-spoke-l {
+    animation: lsc-rotate-cw 5.4s linear infinite;
+  }
+  .platforms.visible li:nth-child(5) .ks-spoke-r {
+    animation: lsc-rotate-cw 3.8s linear infinite reverse;
+  }
+  .platforms.visible li:nth-child(6) .xhs-flip {
+    animation: lsc-xhs-idle 5.6s ease-in-out -3.1s infinite;
+  }
+  .platforms.visible li:nth-child(7) .wb-w1 {
+    animation: lsc-wb-emit 3.6s ease-in-out -0.6s infinite;
+  }
+  .platforms.visible li:nth-child(7) .wb-w2 {
+    animation: lsc-wb-emit 3.6s ease-in-out -0.32s infinite;
+  }
+  .platforms.visible li:nth-child(8) .tw-e1 {
+    animation: lsc-tw-wink-a 6.4s linear -1.9s infinite;
+  }
+  .platforms.visible li:nth-child(8) .tw-e2 {
+    animation: lsc-tw-wink-b 6.4s linear -1.9s infinite;
+  }
+  .platforms.visible li:nth-child(9) .kk-up {
+    animation: lsc-kk-amb 5.2s ease-in-out -1.5s infinite;
+  }
+  .platforms.visible li:nth-child(9) .kk-dn {
+    animation: lsc-kk-amb 5.2s ease-in-out -1.68s infinite;
+  }
+
+  /* ---------- Nine platforms: hover / touch interaction bursts ---------- */
+  /* Bilibili: antenna wiggle + blink-glance + TV hop */
+  .platforms li:is(:hover, :active) [data-icon='bilibili'] .bl-tv-g {
+    animation: lsc-bl-hop 0.85s cubic-bezier(0.26, 0.8, 0.24, 1) 1;
+  }
+  .platforms li:is(:hover, :active) [data-icon='bilibili'] .bl-ant-l {
+    animation: lsc-bl-ant-l 0.88s ease-in-out 1;
+  }
+  .platforms li:is(:hover, :active) [data-icon='bilibili'] .bl-ant-r {
+    animation: lsc-bl-ant-r 0.88s ease-in-out 1;
+  }
+  .platforms li:is(:hover, :active) [data-icon='bilibili'] .bl-eye {
+    animation: lsc-bl-eye-glance 0.92s ease-in-out 1;
+  }
+
+  /* Douyin: beat bounce + echo phase separation */
+  .platforms li:is(:hover, :active) [data-icon='tiktok'] .tk-unit {
+    animation: lsc-tk-beat 0.9s cubic-bezier(0.26, 0.8, 0.24, 1) 1;
+  }
+  .platforms li:is(:hover, :active) [data-icon='tiktok'] .tk-echo-off {
+    animation: lsc-tk-echo-shift 0.9s ease-in-out 1;
+  }
+
+  /* Huya: tiger alert perk + eye dart */
+  .platforms li:is(:hover, :active) [data-icon='huya'] .hy-unit {
+    animation: lsc-hy-perk 0.88s cubic-bezier(0.26, 0.8, 0.24, 1) 1;
+  }
+  .platforms li:is(:hover, :active) [data-icon='huya'] .hy-gaze {
+    animation: lsc-gaze-dart 0.88s ease-in-out 1;
+  }
+  .platforms li:is(:hover, :active) [data-icon='huya'] .hy-eye {
+    animation: lsc-eye-flash 0.88s ease-in-out 1;
+  }
+
+  /* Douyu: swim dart + iris chase + bubbles */
+  .platforms li:is(:hover, :active) [data-icon='douyu'] .dy-swim {
+    animation: lsc-dy-dart 0.95s cubic-bezier(0.25, 0.8, 0.3, 1) 1;
+  }
+  .platforms li:is(:hover, :active) [data-icon='douyu'] .dy-iris {
+    animation: lsc-dy-iris 0.95s ease-in-out 1;
+  }
+  .platforms li:is(:hover, :active) [data-icon='douyu'] .dy-bubble {
+    animation: lsc-bubble-pop 1.05s ease-out 1;
+  }
+  .platforms li:is(:hover, :active) [data-icon='douyu'] .dy-bubble.b2 {
+    animation-delay: 0.14s;
+  }
+
+  /* Kuaishou: reel gear spin + camera shutter */
+  .platforms li:is(:hover, :active) [data-icon='kuaishou'] .ks-spoke-l {
+    animation: lsc-rotate-cw 0.9s cubic-bezier(0.2, 0.8, 0.25, 1) 1;
+  }
+  .platforms li:is(:hover, :active) [data-icon='kuaishou'] .ks-spoke-r {
+    animation: lsc-rotate-cw 0.9s cubic-bezier(0.2, 0.8, 0.25, 1) 1 reverse;
+  }
+  .platforms li:is(:hover, :active) [data-icon='kuaishou'] .ks-body {
+    animation: lsc-ks-shutter 0.72s cubic-bezier(0.26, 0.8, 0.24, 1) 1;
+  }
+  .platforms li:is(:hover, :active) [data-icon='kuaishou'] .ks-reels-g {
+    animation: lsc-ks-reel-rock 0.72s ease-in-out 1;
+  }
+
+  /* Xiaohongshu: page-flip card turn + soft badge halo */
+  .platforms li:is(:hover, :active) [data-icon='xiaohongshu'] .xhs-flip {
+    animation: lsc-xhs-flip 0.86s cubic-bezier(0.3, 0.75, 0.25, 1) 1;
+  }
+  .platforms li:is(:hover, :active) [data-icon='xiaohongshu'] {
+    animation: lsc-xhs-halo 0.9s ease-out 1;
+  }
+
+  /* Weibo: sequential broadcast waves + focus tilt */
+  .platforms li:is(:hover, :active) [data-icon='sinaweibo'] .wb-body {
+    animation: lsc-wb-tilt 0.9s cubic-bezier(0.26, 0.8, 0.24, 1) 1;
+  }
+  .platforms li:is(:hover, :active) [data-icon='sinaweibo'] .wb-w1 {
+    animation: lsc-wb-emit 0.8s ease-out 1;
+  }
+  .platforms li:is(:hover, :active) [data-icon='sinaweibo'] .wb-w2 {
+    animation: lsc-wb-emit 0.8s ease-out 0.12s 1;
+  }
+
+  /* Twitch: bubble pop + gaze + sequential winks */
+  .platforms li:is(:hover, :active) [data-icon='twitch'] .tw-bubble {
+    animation: lsc-tw-pop 0.88s cubic-bezier(0.25, 0.85, 0.3, 1) 1;
+  }
+  .platforms li:is(:hover, :active) [data-icon='twitch'] .tw-eyes {
+    animation: lsc-gaze-dart 0.88s ease-in-out 1;
+  }
+  .platforms li:is(:hover, :active) [data-icon='twitch'] .tw-e1 {
+    animation: lsc-tw-wink-now 0.7s ease-in-out 1;
+  }
+  .platforms li:is(:hover, :active) [data-icon='twitch'] .tw-e2 {
+    animation: lsc-tw-wink-now 0.7s ease-in-out 0.18s 1;
+  }
+
+  /* Kick: pixel arms piston thrust against steady stem */
+  .platforms li:is(:hover, :active) [data-icon='kick'] .kk-up {
+    animation: lsc-kk-up 0.78s cubic-bezier(0.2, 0.85, 0.25, 1) 1;
+  }
+  .platforms li:is(:hover, :active) [data-icon='kick'] .kk-dn {
+    animation: lsc-kk-dn 0.78s cubic-bezier(0.2, 0.85, 0.25, 1) 1;
+  }
+  .platforms li:is(:hover, :active) [data-icon='kick'] .kk-stem {
+    animation: lsc-kk-stem 0.78s ease-out 1;
+  }
+
+  /* Selected chapter links keep a poised, non-looping state */
+  .chapters a[aria-current] [data-icon] svg {
+    transition: transform 0.4s cubic-bezier(0.26, 0.8, 0.24, 1), filter 0.3s ease;
+  }
+  .chapters a:is(:hover, :focus-visible, :active) [data-icon] svg {
+    transform: scale(1.05);
+  }
+  .chapters a[aria-current]:is(:hover, :focus-visible, :active) [data-icon] svg {
+    transform: scale(1.08);
+  }
+  .align[aria-pressed='true'] [data-icon='align'] .apart {
+    transform: scaleX(0.72);
+  }
+}
+
+/* Touch devices: clear pressed feedback and non-hover selected poses */
+@media (hover: none) and (prefers-reduced-motion: no-preference) {
+  .platforms li:active i > svg {
+    animation-duration: 0.5s;
+  }
+  .chapters a:active [data-icon='cut'] .blade-a { animation-duration: 0.7s; }
+  .chapters a:active [data-icon='cut'] .blade-b { animation-duration: 0.7s; }
+  .chapters a:active [data-icon='sound'] .eq-bar { animation-duration: 0.8s; }
+  .chapters a:active [data-icon='scan'] :is(.laser, .scan-glow) { animation-iteration-count: 1; }
+  .chapters a:active [data-icon='scan'] .scan-corners { animation-iteration-count: 1; }
+}
+
+/* Reduced motion: completely static icons, no transitions, no non-rest poses */
+@media (prefers-reduced-motion: reduce) {
+  [data-icon],
+  [data-icon] svg,
+  [data-icon] svg *,
+  .platforms li i,
+  .float-tool.cut i,
+  .float-tool.sound i {
+    animation: none !important;
+    transition: none !important;
+  }
+  [data-icon] svg,
+  [data-icon] svg * {
+    transform: none !important;
+    stroke-dashoffset: 0 !important;
+  }
+  [data-icon='brand'] .play-halo,
+  [data-icon='brand'] .cb-sheen,
+  [data-icon='cut'] .cut-flash,
+  [data-icon='sound'] .sound-pulse,
+  [data-icon='scan'] .scan-glow,
+  [data-icon='check'] .check-glint,
+  [data-icon='chevron'] .chev-ghost,
+  [data-icon='douyu'] .dy-bubble {
+    opacity: 0 !important;
+  }
+  .volume-btn[aria-pressed='false'] [data-icon='volume'] .vol-w1,
+  .volume-btn[aria-pressed='false'] [data-icon='volume'] .vol-w2 {
+    stroke-opacity: 0.16;
+  }
+}

@@ -1,0 +1,459 @@
+@media (max-width: 1120px) {
+  :root {
+    --bar: 72px;
+  }
+  .container {
+    width: 90%;
+  }
+  .hero {
+    min-height: 515px;
+  }
+  .hero-copy p {
+    max-width: 24em;
+  }
+  .hero-copy p span {
+    display: inline;
+  }
+  .hero-actions {
+    gap: 12px;
+    margin-top: 28px;
+  }
+  .button:not(.small) {
+    min-height: 51px;
+    font-size: 15px;
+    padding-inline: 20px;
+  }
+  .platforms {
+    padding-bottom: 50px;
+  }
+  .platforms li {
+    gap: 6px;
+  }
+  .platforms ul {
+    gap: 12px;
+  }
+  .gallery-list small {
+    font-size: 13px;
+  }
+  .gallery-list button {
+    padding: 14px;
+    font-size: 17px;
+  }
+  .gallery-grid {
+    gap: 4%;
+    grid-template-columns: 29% 67%;
+  }
+}
+@media (max-width: 960px) {
+  .github span {
+    display: none;
+  }
+  .header-actions {
+    gap: 20px;
+  }
+  nav {
+    margin: 0;
+  }
+  .hero {
+    grid-template-columns: 47% 53%;
+    min-height: 465px;
+  }
+  h1 {
+    font-size: 5.9vw;
+  }
+  .hero-copy p {
+    font-size: 15px;
+    width: 94%;
+    line-height: 1.82;
+    margin-top: 18px;
+  }
+  .stage {
+    margin-left: -2%;
+  }
+  .hero-actions .button {
+    font-size: 14px;
+    min-height: 48px;
+    gap: 8px;
+    padding-inline: 15px;
+    border-radius: 13px;
+  }
+  .release {
+    font-size: 12px;
+    gap: 10px;
+    margin-top: 18px;
+  }
+  .release > :not(:first-child)::before {
+    margin-right: 2px;
+  }
+  .platforms li {
+    font-size: 14px;
+    gap: 5px;
+  }
+  .platforms ul {
+    gap: 10px;
+  }
+  .gallery-grid {
+    grid-template-columns: 1fr;
+    gap: 25px;
+    margin-top: 36px;
+  }
+  .gallery-list {
+    display: flex;
+    justify-content: space-between;
+  }
+  .gallery-list button {
+    gap: 9px;
+    align-items: center;
+    font-size: 16px;
+    padding-inline: 20px;
+  }
+  .gallery-list small {
+    display: none;
+  }
+  .gallery-list i {
+    margin: 0;
+  }
+}
+@media (max-width: 780px) {
+  :root {
+    --bar: 65px;
+  }
+  .container {
+    width: min(90%, 600px);
+  }
+  .top-inner {
+    width: 91%;
+    max-width: none;
+  }
+  .top {
+    background: #fffffff5;
+  }
+  .menu {
+    display: block;
+    position: relative;
+    background: transparent;
+  }
+  .menu i {
+    width: 25px;
+    height: 25px;
+  }
+  .header-actions {
+    gap: 15px;
+  }
+  .brand {
+    font-size: 24px;
+    gap: 8px;
+  }
+  .brand [data-icon] {
+    width: 32px;
+    height: 32px;
+  }
+  .small {
+    font-size: 13px;
+    padding-inline: 14px;
+    min-height: 36px;
+    border-radius: 10px;
+  }
+  nav {
+    display: none;
+    position: absolute;
+    inset: 100% 0 auto 0;
+    height: auto;
+    background: white;
+    box-shadow: 0 20px 26px #253d5112;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0;
+    padding: 0 5% 14px;
+  }
+  nav.visible {
+    display: flex;
+  }
+  nav a {
+    height: 52px;
+    border-top: 1px solid #edf2f4;
+  }
+  nav a::after {
+    left: auto;
+    right: 0;
+    bottom: 50%;
+  }
+  .hero {
+    grid-template-columns: 100%;
+    padding: 55px 0 0;
+    text-align: center;
+    justify-items: center;
+  }
+  h1 {
+    font-size: clamp(43px, 9vw, 60px);
+    line-height: 1.22;
+  }
+  .hero-copy {
+    padding: 0;
+    max-width: 470px;
+  }
+  .hero-copy p {
+    max-width: 28em;
+    margin: 18px auto 0;
+    font-size: 16px;
+    text-align: center;
+    text-wrap: balance;
+    width: 100%;
+  }
+  .specs dl {
+    display: block;
+  }
+  .specs dt {
+    padding: 13px 0 4px;
+  }
+  .specs dd {
+    padding: 0 0 15px;
+    border: 0;
+    font-size: 14px;
+  }
+  .specs summary {
+    font-size: 14px;
+  }
+  .hero-copy p span {
+    display: inline-block;
+  }
+  .hero-copy p span:last-child {
+    display: block;
+  }
+  .hero-actions,
+  .release {
+    justify-content: center;
+  }
+  .hero-actions {
+    margin-top: 24px;
+  }
+  .stage {
+    margin: 24px 0 0;
+    width: min(98%, 500px);
+  }
+  .art {
+    left: -1.5%;
+  }
+  .current {
+    height: 35%;
+    width: 185%;
+    right: -20%;
+    bottom: 0;
+  }
+  .platforms {
+    padding: 24px 0 44px;
+  }
+  .platforms ul {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 24px 12px;
+    margin: 26px auto 0;
+    max-width: 470px;
+  }
+  .platforms li {
+    justify-content: center;
+    font-size: 16px;
+    gap: 8px;
+  }
+  .platforms h2 {
+    font-size: 13px;
+    gap: 14px;
+  }
+  .gallery-list {
+    gap: 5px;
+  }
+  .gallery-list button {
+    font-size: 14px;
+    padding: 12px;
+    gap: 7px;
+    border-radius: 12px;
+  }
+  .gallery-head .inline {
+    font-size: 14px;
+  }
+  .gallery-head {
+    flex-wrap: wrap;
+    gap: 15px;
+  }
+  .help {
+    display: block;
+  }
+  .help .inline {
+    margin: 14px 0 32px;
+  }
+  .questions p {
+    font-size: 15px;
+    margin-right: 14px;
+  }
+  summary {
+    font-size: 16px;
+    padding: 19px 0;
+    gap: 10px;
+  }
+  .download h2 {
+    font-size: clamp(23px, 5.4vw, 32px);
+  }
+  .download p {
+    font-size: 15px;
+    max-width: 28em;
+    margin-inline: auto;
+  }
+  footer {
+    flex-wrap: wrap;
+    justify-content: center;
+    padding-block: 34px;
+    gap: 12px;
+  }
+  footer div {
+    width: 100%;
+    margin: 12px 0 0;
+    justify-content: center;
+    gap: 20px;
+    font-size: 13px;
+  }
+}
+@media (max-width: 540px) {
+  .section {
+    padding-block: 55px;
+  }
+  .hero {
+    padding-top: 44px;
+  }
+  .header-actions {
+    gap: 11px;
+  }
+  .github {
+    padding: 6px;
+  }
+  h1 {
+    font-size: clamp(38px, 11.3vw, 54px);
+  }
+  .hero-copy p {
+    width: 96%;
+    font-size: 15px;
+    line-height: 1.85;
+    max-width: 23em;
+  }
+  .hero-actions .button {
+    font-size: 14px;
+    gap: 7px;
+    padding-inline: 16px;
+  }
+  .hero-actions i {
+    width: 18px;
+    height: 18px;
+  }
+  .hero-actions {
+    gap: 10px;
+  }
+  .release {
+    font-size: 12px;
+  }
+  .stage {
+    width: 105%;
+    margin-top: 21px;
+  }
+  .platforms {
+    padding-top: 21px;
+  }
+  .platforms li {
+    font-size: 14px;
+    gap: 6px;
+  }
+  h3 {
+    font-size: 23px;
+  }
+  h2 {
+    font-size: 28px;
+  }
+  .gallery-head .inline {
+    font-size: 13px;
+  }
+  .gallery-list button {
+    flex-direction: column;
+    padding: 10px 3%;
+    font-size: 13px;
+  }
+  .gallery-grid {
+    gap: 20px;
+    margin-top: 25px;
+  }
+  .gallery-shots i {
+    width: 32px;
+    height: 32px;
+    padding: 7px;
+    right: 8px;
+    bottom: 8px;
+    border-radius: 10px;
+  }
+  .gallery-shots button {
+    border-radius: 8px;
+  }
+  .download .hero-actions {
+    flex-direction: column;
+  }
+  .download .button {
+    width: min(265px, 100%);
+  }
+  .download .release {
+    font-size: 13px;
+  }
+  footer div {
+    gap: 15px;
+    font-size: 12px;
+  }
+  .viewer-top h2 {
+    font-size: 15px;
+  }
+  .viewer-top {
+    padding: 8px 10px 8px 16px;
+  }
+  dialog p {
+    font-size: 13px;
+    padding: 14px 16px;
+  }
+  dialog {
+    border-radius: 15px;
+  }
+}
+@media (max-width: 375px) {
+  .hero-actions .button {
+    padding-inline: 12px;
+    font-size: 13px;
+  }
+  .hero-copy p {
+    font-size: 14px;
+  }
+  .gallery-list button {
+    font-size: 12px;
+  }
+  .gallery-head {
+    display: block;
+  }
+  .gallery-head .inline {
+    margin-top: 12px;
+  }
+  .hero-copy p span:last-child {
+    display: inline;
+  }
+  .gallery-list button {
+    padding-inline: 2%;
+  }
+  .header-actions {
+    gap: 6px;
+  }
+  .header-actions .github {
+    display: none;
+  }
+  .release {
+    gap: 7px;
+    font-size: 11px;
+  }
+  .platforms li {
+    font-size: 13px;
+    gap: 5px;
+  }
+  footer div {
+    gap: 11px;
+  }
+}
