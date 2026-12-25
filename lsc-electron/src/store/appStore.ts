@@ -35,8 +35,8 @@ interface RoomUIState {
   review_path?: string
   /** 回看目标位置（录制轴秒） */
   review_seek_sec?: number
-  /** 回看源首帧在录制轴上的偏移（秒，可为负）：recordingAxis = playerTime + offset */
-  review_offset_sec?: number
+  /** 回看源首帧在录制轴上的偏移（秒，可为负）；未探测到时为 null，禁止默认当 0 截断语义 */
+  review_offset_sec?: number | null
   /** 回看通道首帧是否已到达（预热切换：未到达前不隐藏 live 画面） */
   review_feeding?: boolean
   /** 回看通道错误文案 */
@@ -45,6 +45,8 @@ interface RoomUIState {
 
 interface AppState {
   rooms: RoomSession[]
+  /** rooms 的 O(1) 索引镜像（room_id -> RoomSession），由所有 room 变更 action 同步维护 */
+  roomsById: Record<string, RoomSession>
   selectedRoomId: string | null
   clips: ClipSegment[]
   settings: RecordSettings
@@ -141,33 +143,64 @@ const defaultAppSettings: AppSettings = {
   defaultMuteAll: true,
 }
 
-/** rooms_updated 浅比较：字段全同则跳过 set，避免无意义整树替换。 */
-function roomsShallowEqual(a: RoomSession[], b: RoomSession[]): boolean {
+/** RoomSession 全部字段的静态键表（与 src/types/index.ts RoomSession 一一对应，禁动态 Object.keys 分配）。 */
+const ROOM_KEYS = [
+  'room_id', 'room_url', 'platform', 'platform_name', 'canonical_room_id', 'streamer_name', 'streamer',
+  'stream_title', 'title', 'is_connecting', 'is_connected', 'is_recording', 'is_recording_starting',
+  'is_recording_queued', 'recording_queue_position', 'is_reconnecting', 'record_output_path',
+  'dvr_output_path', 'record_manifest_path', 'record_started_at', 'record_size_mb', 'last_error',
+  'preview_enabled', 'preview_paused', 'preview_muted', 'stream_url', 'mark_in', 'mark_out',
+  'mark_in_wallclock', 'mark_out_wallclock', 'recording_start_mono', 'recording_media_start_mono',
+  'recording_to_preview_delta', 'preview_clock_epoch_id', 'recording_id', 'preview_latency',
+  'content_offset', 'preview_frame_data', 'mse_error', 'mse_reconnecting', 'preview_phase',
+  'preview_mode', 'preview_review_start_sec', 'preview_epoch_id', 'is_live', 'preview_quality',
+  'category', 'align_group_id', 'pipeline_health',
+] as const
+
+const HEALTH_KEYS = [
+  'schema_version', 'platform_id', 'pipeline_mode', 'platform', 'support_level',
+  'connection_policy', 'credential_status', 'credential_kinds', 'resolver',
+  'ingest', 'recording', 'preview', 'error', 'failure_kind', 'lease_id', 'candidate_id',
+  'quality_id', 'protocol', 'cdn_id', 'lease_expires_at', 'lease_refresh_at',
+  'manifest_path', 'generation', 'upstream_generation', 'recovery_attempt', 'max_recovery_attempts',
+  'resources', 'updated_at',
+] as const
+
+function healthEqual(
+  l: Record<string, unknown> | undefined,
+  r: Record<string, unknown> | undefined,
+): boolean {
+  if (l === r) return true
+  if (!l || !r) return false
+  for (let i = 0; i < HEALTH_KEYS.length; i += 1) {
+    const k = HEALTH_KEYS[i]
+    const lv = l[k]
+    const rv = r[k]
+    if (lv === rv) continue
+    if (k === 'credential_kinds' || k === 'resources') {
+      if (JSON.stringify(lv) !== JSON.stringify(rv)) return false
+    } else {
+      return false
+    }
+  }
+  return true
+}
+
+/** rooms_updated 浅比较：字段全同则跳过 set，避免无意义整树替换（静态键循环，零键数组分配）。 */
+export function roomsShallowEqual(a: RoomSession[], b: RoomSession[]): boolean {
   if (a === b) return true
-  if (a.length !== b.length) return false
-  for (let i = 0; i < a.length; i++) {
+  if (!a || !b || a.length !== b.length) return false
+  for (let i = 0; i < a.length; i += 1) {
     const left = a[i] as unknown as Record<string, unknown>
     const right = b[i] as unknown as Record<string, unknown>
-    const keys = new Set([...Object.keys(left), ...Object.keys(right)])
-    for (const key of keys) {
+    if (left === right) continue
+    for (let j = 0; j < ROOM_KEYS.length; j += 1) {
+      const key = ROOM_KEYS[j]
       if (key === 'pipeline_health') {
-        const l = left[key] as Record<string, unknown> | undefined
-        const r = right[key] as Record<string, unknown> | undefined
-        const healthKeys = [
-          'schema_version', 'platform_id', 'pipeline_mode', 'platform', 'support_level',
-          'connection_policy', 'credential_status', 'credential_kinds', 'resolver',
-          'ingest', 'recording', 'preview', 'error', 'failure_kind', 'lease_id', 'candidate_id',
-          'quality_id', 'protocol', 'cdn_id', 'lease_expires_at', 'lease_refresh_at',
-          'generation', 'upstream_generation', 'recovery_attempt', 'max_recovery_attempts', 'resources',
-        ]
-        if (healthKeys.some((healthKey) => {
-          const leftValue = l?.[healthKey]
-          const rightValue = r?.[healthKey]
-          if (healthKey === 'credential_kinds' || healthKey === 'resources') {
-            return JSON.stringify(leftValue) !== JSON.stringify(rightValue)
-          }
-          return leftValue !== rightValue
-        })) return false
+        if (!healthEqual(
+          left.pipeline_health as Record<string, unknown> | undefined,
+          right.pipeline_health as Record<string, unknown> | undefined,
+        )) return false
         continue
       }
       if (left[key] !== right[key]) return false
@@ -176,8 +209,16 @@ function roomsShallowEqual(a: RoomSession[], b: RoomSession[]): boolean {
   return true
 }
 
+function buildRoomsById(rooms: RoomSession[]): Record<string, RoomSession> {
+  const map: Record<string, RoomSession> = Object.create(null)
+  for (const room of rooms) map[room.room_id] = room
+  return map
+}
+
+
 export const useAppStore = create<AppState & AppActions>((set) => ({
   rooms: [],
+  roomsById: {},
   selectedRoomId: null,
   clips: [],
   settings: defaultSettings,
@@ -202,6 +243,16 @@ export const useAppStore = create<AppState & AppActions>((set) => ({
     // 这些字段。整表替换时重新合并 uiState，避免 LIVE 标记、加载阶段与
     // MSE watchdog 在一次 rooms_updated 后退回未知状态。
     const previousById = new Map(state.rooms.map((room) => [room.room_id, room]))
+    const uiStateNext = { ...state.uiState }
+    let uiChanged = false
+    for (const incoming of rooms) {
+      const prev = previousById.get(incoming.room_id)
+      const ui = state.uiState[incoming.room_id]
+      if (ui?.preview_channel === 'review' && ui.review_offset_sec == null && prev?.preview_review_start_sec != null) {
+        uiStateNext[incoming.room_id] = { ...ui, review_offset_sec: prev.preview_review_start_sec }
+        uiChanged = true
+      }
+    }
     const mergedRooms = rooms.map((incoming) => {
       const prev = previousById.get(incoming.room_id)
       const ui = state.uiState[incoming.room_id]
@@ -221,7 +272,7 @@ export const useAppStore = create<AppState & AppActions>((set) => ({
         // 否则一次 rooms_updated 就会把回看画面"改回"直播通道（旧实现的状态残留根因）。
         preview_mode: localReview ? 'recording_review' : incoming.preview_mode,
         preview_review_start_sec: localReview
-          ? (ui?.review_offset_sec ?? prev?.preview_review_start_sec ?? 0)
+          ? (ui?.review_offset_sec ?? prev?.preview_review_start_sec ?? undefined)
           : (incoming.preview_review_start_sec ?? prev?.preview_review_start_sec),
         preview_phase: incoming.preview_phase ?? ui?.preview_phase ?? prev?.preview_phase,
         mse_error: incoming.mse_error ?? ui?.mse_error ?? prev?.mse_error,
@@ -237,23 +288,36 @@ export const useAppStore = create<AppState & AppActions>((set) => ({
           : prev?.preview_clock_epoch_id,
       }
     })
-    if (roomsShallowEqual(state.rooms, mergedRooms)) return state
-    return { rooms: mergedRooms }
+    if (roomsShallowEqual(state.rooms, mergedRooms)) {
+      const nextRoomsById = buildRoomsById(state.rooms)
+      if (state.rooms.length === 0 || Object.keys(state.roomsById).length !== state.rooms.length) {
+        return { roomsById: nextRoomsById, ...(uiChanged ? { uiState: uiStateNext } : {}) }
+      }
+      if (uiChanged) return { uiState: uiStateNext }
+      return state
+    }
+    return { rooms: mergedRooms, roomsById: buildRoomsById(mergedRooms), ...(uiChanged ? { uiState: uiStateNext } : {}) }
   }),
 
   addRoom: (room) =>
-    set((state) => ({
-      // 按 room_id 去重，已存在则更新
-      rooms: state.rooms.some((r) => r.room_id === room.room_id)
+    set((state) => {
+      const exists = room.room_id in state.roomsById
+      const nextRooms = exists
         ? state.rooms.map((r) => (r.room_id === room.room_id ? room : r))
-        : [...state.rooms, room],
-    })),
+        : [...state.rooms, room]
+      return {
+        rooms: nextRooms,
+        roomsById: { ...state.roomsById, [room.room_id]: room },
+      }
+    }),
 
   removeRoom: (roomId) =>
     set((state) => {
       const { [roomId]: _removedUiState, ...remainingUiState } = state.uiState
+      const { [roomId]: _removedById, ...remainingById } = state.roomsById
       return {
         rooms: state.rooms.filter((r) => r.room_id !== roomId),
+        roomsById: remainingById,
         selectedRoomId:
           state.selectedRoomId === roomId ? null : state.selectedRoomId,
         uiState: remainingUiState,
@@ -273,7 +337,12 @@ export const useAppStore = create<AppState & AppActions>((set) => ({
       const uiFields = ['preview_phase', 'mse_error', 'mse_reconnecting', 'preview_frame_data']
       const roomUpdates: Partial<RoomSession> = {}
       const uiUpdates: Partial<RoomUIState> = {}
+      const localReview = state.uiState[roomId]?.preview_channel === 'review'
       for (const [key, value] of Object.entries(updates)) {
+        // 回看期间后端增量字段也不得把 preview_mode 撕裂成 live_mse/degraded
+        if (key === 'preview_mode' && localReview && value !== 'recording_review') {
+          continue
+        }
         if (uiFields.includes(key)) {
           uiUpdates[key as keyof RoomUIState] = value as any
           // RoomCard / Workbench 的热路径直接消费 RoomSession。同步镜像一份，
@@ -283,10 +352,14 @@ export const useAppStore = create<AppState & AppActions>((set) => ({
           roomUpdates[key as keyof RoomSession] = value as any
         }
       }
+      const prevRoom = state.roomsById[roomId] ?? state.rooms.find((r) => r.room_id === roomId)
+      const hasRoomUpdates = Object.keys(roomUpdates).length > 0 && Boolean(prevRoom)
+      const nextRoom = hasRoomUpdates && prevRoom ? { ...prevRoom, ...roomUpdates } : undefined
       return {
-        rooms: Object.keys(roomUpdates).length > 0
-          ? state.rooms.map((r) => (r.room_id === roomId ? { ...r, ...roomUpdates } : r))
+        rooms: nextRoom
+          ? state.rooms.map((r) => (r.room_id === roomId ? nextRoom : r))
           : state.rooms,
+        roomsById: nextRoom ? { ...state.roomsById, [roomId]: nextRoom } : state.roomsById,
         uiState: {
           ...state.uiState,
           [roomId]: { ...state.uiState[roomId], ...uiUpdates },
@@ -297,64 +370,85 @@ export const useAppStore = create<AppState & AppActions>((set) => ({
   // 增量更新单个房间（P0-2: rooms_updated 增量更新）
   updateRoomIncremental: (roomId: string, roomData: RoomSession) =>
     set((state) => {
-      const idx = state.rooms.findIndex(r => r.room_id === roomId)
-      if (idx === -1) {
+      const existing = state.roomsById[roomId] ?? state.rooms.find(r => r.room_id === roomId)
+      if (!existing) {
         // 新房间，追加
-        return { rooms: [...state.rooms, roomData] }
+        return { rooms: [...state.rooms, roomData], roomsById: { ...state.roomsById, [roomId]: roomData } }
       }
-      // 浅比较：只有引用变化时才更新
-      if (state.rooms[idx] === roomData) return state
-      const newRooms = [...state.rooms]
-      newRooms[idx] = { ...newRooms[idx], ...roomData }
-      return { rooms: newRooms }
+      const localReview = state.uiState[roomId]?.preview_channel === 'review'
+      const protectedData: Partial<RoomSession> = localReview
+        ? {
+            ...roomData,
+            preview_mode: 'recording_review',
+            preview_review_start_sec: state.uiState[roomId]?.review_offset_sec ?? existing.preview_review_start_sec,
+          }
+        : roomData
+      const nextRoom = { ...existing, ...protectedData }
+      if (existing === roomData && nextRoom === existing) return state
+      return {
+        rooms: state.rooms.map((r) => (r.room_id === roomId ? nextRoom : r)),
+        roomsById: { ...state.roomsById, [roomId]: nextRoom },
+      }
     }),
 
   // ── 回看通道（方案 A：本地文件回看，前端本地权威） ──
   enterReview: (roomId, payload) =>
-    set((state) => ({
-      rooms: state.rooms.map((r) =>
+    set((state) => {
+      const rooms = state.rooms.map((r) =>
         r.room_id === roomId
           ? {
               ...r,
               preview_mode: 'recording_review' as const,
-              preview_review_start_sec: payload.offsetSec ?? r.preview_review_start_sec ?? 0,
+              preview_review_start_sec: payload.offsetSec ?? undefined,
             }
           : r,
-      ),
-      uiState: {
-        ...state.uiState,
-        [roomId]: {
-          ...state.uiState[roomId],
-          preview_channel: 'review',
-          review_path: payload.path,
-          review_seek_sec: payload.seekSec,
-          review_offset_sec: payload.offsetSec ?? state.uiState[roomId]?.review_offset_sec ?? 0,
-          review_feeding: false,
-          review_error: undefined,
+      )
+      const prevOffset = state.uiState[roomId]?.review_offset_sec
+      const nextOffset: number | null = payload.offsetSec ?? (prevOffset != null ? prevOffset : null)
+      const nextRoom = rooms.find((r) => r.room_id === roomId)
+      return {
+        rooms,
+        roomsById: nextRoom ? { ...state.roomsById, [roomId]: nextRoom } : state.roomsById,
+        uiState: {
+          ...state.uiState,
+          [roomId]: {
+            ...state.uiState[roomId],
+            preview_channel: 'review',
+            review_path: payload.path,
+            review_seek_sec: payload.seekSec,
+            review_offset_sec: nextOffset,
+            review_feeding: false,
+            review_error: undefined,
+          },
         },
-      },
-    })),
+      }
+    }),
 
   exitReview: (roomId) =>
-    set((state) => ({
-      rooms: state.rooms.map((r) =>
+    set((state) => {
+      const rooms = state.rooms.map((r) =>
         r.room_id === roomId
           ? { ...r, preview_mode: 'live_mse' as const, preview_review_start_sec: 0 }
           : r,
-      ),
-      uiState: {
-        ...state.uiState,
-        [roomId]: {
-          ...state.uiState[roomId],
-          preview_channel: 'live',
-          review_path: '',
-          review_seek_sec: 0,
-          review_offset_sec: 0,
-          review_feeding: false,
-          review_error: undefined,
+      )
+      const nextRoom = rooms.find((r) => r.room_id === roomId)
+      return {
+        rooms,
+        roomsById: nextRoom ? { ...state.roomsById, [roomId]: nextRoom } : state.roomsById,
+        uiState: {
+          ...state.uiState,
+          [roomId]: {
+            ...state.uiState[roomId],
+            preview_channel: 'live',
+            review_path: '',
+            review_seek_sec: 0,
+            review_offset_sec: null,
+            review_feeding: false,
+            review_error: undefined,
+          },
         },
-      },
-    })),
+      }
+    }),
 
   setReviewFeeding: (roomId, feeding) =>
     set((state) => ({
@@ -373,15 +467,20 @@ export const useAppStore = create<AppState & AppActions>((set) => ({
     })),
 
   setReviewOffset: (roomId, offsetSec) =>
-    set((state) => ({
-      rooms: state.rooms.map((r) =>
+    set((state) => {
+      const rooms = state.rooms.map((r) =>
         r.room_id === roomId ? { ...r, preview_review_start_sec: offsetSec } : r,
-      ),
-      uiState: {
-        ...state.uiState,
-        [roomId]: { ...state.uiState[roomId], review_offset_sec: offsetSec },
-      },
-    })),
+      )
+      const nextRoom = rooms.find((r) => r.room_id === roomId)
+      return {
+        rooms,
+        roomsById: nextRoom ? { ...state.roomsById, [roomId]: nextRoom } : state.roomsById,
+        uiState: {
+          ...state.uiState,
+          [roomId]: { ...state.uiState[roomId], review_offset_sec: offsetSec },
+        },
+      }
+    }),
 
   setSelectedRoomId: (roomId) => set({ selectedRoomId: roomId }),
 

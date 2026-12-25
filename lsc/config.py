@@ -270,7 +270,12 @@ class LscConfig:
     # 预览视频直通：源已确认 H.264 且本次预览不缩放时用 -c:v copy 免转码（BUG-07）。
     # 默认开；某平台怪流出不了首帧时置 false 即回退到原转码路径。
     shared_ingest_preview_copy: bool = True
-    shared_ingest_recording_queue_bytes: int = 2 * 1024 * 1024
+    # 预览 H.264 直通升级：即使请求「高清」等标准画质预设，只要源确认是 H.264
+    # 且未被多路压力降分辨率，也允许 -c:v copy 免转码。受 shared_ingest_preview_copy
+    # 总开关约束。
+    shared_ingest_preview_prefer_copy: bool = True
+    # 录制 TS 队列缓冲：2 MiB 在 8 Mbps 下仅约 2s，磁盘短暂抖动就会丢包。
+    shared_ingest_recording_queue_bytes: int = 4 * 1024 * 1024
     # V2 管线为双闸启用：platform_pipeline_v2_enabled 与 allowlist 必须
     # 同时满足（见 is_platform_pipeline_v2_enabled）。默认双关，生产走
     # legacy parse_stream；开启灰度时同时配置 allowlist。
@@ -368,6 +373,7 @@ def _load_config_overrides() -> dict:
         "shared_ingest_preview_crf",
         "shared_ingest_preview_preset",
         "shared_ingest_preview_copy",
+        "shared_ingest_preview_prefer_copy",
         "shared_ingest_recording_queue_bytes",
         "platform_pipeline_v2_enabled",
         "platform_pipeline_v2_allowlist",

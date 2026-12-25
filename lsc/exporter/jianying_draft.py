@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import json
 import logging
 import os
 import re
 import shutil
 import time
+import uuid
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -17,6 +19,18 @@ _log = logging.getLogger(__name__)
 _ILLEGAL = re.compile(r'[<>:"/\\|?*]')
 _MIN_SEG_SEC = 0.2
 _MAX_DRAFT_DURATION_SEC = 150.0
+_US_PER_SEC = 1_000_000
+#: 剪映明文 draft_content.json 模板格式版本（pyJianYingDraft 0.3.0 模板 version=360000 / app 5.9.0）。
+_DRAFT_FORMAT_VERSION = "360000"
+_DRAFT_APP_VERSION = "5.9.0"
+
+
+@dataclass(slots=True)
+class SessionDraftResult(JianyingDraftResult):
+    """``build_session_draft`` 返回结果，在兼容原形状的基础上附加兼容元数据。"""
+
+    draft_id: str = ""
+    draft_format_version: str = ""
 
 
 @dataclass(slots=True)
@@ -331,11 +345,93 @@ def resolve_common_range(clip: dict[str, Any], ctx: Any) -> tuple[float, float, 
     return None
 
 
-def seconds_trange(start_sec: float, dur_sec: float) -> Any:
-    """构造 pyJianYingDraft Timerange（秒 → 带单位字符串，避免微秒陷阱）。"""
+def microsecond_timerange(start_us: int, dur_us: int) -> Any:
+    """用精确整数微秒构造 Timerange（避免浮点秒字符串二次舍入）。"""
     from pyJianYingDraft import trange  # type: ignore[import-untyped]
 
-    return trange(f"{start_sec}s", f"{dur_sec}s")
+    # pyJianYingDraft.tim() 对 int/float 直接 int(round(inp))，单位即微秒。
+    return trange(int(start_us), int(dur_us))
+
+
+def _sec_to_us_range(start_sec: float, dur_sec: float) -> tuple[int, int]:
+    """秒区间 → (start_us, dur_us)，首尾各自取整再相减，保证端点精确。"""
+    start_us = int(round(start_sec * _US_PER_SEC))
+    end_us = int(round((start_sec + dur_sec) * _US_PER_SEC))
+    return start_us, max(1, end_us - start_us)
+
+
+def seconds_trange(start_sec: float, dur_sec: float) -> Any:
+    """构造 pyJianYingDraft Timerange（整数微秒，避免 1µs 重叠与精度漂移）。"""
+    start_us, dur_us = _sec_to_us_range(start_sec, dur_sec)
+    return microsecond_timerange(start_us, dur_us)
+
+
+def _write_draft_meta_info(
+    draft_dir: str,
+    draft_root: str,
+    draft_name: str,
+    draft_id: str,
+) -> dict[str, Any]:
+    """更新 ``draft_meta_info.json``：写入新 UUID、名称与路径，保留模板其余键。"""
+    meta_path = os.path.join(draft_dir, "draft_meta_info.json")
+    meta: dict[str, Any] = {}
+    if os.path.isfile(meta_path):
+        try:
+            with open(meta_path, encoding="utf-8") as fh:
+                loaded = json.load(fh)
+            if isinstance(loaded, dict):
+                meta = loaded
+        except (OSError, ValueError) as exc:
+            _log.warning("读取 draft_meta_info.json 失败，使用模板外键重建: %s", exc)
+
+    meta["draft_id"] = draft_id
+    meta["draft_name"] = draft_name
+    meta["draft_fold_path"] = os.path.normpath(draft_dir)
+    meta["draft_root_path"] = os.path.normpath(draft_root)
+
+    tmp_path = f"{meta_path}.{uuid.uuid4().hex[:8]}.tmp"
+    try:
+        with open(tmp_path, "w", encoding="utf-8") as fh:
+            json.dump(meta, fh, ensure_ascii=False, indent=4)
+        os.replace(tmp_path, meta_path)
+    finally:
+        if os.path.isfile(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except OSError as exc:
+                _log.debug("清理 meta 临时文件失败: %s", exc)
+    return meta
+
+
+def get_draft_compatibility_metadata(draft_dir: str) -> dict[str, Any]:
+    """读取已生成草稿的兼容元数据（draft_id / content id / 格式版本）。"""
+    meta: dict[str, Any] = {}
+    content: dict[str, Any] = {}
+    try:
+        meta_path = os.path.join(draft_dir, "draft_meta_info.json")
+        if os.path.isfile(meta_path):
+            with open(meta_path, encoding="utf-8") as fh:
+                loaded = json.load(fh)
+            if isinstance(loaded, dict):
+                meta = loaded
+        content_path = os.path.join(draft_dir, "draft_content.json")
+        if os.path.isfile(content_path):
+            with open(content_path, encoding="utf-8") as fh:
+                loaded_c = json.load(fh)
+            if isinstance(loaded_c, dict):
+                content = loaded_c
+    except (OSError, ValueError) as exc:
+        _log.debug("读取草稿兼容元数据失败 (%s): %s", draft_dir, exc)
+
+    raw_platform = content.get("platform")
+    platform: dict[str, Any] = raw_platform if isinstance(raw_platform, dict) else {}
+    return {
+        "draft_id": str(meta.get("draft_id") or ""),
+        "content_id": str(content.get("id") or ""),
+        "draft_name": str(meta.get("draft_name") or ""),
+        "draft_format_version": str(content.get("version") or _DRAFT_FORMAT_VERSION),
+        "app_version": str(platform.get("app_version") or _DRAFT_APP_VERSION),
+    }
 
 
 def center_crop_9_16(*, width: int, height: int) -> Any:
@@ -502,6 +598,13 @@ def build_session_draft(
                     excluded_clips=list(excluded_clips),
                 )
         script = folder.create_draft(name, width, height, allow_replace=True)
+        # RISK-001: 每个新建草稿使用独立的大写 UUID4，避免模板固定 id 冲突。
+        # 兼容轻量 Fake Script（无 content dict 时跳过模板内写，落盘时仍写 meta）。
+        content_uuid = str(uuid.uuid4()).upper()
+        draft_id = str(uuid.uuid4()).upper()
+        script_content = getattr(script, "content", None)
+        if isinstance(script_content, dict):
+            script_content["id"] = content_uuid
         if existed:
             warnings.append("已覆盖同名草稿，若剪映中已打开请先关闭")
     except Exception as exc:
@@ -554,6 +657,9 @@ def build_session_draft(
     segments = 0
     placed_clip_count = 0
     materials: dict[str, Any] = {}
+    # 同轨上一段的结束微秒：消除亚毫秒独立舍入导致的 1µs 重叠/缝隙（RISK-021）。
+    last_end_us_by_track: dict[str, int] = {}
+    _MAX_ROUNDING_OVERLAP_US = 2_000
 
     def _material_for(room: RoomDraftSource) -> Any:
         if room.room_id in materials:
@@ -594,14 +700,19 @@ def build_session_draft(
                     draft_origin=origin,
                     dur_sec=dur_sec,
                 )
+                track_name = _track_label(r, "录制")
+                t_start_us, td_us = _sec_to_us_range(t0, td)
+                t_start_us = max(t_start_us, last_end_us_by_track.get(track_name, 0))
+                s_start_us, sd_us = _sec_to_us_range(s0, sd)
+                last_end_us_by_track[track_name] = t_start_us + td_us
                 vol = 0.0 if (options.non_main_volume_zero and not r.is_main) else 1.0
                 seg = draft.VideoSegment(
                     mat,
-                    seconds_trange(t0, td),
-                    source_timerange=seconds_trange(s0, sd),
+                    microsecond_timerange(t_start_us, td_us),
+                    source_timerange=microsecond_timerange(s_start_us, sd_us),
                     volume=vol,
                 )
-                script.add_segment(seg, _track_label(r, "录制"))
+                script.add_segment(seg, track_name)
                 segments += 1
 
         usable_clips: list[ClipDraftSource] = []
@@ -675,15 +786,29 @@ def build_session_draft(
                         warnings.append(
                             f"房间 {r.name} 片段「{c.label}」已按当前文件时长裁剪"
                         )
+                    track_name = _track_label(r, "切片")
+                    t_start_us, td_us = _sec_to_us_range(t0, td)
+                    prev_end_us = last_end_us_by_track.get(track_name, 0)
+                    delta_us = t_start_us - prev_end_us
+                    if track_name in last_end_us_by_track and abs(delta_us) <= _MAX_ROUNDING_OVERLAP_US:
+                        # 相邻片段的首尾理论相等，仅亚毫秒浮点/舍入产生 ±1µs 漂移：
+                        # 直接对齐到前段末尾微秒，保证严格首尾相接（0 重叠、0 缝隙）。
+                        t_start_us = prev_end_us
+                        dur_us_target = int(round(td * _US_PER_SEC))
+                        td_us = max(1, dur_us_target)
+                    s_start_us, sd_us = _sec_to_us_range(s0, sd)
                     vol = 0.0 if (options.non_main_volume_zero and not r.is_main) else 1.0
                     seg = draft.VideoSegment(
                         mat,
-                        seconds_trange(t0, td),
-                        source_timerange=seconds_trange(s0, sd),
+                        microsecond_timerange(t_start_us, td_us),
+                        source_timerange=microsecond_timerange(s_start_us, sd_us),
                         volume=vol,
                     )
                     try:
-                        script.add_segment(seg, _track_label(r, "切片"))
+                        script.add_segment(seg, track_name)
+                        last_end_us_by_track[track_name] = max(
+                            prev_end_us, t_start_us + td_us
+                        )
                     except Exception as exc:
                         # 防御：未知边界的重叠段跳过并告警，保证草稿仍可保存打开。
                         # 逐条留痕必须进 excluded_clips：只写 warnings 时响应的
@@ -712,28 +837,36 @@ def build_session_draft(
             if options.text_labels:
                 # 回合标签轨：主/副房同回合标签在公共轴上错位（media_start 差），
                 # 按时间去重只保留第一条，避免同轨重叠导致草稿保存失败。
-                text_segs: list[tuple[float, float, str]] = []
+                text_segs: list[tuple[int, int, str]] = []
                 for c in usable_clips:
                     t0 = c.common_start - origin
                     td = c.common_end - c.common_start
                     if td <= _MIN_SEG_SEC:
                         continue
+                    t_start_us, td_us = _sec_to_us_range(t0, td)
                     overlap = False
                     for et0, etd, _elabel in text_segs:
-                        if not (t0 + td <= et0 or et0 + etd <= t0):
+                        if not (t_start_us + td_us <= et0 or et0 + etd <= t_start_us):
                             overlap = True
                             break
                     if overlap:
                         continue
-                    text_segs.append((t0, td, c.label or "回合"))
-                for t0, td, label in text_segs:
+                    text_segs.append((t_start_us, td_us, c.label or "回合"))
+                prev_text_end_us = 0
+                for t_start_us, td_us, label in sorted(text_segs, key=lambda item: item[0]):
+                    t_start_us = max(t_start_us, prev_text_end_us)
+                    prev_text_end_us = t_start_us + td_us
                     script.add_segment(
-                        draft.TextSegment(label, seconds_trange(t0, td)),
+                        draft.TextSegment(label, microsecond_timerange(t_start_us, td_us)),
                         "回合标签",
                     )
                     segments += 1
 
+        # RISK-001 / RISK-002: 写入随机 UUID、草稿名称与路径，并记录兼容格式版本。
+        if isinstance(script_content, dict):
+            script_content["id"] = content_uuid
         script.save()
+        _write_draft_meta_info(draft_dir, draft_root, name, draft_id)
     except Exception as exc:
         # 任何构建/保存失败都要清理半成品目录，避免剪映注册损坏草稿
         _log.warning("剪映草稿生成失败，清理半成品目录: %s", exc, exc_info=True)
@@ -745,7 +878,10 @@ def build_session_draft(
             warnings=warnings,
             excluded_clips=list(excluded_clips),
         )
-    return JianyingDraftResult(
+    draft_format_version = str(
+        (script_content or {}).get("version") or _DRAFT_FORMAT_VERSION
+    ) if isinstance(script_content, dict) else _DRAFT_FORMAT_VERSION
+    return SessionDraftResult(
         success=True,
         draft_name=name,
         draft_dir=draft_dir,
@@ -754,4 +890,6 @@ def build_session_draft(
         placed_clip_count=placed_clip_count if options.include_clips else 0,
         excluded_clips=list(excluded_clips),
         warnings=warnings,
+        draft_id=draft_id,
+        draft_format_version=draft_format_version,
     )

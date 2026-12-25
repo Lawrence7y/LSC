@@ -481,6 +481,8 @@ class MseStreamer:
             # 诊断：INFO 脱敏，完整命令仅 DEBUG
             _log.info("FFmpeg command: %s", _redact_ffmpeg_cmd(cmd))
             popen_kwargs: dict = {
+                # stdin 从不写入：显式 DEVNULL，避免继承父进程 stdin 句柄。
+                "stdin": subprocess.DEVNULL,
                 "stdout": subprocess.PIPE,
                 "stderr": subprocess.PIPE,
                 "env": env,
@@ -576,7 +578,6 @@ class MseStreamer:
         """清理 FFmpeg 进程（不停止读取线程），用于启动失败时的进程回收。"""
         proc = self._process
         if proc is not None:
-            forget_child(proc)  # 中央账（§7.4）：进程即将不存在，必须先注销
             try:
                 if proc.poll() is None:
                     kill_process_tree(proc)
@@ -597,13 +598,14 @@ class MseStreamer:
                 except Exception as exc:
                     _log.debug("MSE stderr close failed: %s", exc)
                 self._process = None
+                # 中央账（§7.4）：确认 terminate/kill/wait 流程结束后才注销。
+                forget_child(proc)
 
     def stop(self) -> None:
         """Stop the streamer and clean up resources."""
         self._running = False
         proc = self._process
         if proc is not None:
-            forget_child(proc)  # 中央账（§7.4）：进程即将不存在，必须先注销
             try:
                 proc.terminate()
                 try:
@@ -626,6 +628,8 @@ class MseStreamer:
                 except Exception as exc:
                     _log.warning("MSE stderr pipe close failed: %s", exc)
                 self._process = None
+                # 中央账（§7.4）：terminate/kill/wait 结束后才注销。
+                forget_child(proc)
         if self._thread is not None and self._thread.is_alive():
             self._thread.join(timeout=2)
         if self._stderr_thread is not None and self._stderr_thread.is_alive():

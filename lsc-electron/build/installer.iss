@@ -16,6 +16,10 @@
 ;      重装到同目录是常态；CloseApplications 让运行中的旧实例先退出，避免
 ;      「文件被占用，装不上」。
 ;
+; Windows 长路径（RISK-020）：安装器保持 PrivilegesRequired=lowest（不要求管理员），
+; 但会在 [Code] 里只读检查 HKLM LongPathsEnabled，未启用时给出提示；录制/导出
+; 目录超过 260 个字符时建议用户在系统策略中启用长路径支持。
+;
 ; 手动编译：
 ;   "D:\Inno Setup 6\ISCC.exe" "/DMyAppVersion=1.5.2" installer.iss
 ; 或直接用封装脚本（推荐，自带产物验收与体积检查）：
@@ -23,7 +27,7 @@
 ; ==========================================================================
 
 #ifndef MyAppVersion
-  #define MyAppVersion "1.6.2"
+  #define MyAppVersion "1.7.0"
 #endif
 
 ; 安装包/快捷方式统一引用的可执行文件名（electron-builder productName 派生）。
@@ -90,3 +94,29 @@ Name: "{autodesktop}\LSC 直播切片系统"; Filename: "{app}\{#MyAppExeName}";
 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,LSC 直播切片系统}"; Flags: nowait postinstall skipifsilent
+
+[Code]
+function IsLongPathsEnabled(): Boolean;
+var
+  LongPathsValue: Cardinal;
+begin
+  Result := RegQueryDWordValue(
+    HKEY_LOCAL_MACHINE,
+    'SYSTEM\CurrentControlSet\Control\FileSystem',
+    'LongPathsEnabled',
+    LongPathsValue
+  ) and (LongPathsValue = 1);
+end;
+
+function InitializeSetup(): Boolean;
+begin
+  Result := True;
+  if not IsLongPathsEnabled() then
+    MsgBox(
+      'Windows 未启用长路径支持（LongPathsEnabled=0）。' +
+      '当录制/导出目录路径超过 260 个字符时可能失败；建议在系统策略中启用长路径支持。' +
+      '本安装为当前用户级安装，不需要管理员权限。',
+      mbInformation,
+      MB_OK
+    );
+end;

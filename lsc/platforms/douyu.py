@@ -6,6 +6,7 @@ import json
 import logging
 import re
 import time
+import uuid
 from collections.abc import Mapping
 from typing import Any
 from urllib.parse import parse_qs, urlencode, urlparse, urlsplit, urlunsplit
@@ -23,7 +24,10 @@ from .base import (
     StreamInfo,
     _opener_for_proxy,
     _validate_network_url,
+    detect_http_auth_rejection,
     fetch_url,
+    note_parser_stale,
+    note_schema_changed,
 )
 from .redaction import redact_text, redact_url
 
@@ -38,7 +42,15 @@ _SHOW_STATUS_LIVE_RE = re.compile(
     r'\\?"(?:show_status|showStatus)\\?"\s*:\s*1\b',
     re.I,
 )
-_PREVIEW_DID = "10000000000000000000000000001501"
+
+
+def _generate_preview_did() -> str:
+    """Return a fresh valid Douyu device id (32-char lowercase hex).
+
+    RISK-018: the previous constant did (…1501) was trivially fingerprintable.
+    The value is per-call local state so the adapter stays stateless.
+    """
+    return uuid.uuid4().hex
 
 
 class DouyuAdapter(BasePlatformAdapter):
@@ -143,6 +155,9 @@ class DouyuAdapter(BasePlatformAdapter):
                     proxy_url=proxy_url,
                 )
             except Exception as exc:
+                status = detect_http_auth_rejection(exc)
+                if status is not None:
+                    note_parser_stale("douyu", reason=f"page_http_{status}")
                 return self._failed(
                     clean_url,
                     f"斗鱼页面加载失败: {redact_text(exc) or type(exc).__name__}",
@@ -183,6 +198,9 @@ class DouyuAdapter(BasePlatformAdapter):
                     proxy_url=proxy_url,
                 )
             except Exception as exc:
+                status = detect_http_auth_rejection(exc)
+                if status is not None:
+                    note_parser_stale("douyu", reason=f"page_http_{status}")
                 _log.debug("Douyu page fallback failed: %s", redact_text(exc) or type(exc).__name__)
                 html = ""
             if html:
@@ -200,6 +218,7 @@ class DouyuAdapter(BasePlatformAdapter):
 
         if not stream_url:
             _log.warning("Douyu: live room %s has no playable preview/hls URL", real_rid)
+            note_parser_stale("douyu", reason="no_stream_url")
             # 开播但无流地址必须按失败返回：若伪装成成功，registry 会把空 URL
             # 状态按成功缓存 30 秒，录制/预览拿到空地址且轮询期间无法修复。
             return self._failed(
@@ -258,19 +277,33 @@ class DouyuAdapter(BasePlatformAdapter):
             )
             payload = json.loads(body)
         except Exception as exc:
+            status = detect_http_auth_rejection(exc)
+            if status is not None:
+                note_parser_stale("douyu", reason=f"room_info_http_{status}")
             _log.debug("Douyu room info failed: %s", redact_text(exc) or type(exc).__name__)
             return None
         if not isinstance(payload, dict):
+            note_schema_changed("douyu", reason="room_info_non_object")
             return None
         try:
             code = int(payload.get("code") or 0)
         except (TypeError, ValueError):
+            note_schema_changed("douyu", reason="room_info_invalid_code")
             return None
         if code != 0:
             return None
+        if "data" not in payload:
+            note_schema_changed("douyu", reason="room_info_missing_data")
+            return None
         data = payload.get("data")
-        room = data.get("roomInfo") if isinstance(data, dict) else None
-        return room if isinstance(room, dict) else None
+        if not isinstance(data, dict):
+            note_schema_changed("douyu", reason="room_info_data_not_object")
+            return None
+        room = data.get("roomInfo")
+        if not isinstance(room, dict):
+            note_schema_changed("douyu", reason="room_info_missing_roomInfo")
+            return None
+        return room
 
     def _fetch_preview_stream(
         self,
@@ -285,6 +318,8 @@ class DouyuAdapter(BasePlatformAdapter):
             return ""
         t13 = str(int(time.time() * 1000))
         auth = hashlib.md5(f"{rid}{t13}".encode()).hexdigest()
+        # Fresh per-call device id (stateless: local variable only).
+        did = _generate_preview_did()
         url = f"https://playweb.douyucdn.cn/lapi/live/hlsH5Preview/{rid}"
         req_headers = dict(headers or DOUYU_HEADERS)
         req_headers.update({
@@ -296,12 +331,15 @@ class DouyuAdapter(BasePlatformAdapter):
         try:
             payload = self._post_form(
                 url,
-                {"rid": rid, "did": _PREVIEW_DID},
+                {"rid": rid, "did": did},
                 headers=req_headers,
                 timeout=timeout,
                 proxy_url=proxy_url,
             )
         except Exception as exc:
+            status = detect_http_auth_rejection(exc)
+            if status is not None:
+                note_parser_stale("douyu", reason=f"preview_http_{status}")
             _log.warning(
                 "Douyu preview failed rid=%s: %s",
                 rid,
@@ -309,17 +347,22 @@ class DouyuAdapter(BasePlatformAdapter):
             )
             return ""
         if not isinstance(payload, dict):
+            note_schema_changed("douyu", reason="preview_non_object")
             return ""
         error = safe_int(payload.get("error"), -1)
         if error != 0:
             _log.info("Douyu preview rid=%s error=%s", rid, error)
+            if error in (401, 403):
+                note_parser_stale("douyu", reason=f"preview_rejected_{error}")
             return ""
         data = payload.get("data")
         if not isinstance(data, dict):
+            note_schema_changed("douyu", reason="preview_missing_data")
             return ""
         base = str(data.get("rtmp_url") or "").rstrip("/")
         live_path = str(data.get("rtmp_live") or "").lstrip("/")
         if not base.startswith(("http://", "https://")) or not live_path:
+            note_schema_changed("douyu", reason="preview_missing_stream_fields")
             return ""
         return self._prefer_flv_play_url(f"{base}/{live_path}")
 
@@ -390,11 +433,21 @@ class DouyuAdapter(BasePlatformAdapter):
                 proxy_url=proxy_url,
             )
             data = json.loads(api_html)
-            hls_raw = data.get("data", {}).get("hls_url", "")
+            if not isinstance(data, dict):
+                note_schema_changed("douyu", reason="html5_api_non_object")
+                return ""
+            payload_data = data.get("data")
+            if not isinstance(payload_data, dict):
+                note_schema_changed("douyu", reason="html5_api_missing_data")
+                return ""
+            hls_raw = payload_data.get("hls_url", "")
             hls: str = str(hls_raw) if hls_raw else ""
             if hls:
                 return hls
         except Exception as exc:
+            status = detect_http_auth_rejection(exc)
+            if status is not None:
+                note_parser_stale("douyu", reason=f"html5_api_http_{status}")
             _log.debug("操作异常（已忽略）: %s", redact_text(exc))
 
         return ""

@@ -30,7 +30,16 @@ param(
     [switch]$WithDeps,
     [switch]$Thin,
     # 允许 -Thin 删除残留的内置依赖/FFmpeg（约 1GB 下载缓存）。默认只报错不删。
-    [switch]$Force
+    [switch]$Force,
+    # 可复现构建（RISK-020）：默认版本/SHA-256 已钉死；可用参数或环境变量覆盖：
+    #   -UvVersion / LSC_UV_VERSION, -UvSha256 / LSC_UV_SHA256
+    #   -FfmpegReleaseTag / LSC_FFMPEG_RELEASE_TAG,
+    #   -FfmpegAssetName / LSC_FFMPEG_ASSET, -FfmpegSha256 / LSC_FFMPEG_SHA256
+    [string]$UvVersion = "",
+    [string]$UvSha256 = "",
+    [string]$FfmpegReleaseTag = "",
+    [string]$FfmpegAssetName = "",
+    [string]$FfmpegSha256 = ""
 )
 
 # 默认自包含：只有显式 -Thin 才退回「运行时联网下载」。
@@ -46,7 +55,34 @@ $ErrorActionPreference = "Stop"
 # ----- Config -----
 $PythonVersion = "3.12.10"
 $PythonArch = "amd64"
-$UvUrl = "https://github.com/astral-sh/uv/releases/latest/download/uv-x86_64-pc-windows-msvc.zip"
+# ----- Pinned tool versions (RISK-020) -----
+# 禁止再使用 releases 的 latest tag：上游滚动更新会让同一份源码产出不同安装包。
+# 默认值钉死到具体 release tag + 具体资产名 + SHA-256；可用参数/环境变量覆盖。
+$DefaultUvVersion = "0.12.0"
+$DefaultUvSha256 = "68200e25de594df92387186bbfb9d9df606ec1d87efaa0ae0c7f690970e53db6"
+$DefaultFfmpegReleaseTag = "autobuild-2026-12-25-12-42"
+$DefaultFfmpegAssetName = "ffmpeg-N-130772-g8f210b5753-win64-gpl-shared.zip"
+$DefaultFfmpegSha256 = "581bf95a6b7eb491c8cb01464f243d17919dbc3b057e9692a7636953d2c93722"
+$UvVersionExplicit = -not [string]::IsNullOrWhiteSpace($UvVersion)
+if (-not $UvVersion) {
+    if ($env:LSC_UV_VERSION) { $UvVersion = $env:LSC_UV_VERSION.Trim() } else { $UvVersion = $DefaultUvVersion }
+}
+if (-not $UvSha256) {
+    if ($env:LSC_UV_SHA256) { $UvSha256 = $env:LSC_UV_SHA256.Trim() }
+    elseif (-not $UvVersionExplicit -and $UvVersion -eq $DefaultUvVersion) { $UvSha256 = $DefaultUvSha256 }
+}
+$FfmpegTagExplicit = -not [string]::IsNullOrWhiteSpace($FfmpegReleaseTag)
+if (-not $FfmpegReleaseTag) {
+    if ($env:LSC_FFMPEG_RELEASE_TAG) { $FfmpegReleaseTag = $env:LSC_FFMPEG_RELEASE_TAG.Trim() } else { $FfmpegReleaseTag = $DefaultFfmpegReleaseTag }
+}
+if (-not $FfmpegAssetName) {
+    if ($env:LSC_FFMPEG_ASSET) { $FfmpegAssetName = $env:LSC_FFMPEG_ASSET.Trim() } else { $FfmpegAssetName = $DefaultFfmpegAssetName }
+}
+if (-not $FfmpegSha256) {
+    if ($env:LSC_FFMPEG_SHA256) { $FfmpegSha256 = $env:LSC_FFMPEG_SHA256.Trim() }
+    elseif (-not $FfmpegTagExplicit -and $FfmpegReleaseTag -eq $DefaultFfmpegReleaseTag -and $FfmpegAssetName -eq $DefaultFfmpegAssetName) { $FfmpegSha256 = $DefaultFfmpegSha256 }
+}
+$UvUrl = "https://github.com/astral-sh/uv/releases/download/$UvVersion/uv-x86_64-pc-windows-msvc.zip"
 # ----- Pip index (ENG-04) -----
 # 默认**不向 pip 指定**索引：pip 自己按 PIP_INDEX_URL > pip.conf > 官方 PyPI 解析，
 # 用户已有的配置得以保留（旧实现硬编码清华镜像，把用户配置整个盖掉）。
@@ -70,7 +106,8 @@ $FfmpegUrls = @(
     # 只留**一个**官方源：旧实现把同一条 URL 写了两遍，所谓「回退链」实为单点
     # （第一个失败就等于全失败），却让人误以为有兜底。真要加源须换域名，
     # 不得再写重复项（守卫：tests/test_installer_pipeline_guards.py）。
-    "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl-shared.zip"
+    # 钉死到具体 release tag + 具体资产名（不再用 releases 的 latest tag）。
+    "https://github.com/BtbN/FFmpeg-Builds/releases/download/$FfmpegReleaseTag/$FfmpegAssetName"
 )
 $VcRedistUrl = "https://aka.ms/vs/17/release/vc_redist.x64.exe"
 
@@ -108,6 +145,24 @@ function Download-File($url, $dest) {
     Invoke-WebRequest -Uri $url -OutFile $dest -UseBasicParsing
 }
 
+# 用 .NET 直接算 SHA-256（小写 hex）：不依赖 Get-FileHash，避免 PSModulePath
+# 被 pwsh 7 改写时 cmdlet 加载失败（守卫：tests/test_installer_pipeline_guards.py）。
+function Get-FileSha256Hex($path) {
+    Add-Type -AssemblyName System.Security
+    $hasher = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $stream = [System.IO.File]::OpenRead($path)
+        try {
+            $bytes = $hasher.ComputeHash($stream)
+        } finally {
+            $stream.Dispose()
+        }
+    } finally {
+        $hasher.Dispose()
+    }
+    return (($bytes | ForEach-Object { $_.ToString("x2") }) -join "")
+}
+
 # 解压到 $dest（已存在则先清空）。
 #
 # **不要用 `Expand-Archive -Force`**：在 Windows PowerShell 5.1 + 旧 .NET Framework
@@ -142,7 +197,9 @@ function Expand-Zip($zipPath, $destPath) {
 function Write-OpenCvOverrideFile($path) {
     $content = @(
         "# 禁止 opencv-python 进入解析结果：与 opencv-python-headless 的 cv2/ 撞车。",
-        "opencv-python; python_version < '0'"
+        "opencv-python; python_version < '0'",
+        "# Windows 构建禁止 CPU onnxruntime 进入解析结果：与 onnxruntime-directml 同名模块互相覆盖。",
+        "onnxruntime; sys_platform != 'win32'"
     )
     # 用 UTF8 无 BOM + LF：uv 的 requirements 解析器对 BOM 敏感。
     $utf8NoBom = New-Object System.Text.UTF8Encoding $false
@@ -230,6 +287,18 @@ if (-not (Test-Path $UvExe)) {
     $UvZip = Join-Path $TempDir "uv.zip"
     $UvExtract = Join-Path $TempDir "uv-extract"
     Download-File $UvUrl $UvZip
+    $actualUvSha = Get-FileSha256Hex $UvZip
+    if ($UvSha256) {
+        if ($actualUvSha -ne $UvSha256.ToLowerInvariant()) {
+            Write-Err "uv archive SHA-256 mismatch: expected $UvSha256, got $actualUvSha"
+            Write-Err "Update -UvSha256 / LSC_UV_SHA256 only after verifying the pinned release archive."
+            exit 1
+        }
+        Write-OK "uv archive SHA-256 verified: $actualUvSha"
+    } else {
+        Write-Host "  WARNING: no pinned uv SHA-256 for version $UvVersion; recording actual $actualUvSha" -ForegroundColor Yellow
+    }
+    Set-Content -LiteralPath (Join-Path $UvDir "uv.sha256") -Value $actualUvSha -NoNewline
     Expand-Zip $UvZip $UvExtract
     $UvSource = Get-ChildItem -LiteralPath $UvExtract -Recurse -Filter "uv.exe" | Select-Object -First 1
     if (-not $UvSource) {
@@ -372,15 +441,38 @@ if ($WithDeps) {
             exit 1
         }
 
-        # 校验：DirectML provider 可用性（打包机必须通过，否则自包含包启动门禁会拒绝启动）
+        # 校验：CPU onnxruntime 的 dist-info 不得与 onnxruntime-directml 共存
+        # （RISK-011 / RISK-020：CPU 包覆盖同名 onnxruntime 模块会让 DML 失效）。
+        # 一旦发现被覆盖，删除 CPU 残留并强制重装 onnxruntime-directml。
+        $cpuOrtDistInfo = @(Get-ChildItem -LiteralPath $PackagesDir -ErrorAction SilentlyContinue |
+            Where-Object {
+                $_.Name -like "onnxruntime-*.dist-info" -and
+                $_.Name -notlike "onnxruntime_directml-*.dist-info"
+            })
+        if ($cpuOrtDistInfo.Count -gt 0) {
+            Write-Host "  CPU onnxruntime dist-info detected ($($cpuOrtDistInfo.Count)); force-reinstalling onnxruntime-directml..." -ForegroundColor Yellow
+            $cpuOrtDistInfo | ForEach-Object {
+                Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue
+            }
+            if (Test-Path (Join-Path $PackagesDir "onnxruntime")) {
+                Remove-Item -LiteralPath (Join-Path $PackagesDir "onnxruntime") -Recurse -Force -ErrorAction SilentlyContinue
+            }
+            & $UvExe pip install @uvBaseArgs --reinstall-package onnxruntime-directml "onnxruntime-directml>=1.18,<2"
+            if ($LASTEXITCODE -ne 0) {
+                Write-Err "onnxruntime-directml force reinstall failed (exit $LASTEXITCODE)"
+                exit 1
+            }
+        }
+
+        # 校验：DmlExecutionProvider 必须可用（打包机必须通过，否则自包含包启动门禁会拒绝启动）
         $PackagesDirLiteral = $PackagesDir.Replace("'", "''")
-        $probe = "import sys; sys.path.insert(0, r'$PackagesDirLiteral'); import onnxruntime as ort; p=ort.get_available_providers(); print(p); raise SystemExit(0 if ('DmlExecutionProvider' in p or 'CUDAExecutionProvider' in p) else 42)"
+        $probe = "import sys; sys.path.insert(0, r'$PackagesDirLiteral'); import onnxruntime as ort; p=ort.get_available_providers(); print(p); raise SystemExit(0 if 'DmlExecutionProvider' in p else 42)"
         # PS 5.1：`& $exe ... 2>&1 | ...` 会抛 "Cannot activate document in the middle
         # of the pipeline"。先捕获再输出，语义不变（$LASTEXITCODE 仍可用）。
         $captured = & $PythonExe -c $probe 2>&1
         $captured | ForEach-Object { Write-Host "  $_" -ForegroundColor Gray }
         if ($LASTEXITCODE -ne 0) {
-            Write-Err "DirectML probe failed on build machine; self-contained build would be rejected by the startup gate"
+            Write-Err "DirectML probe failed on build machine (DmlExecutionProvider missing); self-contained build would be rejected by the startup gate"
             exit 1
         }
         Write-OK "onnxruntime DirectML enabled"
@@ -472,29 +564,27 @@ if ($WithDeps) {
             Copy-Item -LiteralPath $_.FullName -Destination $FfmpegDir -Force
         }
 
-        # 钉死下载产物的 SHA-256（P0-2）。
+        # 校验并钉死下载产物的 SHA-256（P0-2 / RISK-020）。
         # 运行时 dependency_manager.download_ffmpeg() 在 LSC_FFMPEG_SHA256 未设时
         # 会读这个文件 —— 没有它就只能「拒绝安装」，安装阶段的白名单/内网环境
         # 永远装不上 FFmpeg。
-        # 必须用 .NET 直接算，**不能用 `Get-FileHash`**：从 pwsh 7 里启动的
+        # 用 .NET 直接算，**不能用 `Get-FileHash`**：从 pwsh 7 里启动的
         # powershell(5.1) 会话会继承被改写的 PSModulePath，
         # Microsoft.PowerShell.Utility 的命令加载不出来（实测 GitHub runner 报
         # "The term 'Get-FileHash' is not recognized"）。.NET API 不依赖模块路径。
-        Add-Type -AssemblyName System.Security
-        $ffHasher = [System.Security.Cryptography.SHA256]::Create()
-        try {
-            $ffStream = [System.IO.File]::OpenRead($ffmpegZip)
-            try {
-                $ffBytes = $ffHasher.ComputeHash($ffStream)
-            } finally {
-                $ffStream.Dispose()
+        $ffSha = Get-FileSha256Hex $ffmpegZip
+        if ($FfmpegSha256) {
+            if ($ffSha -ne $FfmpegSha256.ToLowerInvariant()) {
+                Write-Err "FFmpeg archive SHA-256 mismatch: expected $FfmpegSha256, got $ffSha"
+                Write-Err "Update -FfmpegSha256 / LSC_FFMPEG_SHA256 only after verifying the pinned release archive."
+                exit 1
             }
-        } finally {
-            $ffHasher.Dispose()
+            Write-OK "FFmpeg archive SHA-256 verified: $ffSha"
+        } else {
+            Write-Host "  WARNING: no pinned FFmpeg SHA-256 for $FfmpegReleaseTag/$FfmpegAssetName; recording actual $ffSha" -ForegroundColor Yellow
         }
         # 小写十六进制：与 python-backend/dependency_manager.py 的比较口径一致
         # （那边是 hashlib.hexdigest().lower()），大小写不一致会误判为校验失败。
-        $ffSha = ($ffBytes | ForEach-Object { $_.ToString("x2") }) -join ""
         Set-Content -LiteralPath (Join-Path $FfmpegDir "ffmpeg.sha256") -Value $ffSha -NoNewline
         Write-OK "Recorded FFmpeg archive SHA-256: $ffSha"
         Write-OK "FFmpeg bundled to $FfmpegDir"

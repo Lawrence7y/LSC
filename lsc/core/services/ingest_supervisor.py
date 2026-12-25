@@ -881,6 +881,12 @@ class IngestSupervisor:
             "preview_pid": getattr(ingest, "preview_process_id", None),
             "upstream_bytes": int(getattr(ingest, "upstream_bytes", 0) or 0),
             "recording_size_bytes": int(getattr(ingest, "recording_size_bytes", 0) or 0),
+            "recording_dropped_bytes": int(
+                getattr(ingest, "recording_dropped_bytes", 0) or 0
+            ),
+            "recording_dropped_batches": int(
+                getattr(ingest, "recording_dropped_batches", 0) or 0
+            ),
             "recording_failover_count": int(
                 getattr(ingest, "recording_failover_count", 0) or 0
             ),

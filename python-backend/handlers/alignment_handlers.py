@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import logging
 import os
@@ -28,11 +29,60 @@ from lsc.utils.coerce import safe_float
 from lsc.utils.error_messages import humanize_error
 
 _log = logging.getLogger('lsc.handlers')
+_ALIGN_LOG = logging.getLogger('lsc.align')
 # 前端响应 watchdog 为 30 秒，后端必须提前返回明确错误，不能与前端同时超时。
 _ALIGN_COMPUTE_TIMEOUT_SEC = 20.0
 _MIN_ALIGN_SAMPLE_RATE = 8_000
 _MAX_ALIGN_SAMPLE_RATE = 48_000
 _MAX_ALIGN_DURATION_SEC = 15
+
+# RISK-013：房间数上限从 64 收紧到 16（预览上限 4 路，12~16 房即真实上界）；
+# 单房 base64 上限从 20MB 收紧到 2MB —— 12 房 × 8s ≈ 8.2MB 的真实负载必须
+# 安全落在 server.py 的 16MiB WS max_size 之内，超限直接给明确错误而不是
+# 等 websockets 抛 1009 断连。
+_MAX_ALIGN_ROOMS = 16
+_MAX_PCM_BASE64_BYTES = 2 * 1024 * 1024
+
+
+def _decode_align_rooms(
+    jobs: list[tuple[str, int, str]],
+) -> tuple[dict[str, np.ndarray], list[tuple[str, str]], str | None]:
+    """在 executor 线程里解码各房 base64 PCM（RISK-013：同步解码离开事件循环）。
+
+    12 房 ~8.2MB 的 base64 解码同步跑在 asyncio 循环里会阻塞 WS ping 与 MSE
+    帧推送数百毫秒。语义与旧同步版一致：解码失败（非法 base64 / 字节对齐）
+    跳过该房；时长超限 / 采样率不一致返回 error 整次失败（首错即停）。
+
+    Returns:
+        (audio_map, skipped, error)；error 非空时 audio_map 为空。
+    """
+    audio_map: dict[str, np.ndarray] = {}
+    skipped: list[tuple[str, str]] = []
+    align_sample_rate: int | None = None
+    for room_id, sample_rate, pcm_b64 in jobs:
+        try:
+            raw = base64.b64decode(pcm_b64, validate=True)
+            if len(raw) % np.dtype(np.float32).itemsize != 0:
+                raise ValueError('PCM 字节数不是 float32 的整数倍')
+            samples = np.frombuffer(raw, dtype=np.float32)
+            if samples.size < sample_rate:  # 至少1秒
+                skipped.append((room_id, f'样本过少={samples.size}'))
+                continue
+            if samples.size > sample_rate * _MAX_ALIGN_DURATION_SEC:
+                return {}, skipped, f'房间 {room_id} 的音频超过 {_MAX_ALIGN_DURATION_SEC} 秒上限'
+            if align_sample_rate is None:
+                align_sample_rate = sample_rate
+            elif sample_rate != align_sample_rate:
+                return {}, skipped, '各房间音频采样率不一致，请重新采集后再对齐'
+            audio_map[room_id] = samples
+            _ALIGN_LOG.info(
+                "解码预览音频: room_id=%s, samples=%d (%.2fs), rate=%d",
+                room_id, samples.size, samples.size / sample_rate, sample_rate,
+            )
+        except Exception as exc:  # noqa: BLE001 - 单房解码失败跳过，不让坏样本杀死整次对齐
+            _ALIGN_LOG.warning("预览音频解码失败: room_id=%s, error=%s", room_id, exc)
+            skipped.append((room_id, f"解码失败: {exc}"))
+    return audio_map, skipped, None
 
 
 def _settings_output_dir() -> str:
@@ -125,20 +175,17 @@ def register_alignment_handlers(
         if len(rooms_data) < 2:
             _align_log.warning("预览音频对齐请求房间数不足: %d", len(rooms_data))
             return {'success': False, 'error': '至少需要 2 个房间'}
-        # 限制房间数与单路 PCM 大小，防止超大 payload 导致 OOM
-        _MAX_ALIGN_ROOMS = 64
-        _MAX_PCM_BASE64_BYTES = 20 * 1024 * 1024  # 20 MB per room
+        # RISK-013：房间数与单路 PCM 上限收敛到模块常量 _MAX_ALIGN_ROOMS /
+        # _MAX_PCM_BASE64_BYTES（16 房 / 2MB，保证不突破 WS 16MiB 帧上限）。
         if len(rooms_data) > _MAX_ALIGN_ROOMS:
             _align_log.warning("预览音频对齐房间数过多: %d (limit %d)", len(rooms_data), _MAX_ALIGN_ROOMS)
             return {'success': False, 'error': f'房间数过多（{len(rooms_data)}），上限 {_MAX_ALIGN_ROOMS}'}
         try:
-            import base64
-
             from lsc.editor.audio_aligner import align_audio_map
 
-            # 解码 PCM 数据
-            audio_map: dict[str, np.ndarray] = {}
-            align_sample_rate: int | None = None
+            # 事件循环上只做廉价校验与诊断提取；解码统一进 executor
+            decode_jobs: list[tuple[str, int, str]] = []
+            seen_job_ids: set[str] = set()
             preview_cur_time: dict[str, float] = {}
             preview_capture_mono: dict[str, float] = {}
             for rd in rooms_data:
@@ -172,48 +219,51 @@ def register_alignment_handlers(
                 if not room_id or not pcm_b64:
                     _align_log.warning("预览音频对齐跳过: room_id=%s, 缺少数据", room_id)
                     continue
-                if room_id in audio_map:
+                if room_id in seen_job_ids:
                     return {'success': False, 'error': f'房间 {room_id} 的音频数据重复'}
+                seen_job_ids.add(room_id)
                 if not (_MIN_ALIGN_SAMPLE_RATE <= sample_rate <= _MAX_ALIGN_SAMPLE_RATE):
                     return {
                         'success': False,
                         'error': f'房间 {room_id} 的采样率无效：{sample_rate}',
                     }
-                # 限制单路 PCM 大小，防止超大 base64 解码导致 OOM
+                # 限制单路 PCM 大小：超限直接报错（RISK-013：静默跳过会让对齐
+                # 在缺房的状态下继续，前端拿到的是残缺结果）
                 if len(pcm_b64) > _MAX_PCM_BASE64_BYTES:
-                    _align_log.warning("预览音频对齐跳过: room_id=%s, PCM 过大=%d bytes (limit %d)",
-                                       room_id, len(pcm_b64), _MAX_PCM_BASE64_BYTES)
-                    continue
-                try:
-                    raw = base64.b64decode(pcm_b64, validate=True)
-                    if len(raw) % np.dtype(np.float32).itemsize != 0:
-                        raise ValueError('PCM 字节数不是 float32 的整数倍')
-                    samples = np.frombuffer(raw, dtype=np.float32)
-                    if samples.size < sample_rate:  # 至少1秒
-                        _align_log.warning("预览音频对齐跳过: room_id=%s, 样本过少=%d", room_id, samples.size)
-                        continue
-                    if samples.size > sample_rate * _MAX_ALIGN_DURATION_SEC:
-                        return {
-                            'success': False,
-                            'error': f'房间 {room_id} 的音频超过 {_MAX_ALIGN_DURATION_SEC} 秒上限',
-                        }
-                    if align_sample_rate is None:
-                        align_sample_rate = sample_rate
-                    elif sample_rate != align_sample_rate:
-                        return {
-                            'success': False,
-                            'error': '各房间音频采样率不一致，请重新采集后再对齐',
-                        }
-                    audio_map[room_id] = samples
-                    _align_log.info("解码预览音频: room_id=%s, samples=%d (%.2fs), rate=%d",
-                                    room_id, samples.size, samples.size / sample_rate, sample_rate)
-                except Exception as exc:
-                    _align_log.warning("预览音频解码失败: room_id=%s, error=%s", room_id, exc)
+                    _align_log.warning(
+                        "预览音频对齐拒绝: room_id=%s, PCM 过大=%d bytes (limit %d)",
+                        room_id, len(pcm_b64), _MAX_PCM_BASE64_BYTES,
+                    )
+                    return {
+                        'success': False,
+                        'error': (
+                            f'房间 {room_id} 的音频数据过大（{len(pcm_b64)} 字节，上限 '
+                            f'{_MAX_PCM_BASE64_BYTES}），请减少房间数量或缩短采集时长后重试'
+                        ),
+                    }
+                decode_jobs.append((room_id, sample_rate, pcm_b64))
+
+            # RISK-013：base64 解码（12 房可达 ~8.2MB）卸载到 recording_executor，
+            # 绝不在 asyncio 事件循环内同步解码阻塞 WS ping / MSE 帧推送。
+            audio_map, skipped_rooms, decode_error = await asyncio.get_running_loop().run_in_executor(
+                recording_executor,
+                lambda: _decode_align_rooms(decode_jobs),
+            )
+            for _skip_id, _skip_reason in skipped_rooms:
+                _align_log.warning("预览音频对齐跳过: room_id=%s, %s", _skip_id, _skip_reason)
+            if decode_error is not None:
+                return {'success': False, 'error': decode_error}
 
             valid_ids = list(audio_map.keys())
             if len(valid_ids) < 2:
                 _align_log.warning("有效预览音频不足 2 路: %s", valid_ids)
                 return {'success': False, 'error': '有效音频不足 2 路，无法互相关对齐'}
+            # 采样率一致性已由 _decode_align_rooms 校验（首错即停），
+            # 这里从成功解码的房间反查速率（速率信息随解码留在 executor 里）。
+            align_sample_rate = next(
+                (rate for rid, rate, _pcm in decode_jobs if rid in audio_map),
+                None,
+            )
 
             # 互相关 FFT 可能阻塞数百 ms～数秒，卸载到线程池避免堵死 WS 事件循环
             try:

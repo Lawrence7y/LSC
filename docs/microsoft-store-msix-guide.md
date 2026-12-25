@@ -3,15 +3,20 @@
 > 本指南解决认证报告中的 **10.2.5 Security - Installing and Updating Store Apps**：
 > *"The product is primarily an installer for another app. Products distributed through the Store may only be installed through the Store."*
 
-## 当前状态（2026-12-25，v1.6.2）
+## 当前状态（2026-12-26，v1.7.0 — 百倍优化计划）
 
 | 项 | 值 |
 | :--- | :--- |
-| 商店在架版本 | `1.0.17.0`（Submission 4） |
-| 已提交版本 | `1.6.0.0`（Submission 6，认证中） |
-| 待提交版本 | `1.6.2.0`（新增支持服务版本检测与用户反馈功能） |
-| 包文件名 | `lsc-electron/release/LiveStreamClipper-1.6.2.appx` |
-| 构建入口 | `cd lsc-electron && .\scripts\build-msix.ps1`（首次加 `prep-bundle -WithDeps`） |
+| 商店在架版本 | `1.6.0.0`（Submission 6，`12/22/2026`） |
+| 待提交新版本 | `1.7.0.0`（`v1.7.0 — 百倍优化计划`，`12/26/2026`） |
+| 包文件名 | `lsc-electron/release/LiveStreamClipper-1.7.0.appx` |
+| 构建入口 | `cd lsc-electron && .\scripts\build-msix.ps1 -SkipPrep`（须先注入 `LSC_SUPPORT_API_URL` / `LSC_SUPPORT_DOWNLOAD_HOSTS`） |
+
+> **双渠道发布要求（硬约束）**：每次程序版本更新后，**必须同时发布 GitHub Release 与提交 Microsoft Store**，缺一不可：
+> 1. GitHub Release：推送 `v<version>` tag（或手动 `gh release`）上传 `LSC.Setup.<version>.exe`；
+> 2. Microsoft Store：构建并校验 `LiveStreamClipper-<version>.appx` 后上传至 Partner Center（`9NQWM5KPRWF1`），同步更新 `en-US` 与 `zh-CN` 两个商店列表的 `Release notes`（写明更新建议与更新内容），并提交认证。
+> 3. **构建期公开配置**：运行 `build-msix.ps1` 前必须设置与独立安装包一致的 `LSC_SUPPORT_API_URL` 和 `LSC_SUPPORT_DOWNLOAD_HOSTS`（脚本内 `npx vite build` 会重写 `dist-electron/main/main.js`，不设置会清空注入值）。
+> 4. **构建顺序**：`electron-builder --win appx` 会用 Store 过滤配置覆盖 `release/win-unpacked`，请先完成 Inno Setup `.exe` 打包，再运行 `build-msix.ps1`。
 
 2026-12 这版商店包与 Inno Setup `.exe` **同源于一份 `release\win-unpacked` 自包含载荷**，
 只是构建时额外裁剪掉 `uv` / `install-runtime-dependencies.ps1` / `dependency_manager.py`（政策 10.2.5）。

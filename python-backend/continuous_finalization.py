@@ -19,6 +19,14 @@ DEFAULT_PRECISE_BOUNDARY_DELTA_SEC = 1.0
 # 使用更严格的 1s 兼容门槛。
 BROADCAST_PRECISE_BOUNDARY_DELTA_SEC = 3.0
 
+# 长跑（4-8h 多房）内存上界：定稿/交付类候选队列不允许无界增长。
+MAX_COMPLETED_CANDIDATES = 512
+PRUNE_COMPLETED_TO = 256
+MAX_REFINE_RESULT_QUEUE = 512
+MAX_PENDING_CANDIDATES = 512
+MAX_FAILED_RANGES = 256
+MAX_SCAN_ATTEMPTS = 512
+
 
 def merge_ranges(
     ranges: Iterable[tuple[float, float]],
@@ -331,6 +339,55 @@ class FinalizationJob:
     # remain here as the authoritative state projection across a crash/restart.
     accepted_candidates: list[dict[str, Any]] = field(default_factory=list)
     rejected_candidates: list[dict[str, Any]] = field(default_factory=list)
+    # O(1) delivery-key index for enqueue_refine_result; rebuilt lazily if
+    # callers assign refine_result_queue directly.
+    _seen_refine_keys: set[str] = field(
+        default_factory=set, init=False, repr=False, compare=False,
+    )
+    _refine_index_source_id: int = field(
+        default=0, init=False, repr=False, compare=False,
+    )
+    _refine_index_len: int = field(
+        default=0, init=False, repr=False, compare=False,
+    )
+
+    def __post_init__(self) -> None:
+        # Enforce bounds on resume/deserialization so long sessions stay bounded.
+        if len(self.accepted_candidates) > MAX_COMPLETED_CANDIDATES:
+            del self.accepted_candidates[: len(self.accepted_candidates) - PRUNE_COMPLETED_TO]
+        if len(self.rejected_candidates) > MAX_COMPLETED_CANDIDATES:
+            del self.rejected_candidates[: len(self.rejected_candidates) - PRUNE_COMPLETED_TO]
+        if len(self.pending_candidates) > MAX_PENDING_CANDIDATES:
+            self.pending_candidates = self.pending_candidates[-MAX_PENDING_CANDIDATES:]
+        if len(self.failed_ranges) > MAX_FAILED_RANGES:
+            self.failed_ranges = self.failed_ranges[-MAX_FAILED_RANGES:]
+        if len(self.scan_attempts) > MAX_SCAN_ATTEMPTS:
+            overflow = len(self.scan_attempts) - MAX_SCAN_ATTEMPTS
+            for key in list(self.scan_attempts)[:overflow]:
+                self.scan_attempts.pop(key, None)
+        if len(self.refine_result_queue) > MAX_REFINE_RESULT_QUEUE:
+            del self.refine_result_queue[: len(self.refine_result_queue) - PRUNE_COMPLETED_TO]
+        self._rebuild_refine_index()
+
+    def _rebuild_refine_index(self) -> None:
+        queue = self.refine_result_queue
+        keys: set[str] = set()
+        for item in queue:
+            if isinstance(item, dict):
+                key = str(item.get("delivery_key") or "")
+                if key:
+                    keys.add(key)
+        self._seen_refine_keys = keys
+        self._refine_index_source_id = id(queue)
+        self._refine_index_len = len(queue)
+
+    def _ensure_refine_index(self) -> None:
+        queue = self.refine_result_queue
+        if (
+            self._refine_index_source_id != id(queue)
+            or self._refine_index_len != len(queue)
+        ):
+            self._rebuild_refine_index()
 
     @classmethod
     def create(
@@ -392,6 +449,12 @@ class FinalizationJob:
                 "updated_at": time.time(),
             }
         )
+        if len(self.failed_ranges) > MAX_FAILED_RANGES:
+            del self.failed_ranges[: len(self.failed_ranges) - MAX_FAILED_RANGES]
+        if len(self.scan_attempts) > MAX_SCAN_ATTEMPTS:
+            overflow = len(self.scan_attempts) - MAX_SCAN_ATTEMPTS
+            for old_key in list(self.scan_attempts)[:overflow]:
+                self.scan_attempts.pop(old_key, None)
         self.last_error = str(error)
         self.updated_at = time.time()
 
@@ -411,6 +474,8 @@ class FinalizationJob:
                 except (TypeError, ValueError):
                     continue
         self.pending_candidates = list(merged.values())
+        if len(self.pending_candidates) > MAX_PENDING_CANDIDATES:
+            self.pending_candidates = self.pending_candidates[-MAX_PENDING_CANDIDATES:]
         self.candidate_count = max(self.candidate_count, len(self.pending_candidates))
         self.updated_at = time.time()
 
@@ -432,11 +497,8 @@ class FinalizationJob:
         key = str(delivery_key or "").strip()
         if not key or not isinstance(candidate, dict):
             return False
-        if any(
-            str(item.get("delivery_key") or "") == key
-            for item in self.refine_result_queue
-            if isinstance(item, dict)
-        ):
+        self._ensure_refine_index()
+        if key in self._seen_refine_keys:
             return False
         self.refine_result_queue.append(
             {
@@ -445,6 +507,12 @@ class FinalizationJob:
                 "candidate": dict(candidate),
             }
         )
+        self._seen_refine_keys.add(key)
+        if len(self.refine_result_queue) > MAX_REFINE_RESULT_QUEUE:
+            del self.refine_result_queue[: len(self.refine_result_queue) - PRUNE_COMPLETED_TO]
+            self._rebuild_refine_index()
+        else:
+            self._refine_index_len = len(self.refine_result_queue)
         self.updated_at = time.time()
         return True
 
@@ -483,8 +551,8 @@ class FinalizationJob:
                 self.updated_at = time.time()
                 return True
         target.append(dict(candidate))
-        if len(target) > 512:
-            del target[:256]
+        if len(target) > MAX_COMPLETED_CANDIDATES:
+            del target[:PRUNE_COMPLETED_TO]
         self.updated_at = time.time()
         return True
 
@@ -502,6 +570,7 @@ class FinalizationJob:
         ]
         removed = before - len(self.refine_result_queue)
         if removed:
+            self._rebuild_refine_index()
             self.updated_at = time.time()
         return removed
 

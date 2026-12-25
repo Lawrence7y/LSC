@@ -162,14 +162,21 @@ class _ParseCache:
                 # 清理失败不能静默：持续失败会导致缓存无限增长（内存泄漏）
                 _log.warning("cleanup worker error (cache may grow unbounded): %s", redact_text(exc))
 
-    def get(self, url: str, platform: str) -> StreamInfo | None:
+    @staticmethod
+    def _key(url: str, platform: str, scope: str = "") -> tuple[str, str]:
+        if scope:
+            return (url, f"{platform}\x1f{scope}")
+        return (url, platform)
+
+    def get(self, url: str, platform: str, *, scope: str = "") -> StreamInfo | None:
+        key = self._key(url, platform, scope)
         with self._lock:
             self._access_count += 1
             should_cleanup = self._access_count >= self._cleanup_every
             if should_cleanup:
                 self._access_count = 0
 
-            entry = self._store.get((url, platform))
+            entry = self._store.get(key)
             if entry is None:
                 result: StreamInfo | None = None
             else:
@@ -177,7 +184,7 @@ class _ParseCache:
                 if (time.monotonic() - timestamp > self._ttl_for(info)) or (
                     not info.error and self._is_stream_url_expired(info)
                 ):
-                    self._store.pop((url, platform), None)
+                    self._store.pop(key, None)
                     result = None
                 else:
                     result = info
@@ -186,13 +193,57 @@ class _ParseCache:
         # cleanup_worker 由 __init__ 启动，通过 _stop_event 控制生命周期
         return result
 
-    def set(self, url: str, platform: str, info: StreamInfo) -> None:
+    def get_fresh(
+        self,
+        url: str,
+        platform: str,
+        *,
+        scope: str = "",
+        max_age_sec: float = 2.0,
+    ) -> StreamInfo | None:
+        """Return a cached entry only when it is younger than ``max_age_sec``."""
+        key = self._key(url, platform, scope)
         with self._lock:
-            self._store[(url, platform)] = (time.monotonic(), info)
+            entry = self._store.get(key)
+            if entry is None:
+                return None
+            timestamp, info = entry
+            if (time.monotonic() - timestamp) > max(0.0, float(max_age_sec)):
+                return None
+            if not info.error and self._is_stream_url_expired(info):
+                return None
+            return info
+
+    def set(self, url: str, platform: str, info: StreamInfo, *, scope: str = "") -> None:
+        key = self._key(url, platform, scope)
+        with self._lock:
+            self._store[key] = (time.monotonic(), info)
         _log.debug("cached parse result for %s (%s) ttl=%.0fs", redact_url(url)[:60], platform, self._ttl_for(info))
 
 
 _parse_cache = _ParseCache()
+
+
+def get_fresh_cached_parse(
+    url: str,
+    platform: str,
+    *,
+    scope: str = "",
+    max_age_sec: float = 2.0,
+) -> StreamInfo | None:
+    """Return a fresh cached parse entry (used by the V2 resolver)."""
+    return _parse_cache.get_fresh(url, platform, scope=scope, max_age_sec=max_age_sec)
+
+
+def store_cached_parse(
+    url: str,
+    platform: str,
+    info: StreamInfo,
+    *,
+    scope: str = "",
+) -> None:
+    """Store a parse entry in the shared registry cache."""
+    _parse_cache.set(url, platform, info, scope=scope)
 
 
 def _candidate_platforms_for_url(url: str) -> tuple[str, ...] | None:

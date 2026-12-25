@@ -29,6 +29,7 @@ from lsc.utils.process_launcher import (
     kill_process_tree,
     note_child,
     prepare_launch,
+    run_hidden,
     spawn_slot,
 )
 
@@ -48,6 +49,20 @@ _RECORDING_OVERFLOW_SEC = 5.0
 # 预览 stdout 超过该秒数无数据视为挂死，触发 on_error / 进程恢复
 _PREVIEW_STDOUT_STALL_SEC = 15.0
 _HOT_FAILOVER_MERGE_TIMEOUT_SEC = 1800.0
+# 热备合并默认有界总 deadline（秒）：未传 deadline_monotonic 时也不得无界等待
+# （旧实现最坏 2 × 1800s，且未纳入中央派生闸，RISK-009）。
+_HOT_FAILOVER_MERGE_DEADLINE_SEC = 120.0
+_RECORDING_DROP_WARN_INTERVAL_SEC = 1.0
+# 预览「高清」预设尺寸（与 room_handler._PREVIEW_QUALITY_PRESETS 一致）：
+# 开启 prefer_copy 时该预设允许 -c:v copy 直通（保留源分辨率）。
+_PREVIEW_COPY_STANDARD_WIDTH = 1280
+_PREVIEW_COPY_STANDARD_HEIGHT = 720
+# preflight 并发限流与超时（RISK-015）。
+_PREFLIGHT_MAX_CONCURRENT = 2
+_PREFLIGHT_TIMEOUT_SEC = 4.5
+_PREFLIGHT_READ_DEADLINE_SEC = 4.0
+_PREFLIGHT_ACQUIRE_TIMEOUT_SEC = 5.0
+_PREFLIGHT_SEMAPHORE = threading.Semaphore(_PREFLIGHT_MAX_CONCURRENT)
 
 # 录制 sink 的 fMP4 封装参数。**不加 empty_moov**：empty_moov 要求 ffmpeg 在首个
 # moof 之前写死 moov，而音频的 moov 条目要等第一个音频包（ADTS 的 ASC、AC3 的
@@ -482,7 +497,7 @@ class SharedRoomIngest:
         network_context: Mapping[str, object] | None = None,
         preview_queue_bytes: int = 8 * 1024 * 1024,
         preview_drop_policy: str = "drop_oldest",
-        recording_queue_bytes: int = 2 * 1024 * 1024,
+        recording_queue_bytes: int = 4 * 1024 * 1024,
     ):
         self.room_id = room_id
         self.url = url
@@ -520,6 +535,10 @@ class SharedRoomIngest:
         self.preview_last_recovery_mono = 0.0
 
         self._lock = threading.RLock()
+        # 串行化 start_preview 全流程（含 _wait_for_upstream_codec 与
+        # _launch_process），防止并发调用各自拉起一个预览 FFmpeg 产生孤儿进程
+        # （RISK-008）。
+        self._preview_start_lock = threading.Lock()
         self._recording_failover_lock = threading.RLock()
         self._preview_condition = threading.Condition(self._lock)
         self._recording_condition = threading.Condition(self._lock)
@@ -531,6 +550,11 @@ class SharedRoomIngest:
         self._recording_queued_bytes = 0
         self._recording_generation = 0
         self._recording_overflow_since = 0.0
+        # 录制写线程阻塞诊断（RISK-004）：_write_all 开始/结束时间戳。
+        self._recording_writer_write_started_mono = 0.0
+        self.recording_writer_last_write_mono = 0.0
+        # 录制 TS 队列丢包 WARNING 节流（RISK-007）。
+        self._recording_drop_warn_last_mono: float | None = None
 
         self._process: _FfmpegProcess | None = None
         # Every upstream process owns a generation.  Reader/watchdog threads
@@ -618,6 +642,19 @@ class SharedRoomIngest:
             active = self.recording_active
         in_progress = self._recording_failover_in_progress
         return bool(in_progress or (active and proc is not None and self._poll(proc) is None))
+
+    def is_recording_writer_stalled(self, threshold_sec: float = 5.0) -> bool:
+        """录制写线程是否长时间阻塞在 `_write_all` 内（RISK-004）。
+
+        录制文件停滞时用于区分「上游断流」与「录制 sink / 写线程卡死」：
+        后者不应继续无限原地换上游，而应升级为重启录制 sink。
+        """
+        with self._recording_condition:
+            started = self._recording_writer_write_started_mono
+            active = self.recording_active or self._recording_failover_in_progress
+        if not active or started <= 0.0:
+            return False
+        return (time.monotonic() - started) >= max(0.0, float(threshold_sec))
 
     @property
     def recording_failover_in_progress(self) -> bool:
@@ -1092,6 +1129,27 @@ class SharedRoomIngest:
                 return codec
             time.sleep(_CODEC_WAIT_INTERVAL_SEC)
 
+    @staticmethod
+    def _preview_copy_dimensions_allowed(
+        width: int,
+        height: int,
+        *,
+        prefer_copy: bool,
+    ) -> bool:
+        """判断请求尺寸是否允许视频直通。
+
+        - width/height 均为 0（原画/不缩放）：一直允许；
+        - 高清预设 1280×720 且 prefer_copy 开启：允许（直通保留源分辨率）；
+        - 其余（标清/流畅或 3+ 路压力降级到 854×480 / 640×360）：转码。
+        """
+        if width <= 0 and height <= 0:
+            return True
+        return bool(
+            prefer_copy
+            and width == _PREVIEW_COPY_STANDARD_WIDTH
+            and height == _PREVIEW_COPY_STANDARD_HEIGHT
+        )
+
     def _preview_video_copy_allowed(
         self,
         *,
@@ -1101,18 +1159,25 @@ class SharedRoomIngest:
     ) -> bool:
         """预览视频能否走 `-c:v copy`（免转码）。
 
-        三个条件必须同时成立，缺一即转码（宁可多花 CPU，也不赌黑屏）：
+        条件必须同时成立，缺一即转码（宁可多花 CPU，也不赌黑屏）：
         ① 源视频编码已确认为 h264（上游 TS PMT 探测；未知不猜）；
-        ② 本次预览不缩放（width/height 任一为 0），copy 下 `-vf scale` 必然失败；
-        ③ 配置开关打开，且本 ingest 没有因 copy 失败降级过。
+        ② 本次预览尺寸允许直通（原画不缩放，或 prefer_copy 下的高清预设；
+           多路压力降分辨率后的尺寸必须转码）；
+        ③ 配置开关打开，且本 ingest 没有因 copy 失败/停滞降级过。
         """
-        if width > 0 and height > 0:
+        cfg = load_config()
+        if not bool(cfg.shared_ingest_preview_copy):
+            return False
+        prefer_copy = bool(
+            getattr(cfg, "shared_ingest_preview_prefer_copy", True)
+        )
+        if not self._preview_copy_dimensions_allowed(
+            width, height, prefer_copy=prefer_copy
+        ):
             return False
         if str(source_video_codec or "").strip().lower() != "h264":
             return False
-        if self._preview_copy_disabled:
-            return False
-        return bool(load_config().shared_ingest_preview_copy)
+        return not self._preview_copy_disabled
 
     def build_preview_command(
         self,
@@ -1417,6 +1482,32 @@ class SharedRoomIngest:
         fps: int = 0,
         preview_pipe: str = "pipe:1",
     ) -> SharedIngestStartResult:
+        # 全流程串行化：活进程检查在 _lock 内，但 _wait_for_upstream_codec /
+        # _launch_process 在锁外。并发两路（自动恢复 / reattach / force_restart）
+        # 可同时穿透检查各自拉起一个 FFmpeg，后写入者覆盖 _preview_process，
+        # 先启动者成为无引用孤儿进程（RISK-008）。
+        with self._preview_start_lock:
+            return self._start_preview_locked(
+                width=width,
+                height=height,
+                use_nvenc=use_nvenc,
+                video_bitrate=video_bitrate,
+                crf_value=crf_value,
+                fps=fps,
+                preview_pipe=preview_pipe,
+            )
+
+    def _start_preview_locked(
+        self,
+        *,
+        width: int = 0,
+        height: int = 0,
+        use_nvenc: bool | None = None,
+        video_bitrate: str = "",
+        crf_value: int = 0,
+        fps: int = 0,
+        preview_pipe: str = "pipe:1",
+    ) -> SharedIngestStartResult:
         if use_nvenc is None:
             from lsc.core.services.mse_streamer import _check_nvenc
             use_nvenc = _check_nvenc()
@@ -1450,10 +1541,16 @@ class SharedRoomIngest:
         upstream_error = self._ensure_upstream_started()
         if upstream_error:
             return self._preview_start_failed(upstream_error)
+        cfg = load_config()
+        prefer_copy = bool(
+            getattr(cfg, "shared_ingest_preview_prefer_copy", True)
+        )
         wants_copy = (
-            load_config().shared_ingest_preview_copy
+            bool(cfg.shared_ingest_preview_copy)
             and not self._preview_copy_disabled
-            and not (width > 0 and height > 0)
+            and self._preview_copy_dimensions_allowed(
+                width, height, prefer_copy=prefer_copy
+            )
         )
         if wants_copy:
             self._wait_for_upstream_codec(_PREVIEW_CODEC_WAIT_SEC)
@@ -1557,6 +1654,7 @@ class SharedRoomIngest:
             self._process = proc
             self._upstream_generation += 1
             generation = self._upstream_generation
+            self._reset_upstream_codec_probe_locked()
             self._last_command = list(command)
             self.upstream_error = ""
             self.is_stopped = False
@@ -1639,6 +1737,7 @@ class SharedRoomIngest:
                 self._process = candidate
                 self._upstream_generation += 1
                 generation = self._upstream_generation
+                self._reset_upstream_codec_probe_locked()
                 self._last_command = self.build_upstream_command()
                 self.upstream_error = ""
                 self.is_stopped = False
@@ -1674,7 +1773,27 @@ class SharedRoomIngest:
         headers: Mapping[str, str] | None = None,
         network_context: Mapping[str, object] | None = None,
     ) -> tuple[_FfmpegProcess | None, bytes, str]:
-        """Start a candidate upstream and require a valid MPEG-TS packet."""
+        """Bound concurrent preflights (max 2) before launching candidates."""
+        acquired = _PREFLIGHT_SEMAPHORE.acquire(timeout=_PREFLIGHT_ACQUIRE_TIMEOUT_SEC)
+        if not acquired:
+            return None, b"", "upstream preflight concurrency limit reached"
+        try:
+            return self._preflight_upstream_impl(
+                url,
+                headers=headers,
+                network_context=network_context,
+            )
+        finally:
+            _PREFLIGHT_SEMAPHORE.release()
+
+    def _preflight_upstream_impl(
+        self,
+        url: str,
+        *,
+        headers: Mapping[str, str] | None = None,
+        network_context: Mapping[str, object] | None = None,
+    ) -> tuple[_FfmpegProcess | None, bytes, str]:
+        """Start a candidate upstream and require two consecutive TS sync bytes."""
         if self._lease_is_consumed():
             return None, b"", "signed lease already consumed"
         with self._lock:
@@ -1707,7 +1826,7 @@ class SharedRoomIngest:
 
         def _read_first_chunk() -> None:
             buffered = bytearray()
-            deadline = time.monotonic() + 8.0
+            deadline = time.monotonic() + _PREFLIGHT_READ_DEADLINE_SEC
             try:
                 while time.monotonic() < deadline:
                     chunk = stdout.read(65536)
@@ -1732,7 +1851,7 @@ class SharedRoomIngest:
             daemon=True,
         )
         reader.start()
-        done.wait(timeout=8.5)
+        done.wait(timeout=_PREFLIGHT_TIMEOUT_SEC)
         if "data" not in result:
             self._terminate_process_object(candidate)
             reader.join(timeout=1)
@@ -1742,16 +1861,35 @@ class SharedRoomIngest:
 
     @staticmethod
     def _contains_ts_packet(data: bytes | bytearray) -> bool:
+        """Require at least two consecutive 188-byte-spaced 0x47 sync bytes.
+
+        单个随机 0x47（HTTP 错误页/HTML/二进制垃圾）不足以证明这是 TS；
+        至少两个同步字节才接受，避免未对齐首块被塞进 pending 造成 TS 错位。
+        """
         raw = bytes(data)
-        return any(raw[offset] == 0x47 for offset in range(max(0, len(raw) - TS_PACKET_SIZE + 1)))
+        if len(raw) < TS_PACKET_SIZE + 1:
+            return False
+        for offset in range(0, len(raw) - TS_PACKET_SIZE):
+            if raw[offset] == 0x47 and raw[offset + TS_PACKET_SIZE] == 0x47:
+                return True
+        return False
 
     def _launch_process(self, command: list[str]) -> _FfmpegProcess:
         from lsc.utils.process_launcher import set_stream_nonblocking
         ffmpeg_path = command[0]
         env, creation_flags, cwd = prepare_launch(ffmpeg_path)
+        # 按角色只保留真正使用的管道（RISK-OPT-03a）：12 房时省掉大量无用
+        # OS 管道句柄。stdout 仅当输出到 pipe:1 时需要；stdin 仅当命令从
+        # pipe:0 读取时需要（签名 HTTP 上游与两个 sink）；stderr 始终由读线程消费。
+        stdout_target: Any = (
+            subprocess.PIPE if command and command[-1] == "pipe:1" else subprocess.DEVNULL
+        )
+        stdin_target: Any = (
+            subprocess.PIPE if "pipe:0" in command else subprocess.DEVNULL
+        )
         popen_kwargs: dict[str, Any] = {
-            "stdin": subprocess.PIPE,
-            "stdout": subprocess.PIPE,
+            "stdin": stdin_target,
+            "stdout": stdout_target,
             "stderr": subprocess.PIPE,
             "env": env,
         }
@@ -1887,6 +2025,16 @@ class SharedRoomIngest:
         if recording is not None:
             self._enqueue_recording_ts(batch)
         self._enqueue_preview_ts(batch)
+
+    def _reset_upstream_codec_probe_locked(self) -> None:
+        """上游 generation 变更时重置源编码探测（RISK-008）。
+
+        换线后源编码可能由 H.264 变为 HEVC；不清空会沿用旧结论误把 HEVC
+        直接 `-c:v copy` 塞进 H.264 MSE 预览。
+        """
+        self._upstream_video_codec = ""
+        self._upstream_pmt_pid = None
+        self._codec_scan_batches_left = _CODEC_SCAN_MAX_BATCHES
 
     def _detect_upstream_video_codec(self, batch: bytes) -> None:
         """从流经的 TS 批次里解析 PMT，记下上游源视频编码（零额外进程）。
@@ -2133,6 +2281,21 @@ class SharedRoomIngest:
     def _record_recording_drop(self, size: int) -> None:
         self.recording_dropped_bytes += size
         self.recording_dropped_batches += 1
+        now = time.monotonic()
+        last_warn = self._recording_drop_warn_last_mono
+        if last_warn is not None and (now - last_warn) < _RECORDING_DROP_WARN_INTERVAL_SEC:
+            return
+        self._recording_drop_warn_last_mono = now
+        _log.warning(
+            "shared recording TS queue drop room=%s drop_bytes=%d "
+            "total_dropped_bytes=%d dropped_batches=%d queue_fill=%d/%d",
+            self.room_id,
+            size,
+            self.recording_dropped_bytes,
+            self.recording_dropped_batches,
+            self._recording_queued_bytes,
+            self.recording_queue_bytes,
+        )
 
     def _write_recording_input_loop(self, proc: _FfmpegProcess, generation: int) -> None:
         while True:
@@ -2150,14 +2313,21 @@ class SharedRoomIngest:
                     return
                 batch = self._recording_ts_queue.popleft()
                 self._recording_queued_bytes -= len(batch)
+                self._recording_writer_write_started_mono = time.monotonic()
             try:
                 self._write_all(proc, batch)
             except Exception as extra:
+                with self._recording_condition:
+                    self._recording_writer_write_started_mono = 0.0
                 self._handle_recording_process_exit(
                     proc,
                     f"recording ffmpeg input failed: {extra}",
                 )
                 return
+            else:
+                with self._recording_condition:
+                    self._recording_writer_write_started_mono = 0.0
+                    self.recording_writer_last_write_mono = time.monotonic()
 
     def _write_preview_input_loop(self, proc: _FfmpegProcess) -> None:
         while True:
@@ -2528,6 +2698,10 @@ class SharedRoomIngest:
                 self._recording_failover_current_path = ""
             return original_path
 
+        if deadline_monotonic is None:
+            # 有界默认 deadline：未传时也不得无界等待（旧实现最坏 2 × 1800s）。
+            deadline_monotonic = time.monotonic() + _HOT_FAILOVER_MERGE_DEADLINE_SEC
+
         root = os.path.dirname(original_path) or "."
         os.makedirs(root, exist_ok=True)
         descriptor_fd, descriptor_path = tempfile.mkstemp(
@@ -2579,12 +2753,19 @@ class SharedRoomIngest:
             ]
             last_error = ""
             for command in commands:
-                timeout = _HOT_FAILOVER_MERGE_TIMEOUT_SEC
-                if deadline_monotonic is not None:
-                    timeout = max(1.0, min(timeout, deadline_monotonic - time.monotonic()))
-                completed = subprocess.run(  # noqa: S603
+                remaining = deadline_monotonic - time.monotonic()
+                if remaining <= 0:
+                    last_error = "hot failover merge deadline exceeded"
+                    break
+                timeout = max(1.0, min(_HOT_FAILOVER_MERGE_TIMEOUT_SEC, remaining))
+                # 纳入中央派生账（RISK-009）：run_hidden 的 track_live_child 只把
+                # 名额覆盖 Popen 瞬间，随后 note_child 记入 live_by_category，
+                # 进程结束/超时被杀后在 finally 注销。
+                completed = run_hidden(
                     command,
                     timeout=timeout,
+                    spawn_category="recording_merge",
+                    track_live_child=True,
                     **run_kwargs,
                 )
                 if completed.returncode == 0 and os.path.isfile(output_path) and os.path.getsize(output_path) > 0:
@@ -2827,6 +3008,7 @@ class SharedRoomIngest:
             proc = self._process
             self._process = None
             self._upstream_generation += 1
+            self._reset_upstream_codec_probe_locked()
             self._signed_http_opened_at = 0.0
             if proc is not None:
                 self._upstream_prefetch.pop(id(proc), None)
@@ -2854,6 +3036,7 @@ class SharedRoomIngest:
             self._recording_failover_in_progress = False
             self.is_stopped = True
             self.stop_reason = reason
+            self._reset_upstream_codec_probe_locked()
             self._preview_requested = False
             self._preview_subscribers.clear()
             self._preview_ts_queue.clear()
@@ -2909,11 +3092,6 @@ class SharedRoomIngest:
             # "shared process cleanup failed" 的假告警。
             return
 
-        # 中央账注销（CLAUDE.md §7.4）：这是所有退出路径（停止/崩溃/换线/
-        # 孤儿回收）的唯一漏斗，进程即将不存在时先记账出账，与 _launch_process
-        # 的 note_child 配对。幂等：进程已因崩溃被回收时 pop 不到条目也无害。
-        forget_child(proc)
-
         def remaining(fallback: float) -> float:
             if deadline_monotonic is None:
                 return fallback
@@ -2943,6 +3121,9 @@ class SharedRoomIngest:
         finally:
             for pipe_name in ("stdin", "stdout", "stderr"):
                 self._close_pipe(getattr(proc, pipe_name, None))
+            # 中央账注销（CLAUDE.md §7.4 / RISK-014）：所有退出路径的唯一漏斗。
+            # 必须在 terminate/kill/wait 结束后才注销，确保存活账反映真实进程。
+            forget_child(proc)
 
     @staticmethod
     def _poll(proc: _FfmpegProcess) -> int | None:

@@ -7,6 +7,7 @@ import shutil
 import sqlite3
 import sys
 import tempfile
+import threading
 from collections.abc import Callable
 
 from .redaction import redact_text
@@ -46,6 +47,77 @@ def _sanitize_cookie_map(cookies: dict[str, str]) -> dict[str, str]:
 
 
 _DPAPI_PREFIX = b"ENC:DPAPI:"
+
+# ── 浏览器 Cookie 读取状态（RISK-019）──────────────────────────────────
+# Chrome 120+ 的 v20 App-Bound Encryption 无法通过 DPAPI 解密；必须把
+# 「浏览器加密不可解」与「本来就没贴 Cookie」区分开，否则状态接口永远只有
+# configured=False，用户被误导去反复重试自动读取。
+BROWSER_COOKIE_STATUS_OK = "ok"
+BROWSER_COOKIE_STATUS_NOT_FOUND = "not_found"
+BROWSER_COOKIE_STATUS_UNREADABLE = "unreadable"
+BROWSER_APP_BOUND_ENCRYPTED = "browser_app_bound_encrypted"
+BROWSER_APP_BOUND_HINT = (
+    "检测到浏览器 Cookie 使用 v20 App-Bound Encryption（Chrome/Edge 120+），"
+    "无法通过 DPAPI 自动解密。请在浏览器登录后使用 Cookie 插件导出 JSON，"
+    "保存到 ~/.lsc/cookies/<平台>.json，或设置对应环境变量"
+    "（LSC_BILIBILI_COOKIES / LSC_DOUYIN_COOKIES / LSC_HUYA_COOKIES）。"
+)
+
+_browser_read_state = threading.local()
+
+
+def _reset_browser_cookie_state() -> None:
+    _browser_read_state.domains = {}
+
+
+def _record_browser_cookie_status(domain: str, status: str) -> None:
+    if not status:
+        return
+    domains = getattr(_browser_read_state, "domains", None)
+    if domains is None:
+        domains = {}
+        _browser_read_state.domains = domains
+    domains.setdefault(str(domain or ""), set()).add(status)
+
+
+def _aggregate_browser_cookie_status() -> str:
+    domains = getattr(_browser_read_state, "domains", None) or {}
+    flat: set[str] = set()
+    for statuses in domains.values():
+        flat.update(statuses)
+    if BROWSER_COOKIE_STATUS_OK in flat:
+        return BROWSER_COOKIE_STATUS_OK
+    if BROWSER_APP_BOUND_ENCRYPTED in flat:
+        return BROWSER_APP_BOUND_ENCRYPTED
+    if BROWSER_COOKIE_STATUS_UNREADABLE in flat:
+        return BROWSER_COOKIE_STATUS_UNREADABLE
+    if BROWSER_COOKIE_STATUS_NOT_FOUND in flat:
+        return BROWSER_COOKIE_STATUS_NOT_FOUND
+    return ""
+
+
+def _cookie_status_fields(cookies: dict[str, str]) -> dict[str, object]:
+    """Build the status fields shared by all platform cookie status payloads."""
+    browser_status = _aggregate_browser_cookie_status()
+    if cookies:
+        return {
+            "status": "configured",
+            "browser_cookie_status": browser_status or BROWSER_COOKIE_STATUS_OK,
+            "browser_cookie_hint": "",
+        }
+    if browser_status == BROWSER_APP_BOUND_ENCRYPTED:
+        return {
+            "status": BROWSER_APP_BOUND_ENCRYPTED,
+            "reason": BROWSER_APP_BOUND_ENCRYPTED,
+            "browser_cookie_status": BROWSER_APP_BOUND_ENCRYPTED,
+            "browser_cookie_hint": BROWSER_APP_BOUND_HINT,
+            "hint": BROWSER_APP_BOUND_HINT,
+        }
+    return {
+        "status": "not_configured",
+        "browser_cookie_status": browser_status or BROWSER_COOKIE_STATUS_NOT_FOUND,
+        "browser_cookie_hint": "",
+    }
 
 
 # ── Windows DPAPI（ctypes 直调 crypt32，不依赖 pywin32）──────────────────
@@ -160,49 +232,59 @@ def _decrypt_dpapi(data: bytes) -> bytes:
     return data
 
 
-def _decrypt_chrome_value(encrypted_value: bytes) -> str:
-    """解密 Chrome/Edge 在 Windows 上加密的 Cookie 值。
+def _decrypt_chrome_value_detailed(encrypted_value: bytes) -> tuple[str, str]:
+    """Decrypt one Chromium cookie blob and return ``(value, status)``.
 
-    Chrome 80+ 使用 DPAPI / AES-GCM 加密 Cookie 值。
-    前缀标识加密版本：v10 (Chrome 80-103)、v11 (Chrome 104-119)、
-    v20 (Chrome 120+，含 App-Bound Encryption)。
-
-    解密失败时必须返回空字符串，禁止把密文字节用 errors='replace'
-    解码成含 \\ufffd 的伪明文——那样会污染 Cookie 头并触发
-    ``latin-1 codec can't encode character '\\ufffd'``。
+    Chrome 120+ writes a ``v20`` prefix (App-Bound Encryption) which cannot be
+    decrypted through DPAPI; it is reported as ``browser_app_bound_encrypted``
+    instead of silently looking like an empty cookie store. Decryption
+    failures must never decode ciphertext with ``errors='replace'`` (that
+    injects ``\ufffd`` into Cookie headers).
     """
     if not encrypted_value:
-        return ""
-    # 检测 Chrome 加密前缀 (v10/v11/v20 等 vNN 格式)
+        return "", ""
     if len(encrypted_value) > 3 and encrypted_value[:1] == b"v" and encrypted_value[1:3].isdigit():
+        prefix = encrypted_value[:3].decode("ascii", errors="ignore").lower()
+        if prefix == "v20":
+            return "", BROWSER_APP_BOUND_ENCRYPTED
         try:
-            # 旧版 Chrome 可能整段走 DPAPI；新版 v20 通常会失败，交由上层回退到文件 Cookie
             text = _dpapi_unprotect(encrypted_value).decode("utf-8")
-            return text if _is_http_header_safe(text) else ""
+            if _is_http_header_safe(text):
+                return text, BROWSER_COOKIE_STATUS_OK
+            return "", BROWSER_COOKIE_STATUS_UNREADABLE
         except Exception as exc:
             _log.debug("DPAPI 解密失败（可忽略，请改用导出的 Cookie 文件）: %s", redact_text(exc))
-        return ""
-    # 无加密前缀：仅接受干净的 UTF-8/latin-1 明文，绝不 errors='replace'
+            return "", BROWSER_COOKIE_STATUS_UNREADABLE
     try:
         text = encrypted_value.decode("utf-8")
     except UnicodeDecodeError:
         try:
             text = encrypted_value.decode("latin-1")
         except Exception:
-            return ""
-    return text if _is_http_header_safe(text) else ""
+            return "", BROWSER_COOKIE_STATUS_UNREADABLE
+    if _is_http_header_safe(text):
+        return text, BROWSER_COOKIE_STATUS_OK
+    return "", BROWSER_COOKIE_STATUS_UNREADABLE
 
 
-def _query_cookie_db(db_path: str, domain: str) -> dict[str, str]:
-    """Copy the browser cookie DB and query only the requested domain.
+def _decrypt_chrome_value(encrypted_value: bytes) -> str:
+    """解密 Chrome/Edge 在 Windows 上加密的 Cookie 值（失败返回空串）。"""
+    value, _status = _decrypt_chrome_value_detailed(encrypted_value)
+    return value
 
-    Uses an exact-match query (``host_key IN (domain, .domain)``) instead
-    of a wildcard LIKE to avoid scanning the whole table. The temporary
-    copy is always removed in ``finally``.
 
-    在 Windows 上会自动解密 Chrome/Edge 使用 DPAPI 加密的 Cookie 值。
+def _query_cookie_db_with_status(db_path: str, domain: str) -> tuple[dict[str, str], str]:
+    """Copy the browser cookie DB, query one domain and report a read status.
+
+    Uses an exact-match query (``host_key IN (domain, .domain)``) instead of a
+    wildcard LIKE to avoid scanning the whole table. The temporary copy is
+    always removed in ``finally``. The returned status distinguishes
+    ``browser_app_bound_encrypted`` (Chrome v20) from an empty cookie store.
     """
     cookies: dict[str, str] = {}
+    app_bound = False
+    decrypt_failed = False
+    db_unreadable = False
     tmp_path = ""
     try:
         with tempfile.NamedTemporaryFile(suffix=".db", delete=False) as tmp:
@@ -212,18 +294,21 @@ def _query_cookie_db(db_path: str, domain: str) -> dict[str, str]:
         conn = sqlite3.connect(tmp_path)
         try:
             cursor = conn.cursor()
-            # 同时查询 value（明文）和 encrypted_value（DPAPI 加密）
+            # 同时查询 value（明文）和 encrypted_value（DPAPI/AES 加密）
             cursor.execute(
                 "SELECT name, value, encrypted_value FROM cookies WHERE host_key IN (?, ?)",
                 (domain, f".{domain}"),
             )
             for name, value, encrypted_value in cursor.fetchall():
-                # 优先使用明文 value；若为空则尝试解密 encrypted_value
                 candidate = ""
                 if value:
                     candidate = value
                 elif encrypted_value:
-                    candidate = _decrypt_chrome_value(encrypted_value)
+                    candidate, reason = _decrypt_chrome_value_detailed(encrypted_value)
+                    if reason == BROWSER_APP_BOUND_ENCRYPTED:
+                        app_bound = True
+                    elif reason == BROWSER_COOKIE_STATUS_UNREADABLE:
+                        decrypt_failed = True
                 if (
                     isinstance(name, str)
                     and isinstance(candidate, str)
@@ -234,6 +319,7 @@ def _query_cookie_db(db_path: str, domain: str) -> dict[str, str]:
         finally:
             conn.close()
     except Exception as exc:
+        db_unreadable = True
         _log.debug("Failed to query cookie DB %s: %s", db_path, redact_text(exc))
     finally:
         if tmp_path:
@@ -241,6 +327,50 @@ def _query_cookie_db(db_path: str, domain: str) -> dict[str, str]:
                 os.unlink(tmp_path)
             except Exception as exc:
                 _log.debug("操作异常（已忽略）: %s", redact_text(exc))
+    if cookies:
+        status = BROWSER_COOKIE_STATUS_OK
+    elif app_bound:
+        status = BROWSER_APP_BOUND_ENCRYPTED
+    elif decrypt_failed or db_unreadable:
+        status = BROWSER_COOKIE_STATUS_UNREADABLE
+    else:
+        status = BROWSER_COOKIE_STATUS_NOT_FOUND
+    return cookies, status
+
+
+def _query_cookie_db(db_path: str, domain: str) -> dict[str, str]:
+    """Backward-compatible wrapper returning only the decrypted cookie map."""
+    cookies, _status = _query_cookie_db_with_status(db_path, domain)
+    return cookies
+
+
+def _chrome_cookie_db_paths() -> list[str]:
+    return [
+        os.path.expanduser(r"~\AppData\Local\Google\Chrome\User Data\Default\Cookies"),
+        os.path.expanduser(r"~\AppData\Local\Google\Chrome\User Data\Default\Network\Cookies"),
+    ]
+
+
+def _edge_cookie_db_paths() -> list[str]:
+    return [
+        os.path.expanduser(r"~\AppData\Local\Microsoft\Edge\User Data\Default\Cookies"),
+        os.path.expanduser(r"~\AppData\Local\Microsoft\Edge\User Data\Default\Network\Cookies"),
+    ]
+
+
+def _read_browser_cookies(paths: list[str], domain: str) -> dict[str, str]:
+    cookies: dict[str, str] = {}
+    found_db = False
+    for db_path in paths:
+        if not os.path.exists(db_path):
+            continue
+        found_db = True
+        cookies, status = _query_cookie_db_with_status(db_path, domain)
+        _record_browser_cookie_status(domain, status)
+        if cookies:
+            break
+    if not found_db:
+        _record_browser_cookie_status(domain, BROWSER_COOKIE_STATUS_NOT_FOUND)
     return cookies
 
 
@@ -249,41 +379,12 @@ def get_chrome_cookies_for_domain(domain: str) -> dict[str, str]:
 
     注意: 这需要Chrome已关闭，或者使用复制数据库的方式。
     """
-    cookies = {}
-
-    # Chrome cookie数据库路径
-    chrome_paths = [
-        os.path.expanduser(r"~\AppData\Local\Google\Chrome\User Data\Default\Cookies"),
-        os.path.expanduser(r"~\AppData\Local\Google\Chrome\User Data\Default\Network\Cookies"),
-    ]
-
-    for chrome_path in chrome_paths:
-        if not os.path.exists(chrome_path):
-            continue
-        cookies = _query_cookie_db(chrome_path, domain)
-        if cookies:
-            break
-
-    return cookies
+    return _read_browser_cookies(_chrome_cookie_db_paths(), domain)
 
 
 def get_edge_cookies_for_domain(domain: str) -> dict[str, str]:
     """从Edge浏览器获取指定域名的cookies。"""
-    cookies = {}
-
-    edge_paths = [
-        os.path.expanduser(r"~\AppData\Local\Microsoft\Edge\User Data\Default\Cookies"),
-        os.path.expanduser(r"~\AppData\Local\Microsoft\Edge\User Data\Default\Network\Cookies"),
-    ]
-
-    for edge_path in edge_paths:
-        if not os.path.exists(edge_path):
-            continue
-        cookies = _query_cookie_db(edge_path, domain)
-        if cookies:
-            break
-
-    return cookies
+    return _read_browser_cookies(_edge_cookie_db_paths(), domain)
 
 
 def load_cookies_from_file(cookie_file: str) -> dict[str, str]:
@@ -353,6 +454,7 @@ def get_bilibili_cookies() -> dict[str, str]:
     2. 配置文件 ~/.lsc/cookies/bilibili.json
     3. 浏览器cookies (Chrome/Edge)
     """
+    _reset_browser_cookie_state()
     # 1. 环境变量
     env_cookies = os.environ.get("LSC_BILIBILI_COOKIES")
     if env_cookies:
@@ -393,6 +495,8 @@ def get_bilibili_cookies() -> dict[str, str]:
                 "检测到浏览器中的B站Cookie值（如 SESSDATA）为空（受Windows浏览器安全加密限制）。"
                 "如需录制高画质流，请使用浏览器插件将Cookie导出为JSON，并保存到 ~/.lsc/cookies/bilibili.json"
             )
+        if not cookies and _aggregate_browser_cookie_status() == BROWSER_APP_BOUND_ENCRYPTED:
+            _log.warning("%s", BROWSER_APP_BOUND_HINT)
 
     return cookies
 
@@ -408,6 +512,7 @@ def get_douyin_cookies() -> dict[str, str]:
     2. 配置文件 ~/.lsc/cookies/douyin.json
     3. 浏览器cookies (Chrome/Edge，域名 douyin.com / live.douyin.com)
     """
+    _reset_browser_cookie_state()
     # 1. 环境变量
     env_cookies = os.environ.get("LSC_DOUYIN_COOKIES")
     if env_cookies:
@@ -447,6 +552,8 @@ def get_douyin_cookies() -> dict[str, str]:
             "使用插件导出Cookie为JSON保存到 ~/.lsc/cookies/douyin.json，"
             "或设置环境变量 LSC_DOUYIN_COOKIES。"
         )
+        if _aggregate_browser_cookie_status() == BROWSER_APP_BOUND_ENCRYPTED:
+            _log.warning("%s", BROWSER_APP_BOUND_HINT)
 
     return cookies
 
@@ -460,6 +567,7 @@ def get_huya_cookies() -> dict[str, str]:
     2. 配置文件 ~/.lsc/cookies/huya.json
     3. 浏览器cookies (Chrome/Edge，域名 huya.com)
     """
+    _reset_browser_cookie_state()
     env_cookies = os.environ.get("LSC_HUYA_COOKIES")
     if env_cookies:
         try:
@@ -483,7 +591,10 @@ def get_huya_cookies() -> dict[str, str]:
     cookies = get_chrome_cookies_for_domain("huya.com")
     if not cookies:
         cookies = get_edge_cookies_for_domain("huya.com")
-    return _sanitize_cookie_map(cookies)
+    cookies = _sanitize_cookie_map(cookies)
+    if not cookies and _aggregate_browser_cookie_status() == BROWSER_APP_BOUND_ENCRYPTED:
+        _log.warning("%s", BROWSER_APP_BOUND_HINT)
+    return cookies
 
 
 def _get_platform_cookies(platform: str, env_var: str) -> dict[str, str]:
@@ -521,22 +632,26 @@ def get_kick_cookies() -> dict[str, str]:
 
 def _overseas_cookie_status(platform: str, env_var: str, cookies: dict[str, str]) -> dict[str, object]:
     cookie_file = os.path.join(os.path.expanduser("~/.lsc/cookies"), f"{platform}.json")
-    return {
+    status: dict[str, object] = {
         "configured": bool(cookies),
         "count": len(cookies),
         "keys": sorted(cookies.keys())[:20],
         "source_file": cookie_file if os.path.exists(cookie_file) else "",
         "has_env": bool(os.environ.get(env_var)),
     }
+    status.update(_cookie_status_fields(cookies))
+    return status
 
 
 def get_twitch_cookie_status() -> dict[str, object]:
     """返回 Twitch Cookie 状态，供设置页展示。"""
+    _reset_browser_cookie_state()
     return _overseas_cookie_status("twitch", "LSC_TWITCH_COOKIES", get_twitch_cookies())
 
 
 def get_kick_cookie_status() -> dict[str, object]:
     """返回 Kick Cookie 状态，供设置页展示。"""
+    _reset_browser_cookie_state()
     return _overseas_cookie_status("kick", "LSC_KICK_COOKIES", get_kick_cookies())
 
 
@@ -616,30 +731,36 @@ def parse_cookie_input(raw: str) -> dict[str, str]:
 
 def get_douyin_cookie_status() -> dict[str, object]:
     """返回抖音 Cookie 状态，供设置页展示。"""
+    _reset_browser_cookie_state()
     cookies = get_douyin_cookies()
     config_dir = os.path.expanduser("~/.lsc/cookies")
     cookie_file = os.path.join(config_dir, "douyin.json")
-    return {
+    status: dict[str, object] = {
         "configured": bool(cookies),
         "count": len(cookies),
         "keys": sorted(cookies.keys())[:20],
         "source_file": cookie_file if os.path.exists(cookie_file) else "",
         "has_env": bool(os.environ.get("LSC_DOUYIN_COOKIES")),
     }
+    status.update(_cookie_status_fields(cookies))
+    return status
 
 
 def get_bilibili_cookie_status() -> dict[str, object]:
     """返回 B 站 Cookie 状态，供设置页展示。"""
+    _reset_browser_cookie_state()
     cookies = get_bilibili_cookies()
     config_dir = os.path.expanduser("~/.lsc/cookies")
     cookie_file = os.path.join(config_dir, "bilibili.json")
-    return {
+    status: dict[str, object] = {
         "configured": bool(cookies),
         "count": len(cookies),
         "keys": sorted(cookies.keys())[:20],
         "source_file": cookie_file if os.path.exists(cookie_file) else "",
         "has_env": bool(os.environ.get("LSC_BILIBILI_COOKIES")),
     }
+    status.update(_cookie_status_fields(cookies))
+    return status
 
 
 def save_douyin_cookies_from_text(raw: str) -> dict[str, object]:
@@ -683,16 +804,19 @@ def save_bilibili_cookies_from_text(raw: str) -> dict[str, object]:
 
 def get_huya_cookie_status() -> dict[str, object]:
     """返回虎牙 Cookie 状态，供设置页展示。"""
+    _reset_browser_cookie_state()
     cookies = get_huya_cookies()
     config_dir = os.path.expanduser("~/.lsc/cookies")
     cookie_file = os.path.join(config_dir, "huya.json")
-    return {
+    status: dict[str, object] = {
         "configured": bool(cookies),
         "count": len(cookies),
         "keys": sorted(cookies.keys())[:20],
         "source_file": cookie_file if os.path.exists(cookie_file) else "",
         "has_env": bool(os.environ.get("LSC_HUYA_COOKIES")),
     }
+    status.update(_cookie_status_fields(cookies))
+    return status
 
 
 def save_huya_cookies_from_text(raw: str) -> dict[str, object]:

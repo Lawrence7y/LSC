@@ -18,9 +18,14 @@ from .base import (
     DEFAULT_USER_AGENT,
     ERROR_OFFLINE,
     ERROR_PARSE_FAILED,
+    ERROR_PARSER_STALE,
+    ERROR_RESTRICTED,
     BasePlatformAdapter,
     StreamInfo,
+    detect_http_auth_rejection,
     fetch_url,
+    note_parser_stale,
+    note_schema_changed,
 )
 
 _log = logging.getLogger(__name__)
@@ -148,10 +153,19 @@ class KickAdapter(BasePlatformAdapter):
                     ERROR_OFFLINE,
                     headers=media_headers,
                 )
+            status = detect_http_auth_rejection(exc)
+            if status is not None:
+                note_parser_stale("kick", reason=f"api_http_{status}")
+                return self._failed(
+                    clean_url,
+                    f"Kick 接口拒绝请求（HTTP {status}），解析器可能需要更新",
+                    ERROR_RESTRICTED,
+                    headers=media_headers,
+                )
             _log.debug("Kick channel request failed for %s: %s", slug, exc)
             return self._failed(
                 clean_url,
-                "Kick 频道数据获取失败: {exc}",
+                f"Kick 频道数据获取失败: {exc}",
                 ERROR_PARSE_FAILED,
                 headers=media_headers,
             )
@@ -159,6 +173,7 @@ class KickAdapter(BasePlatformAdapter):
         try:
             data = json.loads(body)
         except (TypeError, ValueError):
+            note_schema_changed("kick", reason="invalid_json")
             return self._failed(
                 clean_url,
                 "Kick 频道数据解析失败",
@@ -166,22 +181,34 @@ class KickAdapter(BasePlatformAdapter):
                 headers=media_headers,
             )
         if not isinstance(data, dict):
+            note_schema_changed("kick", reason="payload_not_object")
             return self._failed(
                 clean_url,
                 "Kick 频道数据解析失败",
                 ERROR_PARSE_FAILED,
                 headers=media_headers,
             )
+        playback_keys = ("playback_url", "playable_url", "playable_url_download")
+        if "livestream" not in data and not any(key in data for key in playback_keys):
+            note_schema_changed("kick", reason="missing_livestream_key")
+            return self._failed(
+                clean_url,
+                "Kick 接口返回结构已变化（缺少 livestream 字段）",
+                ERROR_PARSER_STALE,
+                headers=media_headers,
+            )
 
         livestream = data.get("livestream")
         is_live = isinstance(livestream, dict) and livestream.get("is_live") is not False
         stream_url = ""
-        for key in ("playback_url", "playable_url", "playable_url_download"):
+        for key in playback_keys:
             candidate = data.get(key)
             if isinstance(candidate, str) and candidate.startswith(("http://", "https://")):
                 stream_url = candidate
                 break
         if not is_live or not stream_url:
+            if is_live and not any(key in data for key in playback_keys):
+                note_schema_changed("kick", reason="missing_playback_url")
             return self._failed(
                 clean_url,
                 "Kick 频道未开播或不存在",

@@ -76,23 +76,26 @@ def pack_mse_frame(
     if len(rid) > 0xFFFF:
         raise ValueError("room_id too long for mse frame header")
 
-    # 默认 live 且无 stream_id 时保持完全向后兼容的 v1 格式
+    # 默认 live 且无 stream_id 时保持完全向后兼容的 v1 格式。
+    # OPT-03c：头部小对象拼接一次 + 与 payload 单次 join —— 避免 `+` 逐段拼接
+    # 对 750KiB 级分段反复整帧重分配。
     if channel == "live" and not stream_id:
-        return MSE_MAGIC + bytes([kind_byte]) + len(rid).to_bytes(2, "big") + rid + payload
+        header = b"".join((MSE_MAGIC, bytes([kind_byte]), len(rid).to_bytes(2, "big"), rid))
+        return b"".join((header, payload))
 
     # v2 双通道扩展格式
     chan_byte = _CHANNEL_TO_BYTE.get(channel, CHANNEL_LIVE)
     sid_bytes = str(stream_id or "").encode("utf-8")[:255]
     sid_len = len(sid_bytes)
 
-    return (
-        MS2_MAGIC
-        + bytes([kind_byte, chan_byte, sid_len])
-        + sid_bytes
-        + len(rid).to_bytes(2, "big")
-        + rid
-        + payload
-    )
+    header = b"".join((
+        MS2_MAGIC,
+        bytes([kind_byte, chan_byte, sid_len]),
+        sid_bytes,
+        len(rid).to_bytes(2, "big"),
+        rid,
+    ))
+    return b"".join((header, payload))
 
 
 def unpack_mse_frame(
@@ -161,4 +164,3 @@ def unpack_mse_frame(
         return msg_type, room_id, payload
 
     return None
-

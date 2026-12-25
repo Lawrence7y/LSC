@@ -147,7 +147,11 @@ def test_stop_never_raises_for_unexpected_loop_errors():
 def test_stop_waits_for_ws_thread_and_flushes_rooms(tmp_path, monkeypatch):
     """第 4/5 步（join ws 线程、最终落盘）也必须跑到。"""
     joined: list[float] = []
-    thread = SimpleNamespace(join=lambda timeout=None: joined.append(timeout or -1))
+    thread = SimpleNamespace(
+        join=lambda timeout=None: joined.append(timeout or -1),
+        # RISK-016：join 超时后会查 is_alive() 升级告警；桩线程按已退出处理
+        is_alive=lambda: False,
+    )
     loop = _StubLoop()
     backend = _bare_backend(loop)
     backend._ws_thread = thread

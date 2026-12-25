@@ -335,6 +335,13 @@ npm run build:inno                                # 只编 Inno Setup 安装包�
 打包资源：`lsc/`/`python-backend/`/`scripts/` 入 `extraResources`；`.bundle/{python,uv,ffmpeg}` 与 `python-packages` 同样入包。其中 `scripts/` 是**显式白名单**（只含 `douyin_record.py`，抖音运行时兜底），其余开发脚本不进包；守卫 `tests/test_packaged_resources_guards.py`。
 **默认必须自包含**：electron-builder 对缺失的 `extraResources` 源目录只打警告就继续，所以「忘了 prep-bundle」会静默产出不含 Python/依赖的安装包，用户侧装完直接起不来。`npm run build|electron:build|release` 已内建 `verify-bundle` / `verify-artifact` / `build:inno`；CI 的 `release` job 同样跑全套再用 `gh release` 上传。守卫：`tests/test_installer_pipeline_guards.py`。
 
+**双渠道发布必做（硬约束）**：每次程序版本更新并完成验证后，**必须同时提交 GitHub Release 和 Microsoft Store 两个渠道**，不得只发单一渠道：
+
+1. **同步版本号与更新说明**：更新 `lsc-electron/package.json` 的 `version` 及 `CHANGELOG.md`（若为重要/破坏性/更新链路变更，明确标注「建议立即更新」及原因）。
+2. **发布 GitHub Release**：提交并推送 `v<version>` tag（触发 CI `release` job 构建并上传 `LSC.Setup.<version>.exe`），或手动通过 `gh release` 发布；构建须注入公开配置 `LSC_SUPPORT_API_URL` / `LSC_SUPPORT_DOWNLOAD_HOSTS`（绝不注入管理密钥/令牌）。
+3. **提交 Microsoft Store（Partner Center，`9NQWM5KPRWF1`）**：设置同一组 `LSC_SUPPORT_API_URL` / `LSC_SUPPORT_DOWNLOAD_HOSTS` 环境变量后，运行 `cd lsc-electron && .\scripts\build-msix.ps1 -SkipPrep` 构建 `LiveStreamClipper-<version>.appx`（注意会以 Store 过滤配置覆盖 `release/win-unpacked`，应在 Inno `.exe` 打包完成后再执行，或之后重建 `win-unpacked`）；校验 `AppxManifest.xml` 版本号、商店身份与政策 10.2.5（无 `uv.exe` / `dependency_manager.py` / `install-runtime-dependencies.ps1`）及注入配置后，上传至 Partner Center，同步更新 **en-US** 与 **zh-CN** 两个商店列表的 `Release notes`（写清更新建议与更新内容），并点击 **Submit for certification**。详见 [docs/microsoft-store-msix-guide.md](docs/microsoft-store-msix-guide.md)。
+4. **更新支持服务状态**：在 `support-service` 发布对应版本记录；商店版过审并在商店实测前保持 `storeTested=false`，验证通过后再标记为 `true`。
+
 ### 9.3 测试与检查
 
 ```bash

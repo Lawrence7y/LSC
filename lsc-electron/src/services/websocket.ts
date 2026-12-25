@@ -7,6 +7,7 @@ type MessageHandler<T = unknown> = (data: T) => void
 const DISCONNECTED_QUEUEABLE_TYPES = new Set([
   'get_rooms',
   'get_settings',
+  'get_clips',
   'get_system_stats',
   'check_dependencies',
 ])
@@ -152,6 +153,7 @@ export class WebSocketClient {
   // drain 端 last-value 合并塌掉的序列号预算：合并是设计内行为（见
   // server.drain_merge_broadcasts 的 _coalesced），不得谎报缺号。
   private _knownCoalescedSeq = 0
+  private _lastSeqGapResyncAt = 0
   private readonly usesDynamicBackendUrl: boolean
   /**
    * 是否已经成功连接过（ENG-08）。首次连上之前的所有断连/错误都属于启动噪声
@@ -281,6 +283,7 @@ export class WebSocketClient {
             // 大 seq 会让新连接全程判成"倒序/巨缺口"而掩盖真实丢消息
             this._lastBroadcastSeq = null
             this._knownCoalescedSeq = 0
+            this._lastSeqGapResyncAt = 0
             this.flushQueue()
             // ENG-08：连上即复位启动期重连计数，并打一行汇总（若有折叠掉的尝试）。
             this._everConnected = true
@@ -501,6 +504,11 @@ export class WebSocketClient {
     this.lastHeartbeat = Date.now()
     this._heartbeatCrashEmitted = false
     this.heartbeatCheckTimer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) {
+        // 后台标签页节流期间心跳定时器与 WS 收发都会被延迟：暂停墙钟累计，防止恢复前台误报 backend_crashed
+        this.lastHeartbeat = Date.now()
+        return
+      }
       if (Date.now() - this.lastHeartbeat > 15000) {
         // 超过 15 秒无心跳，认为后端异常（每个僵死 episode 只广播一次，
         // 复位由 onmessage 命中任何消息时的 backend_revived 负责）
@@ -535,7 +543,9 @@ export class WebSocketClient {
    * - seq 不大于已见最大值 ⇒ 合并后的幸存消息乱序到达，正常；
    * - 正向缺口先用 _knownCoalescedSeq 预算解释（drain 端按 key 做 last-value
    *   合并是设计内塌号，幸存消息带 _coalesced 记账）；
-   * - 仍无法解释的缺口 ⇒ 判定真丢关键消息，触发 get_rooms 全量同步。
+   * - 仍无法解释的缺口 ⇒ 判定真丢关键消息，触发 get_rooms 全量同步，
+   *   同时补发 get_clips / get_settings（节流去重），收敛漏掉的
+   *   clip_completed / clip_queued / settings_loaded 等非房间终态。
    */
   private _noteBroadcastSeq(type: string, data: unknown): void {
     if (!data || typeof data !== 'object') return
@@ -554,13 +564,23 @@ export class WebSocketClient {
           `[WebSocket] 广播序列号缺号: last=${this._lastBroadcastSeq} got=${seq} `
           + `未解释缺口=${gap - explained} (type=${type})，触发全量同步`,
         )
-        this.send('get_rooms', {})
+        this._resyncAfterSeqGap()
       }
       this._knownCoalescedSeq -= explained
     }
     if (this._lastBroadcastSeq === null || seq > this._lastBroadcastSeq) {
       this._lastBroadcastSeq = seq
     }
+  }
+
+  /** _seq 缺号后的幂等读请求收敛（2s 节流去重，防连续乱序包风暴）。 */
+  private _resyncAfterSeqGap(): void {
+    const now = Date.now()
+    if (now - this._lastSeqGapResyncAt < 2000) return
+    this._lastSeqGapResyncAt = now
+    this.send('get_rooms', {})
+    this.send('get_clips', {})
+    this.send('get_settings', {})
   }
 
   // 重连成功后将队列中暂存的消息依次发送

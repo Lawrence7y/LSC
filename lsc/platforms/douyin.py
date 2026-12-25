@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import importlib.util
+import inspect
 import logging
 import re
+import threading
 from collections.abc import Mapping
 from pathlib import Path
 from types import ModuleType
@@ -16,11 +18,15 @@ from .base import (
     DEFAULT_USER_AGENT,
     ERROR_OFFLINE,
     ERROR_PARSE_FAILED,
+    ERROR_PARSER_STALE,
     ERROR_RESTRICTED,
     BasePlatformAdapter,
     StreamInfo,
+    detect_http_auth_rejection,
     fetch_json,
     fetch_url,
+    note_parser_stale,
+    note_schema_changed,
 )
 from .redaction import redact_text, redact_url
 
@@ -57,6 +63,79 @@ DOUYIN_HEADERS = {
     "Referer": "https://live.douyin.com/",
     "User-Agent": DEFAULT_USER_AGENT,
 }
+
+# RISK-018：scripts/douyin_record.py 的 fetch_page 内部固定 4 次尝试
+# （_HTTP_RETRIES=3）+ 1/2/3s 退避，默认单次 20s 时最坏 86s，与 base.py 的
+# 37.5s 口径分裂。这里从适配器侧强制总墙钟预算 <= 35s：
+#   4 * per_attempt + 6s 退避 <= 35s  =>  per_attempt <= 7.25s
+_DOUYIN_SCRIPT_TOTAL_BUDGET_SEC = 35.0
+_DOUYIN_SCRIPT_MAX_ATTEMPTS = 4
+_DOUYIN_SCRIPT_RETRY_SLEEP_SEC = 6.0
+
+
+def _bounded_script_timeout(requested_sec: float) -> float:
+    """Clamp the per-attempt script timeout so worst-case wall clock stays <= 35s."""
+    usable = max(1.0, _DOUYIN_SCRIPT_TOTAL_BUDGET_SEC - _DOUYIN_SCRIPT_RETRY_SLEEP_SEC)
+    per_attempt_cap = usable / float(_DOUYIN_SCRIPT_MAX_ATTEMPTS)
+    try:
+        requested = float(requested_sec)
+    except (TypeError, ValueError):
+        requested = per_attempt_cap
+    return round(max(1.0, min(requested, per_attempt_cap)), 2)
+
+
+def _fetch_page_accepts_keyword(fetch_page: Any, name: str) -> bool:
+    try:
+        params = inspect.signature(fetch_page).parameters
+    except (TypeError, ValueError):
+        return False
+    if name in params:
+        return True
+    return any(param.kind is inspect.Parameter.VAR_KEYWORD for param in params.values())
+
+
+def _call_script_fetch_page(
+    module: Any,
+    url: str,
+    cookies: dict[str, str],
+    *,
+    proxy_url: str,
+    timeout_sec: float,
+    budget_sec: float | None = None,
+) -> tuple[str | None, str | None]:
+    """Invoke the external fallback script under a strict wall-clock budget."""
+    fetch_page = module.fetch_page
+    kwargs: dict[str, Any] = {"cookies": cookies}
+    if _fetch_page_accepts_keyword(fetch_page, "proxy_url"):
+        kwargs["proxy_url"] = proxy_url
+    if _fetch_page_accepts_keyword(fetch_page, "timeout_sec"):
+        kwargs["timeout_sec"] = timeout_sec
+    total_budget = (
+        _DOUYIN_SCRIPT_TOTAL_BUDGET_SEC if budget_sec is None else float(budget_sec)
+    )
+    total_budget = max(0.05, total_budget)
+    result: dict[str, Any] = {}
+
+    def _target() -> None:
+        try:
+            result["value"] = fetch_page(url, **kwargs)
+        except BaseException as exc:  # noqa: BLE001 - re-raised on caller thread
+            result["error"] = exc
+
+    worker = threading.Thread(target=_target, name="douyin-fetch-budget", daemon=True)
+    worker.start()
+    worker.join(timeout=total_budget)
+    if worker.is_alive():
+        return None, f"抖音页面抓取超过 {total_budget:g}s 总预算"
+    if "error" in result:
+        error = result["error"]
+        if isinstance(error, BaseException):
+            raise error
+        raise RuntimeError(str(error))
+    value = result.get("value")
+    if isinstance(value, tuple) and len(value) == 2:
+        return value[0], value[1]
+    return None, None
 
 
 def _cookie_header_to_map(value: object) -> dict[str, str]:
@@ -338,6 +417,9 @@ class DouyinAdapter(BasePlatformAdapter):
                 return str(room_id)
 
         except HTTPError as exc:
+            status = detect_http_auth_rejection(exc)
+            if status is not None:
+                note_parser_stale("douyin", reason=f"profile_api_http_{status}")
             _log.warning("抖音API HTTP错误 %d: %s", exc.code, redact_text(exc))
         except (URLError, Exception) as exc:
             _log.warning("抖音API获取直播间ID失败: %s", redact_text(exc))
@@ -425,6 +507,7 @@ class DouyinAdapter(BasePlatformAdapter):
             # 本地拷贝：对外契约仍是 Mapping[str, object]，只是本地取标量时
             # 不必每处再 cast。见 `lsc/platforms/base.py` 同一写法。
             context: dict[str, Any] = dict(network_context or {})
+            proxy_url = ""
             if context:
                 proxy_url = str(
                     context.get("proxy_url")
@@ -432,17 +515,21 @@ class DouyinAdapter(BasePlatformAdapter):
                     or context.get("https_proxy")
                     or ""
                 ).strip()
-                html, fetch_err = module.fetch_page(
-                    url,
-                    cookies=request_cookies,
-                    proxy_url=proxy_url,
-                    timeout_sec=self._context_timeout(context, default=20),
-                )
-            else:
-                # Preserve the legacy monkeypatch seam used by existing callers/tests.
-                html, fetch_err = module.fetch_page(url, cookies=request_cookies)
+            script_timeout = _bounded_script_timeout(
+                self._context_timeout(context, default=20)
+            )
+            html, fetch_err = _call_script_fetch_page(
+                module,
+                url,
+                request_cookies,
+                proxy_url=proxy_url,
+                timeout_sec=script_timeout,
+            )
             if not html:
                 if fetch_err:
+                    status = detect_http_auth_rejection(fetch_err)
+                    if status is not None:
+                        note_parser_stale("douyin", reason=f"page_http_{status}")
                     msg = f"无法获取抖音直播间页面：{fetch_err}。请检查网络连接或稍后重试。"
                 else:
                     msg = "无法获取抖音直播间页面。请检查网络连接或稍后重试。"
@@ -450,13 +537,24 @@ class DouyinAdapter(BasePlatformAdapter):
                 return self._failed(url, msg, ERROR_PARSE_FAILED)
             if _is_douyin_verify_page(html):
                 _log.warning("Douyin verify/captcha page url=%s cookies=%d", redact_url(url)[:80], len(request_cookies))
+                note_parser_stale("douyin", reason="verify_page")
                 return self._failed(
                     url,
                     _cookie_required_error(reason="抖音返回了验证中间页，当前 Cookie 无效或已过期"),
                     ERROR_RESTRICTED,
                 )
-            data = module.extract_ssr_data(html) or {}
+            raw_ssr = module.extract_ssr_data(html)
+            if not isinstance(raw_ssr, dict) or "isLive" not in raw_ssr:
+                note_schema_changed("douyin", reason="missing_ssr_keys")
+                return self._failed(
+                    url,
+                    "抖音页面结构可能已变更，未能提取直播数据（不是网络问题）",
+                    ERROR_PARSER_STALE,
+                )
+            data = raw_ssr
         except Exception as exc:
+            if isinstance(exc, (KeyError, IndexError, TypeError, AttributeError)):
+                note_schema_changed("douyin", reason=type(exc).__name__)
             return self._failed(url, f"抖音直播间解析失败: {exc}", ERROR_PARSE_FAILED)
 
         stream_url = str(data.get("streamUrl", "") or "")

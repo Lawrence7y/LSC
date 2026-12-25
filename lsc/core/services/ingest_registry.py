@@ -111,7 +111,7 @@ class SharedIngestRegistry:
                 except Exception:
                     queue_bytes = 8 * 1024 * 1024
                     drop_policy = "drop_oldest"
-                    recording_queue_bytes = 2 * 1024 * 1024
+                    recording_queue_bytes = 4 * 1024 * 1024
                 ingest = SharedRoomIngest(
                     room_id=room_id,
                     url=url,
@@ -210,6 +210,12 @@ class SharedIngestRegistry:
             "preview_subscribers": sum(ingest.preview_subscribers for ingest in ingests),
             "preview_dropped_bytes": sum(ingest.preview_dropped_bytes for ingest in ingests),
             "preview_dropped_batches": sum(ingest.preview_dropped_batches for ingest in ingests),
+            "recording_dropped_bytes": sum(
+                ingest.recording_dropped_bytes for ingest in ingests
+            ),
+            "recording_dropped_batches": sum(
+                ingest.recording_dropped_batches for ingest in ingests
+            ),
         }
 
 

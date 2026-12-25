@@ -7,14 +7,20 @@
 # 零 import（scripts/valorant_vision/ 的训练脚本除外，属开发工具链，不在运行时路径）。
 # 它们曾把首次启动门禁与本文件绑成约 1.5 GB 的无用下载。
 Pillow>=10.0,<12
-# OCR：默认 CPU。Windows GPU 可选替换安装：
-#   pip uninstall onnxruntime -y && pip install onnxruntime-directml
+# OCR：Windows 默认走 DirectML（见下方平台分流）；非 Windows 走 CPU。
 # NVIDIA 可选：onnxruntime-gpu（与 directml 互斥，勿同时装）
 rapidocr-onnxruntime>=1.3,<2
-# 显式钉住 CPU 推理内核（P1-1）：此前它只是 rapidocr-onnxruntime 的**间接**依赖，
-# 版本随上游飘。Windows 构建（prep-bundle.ps1 / install-runtime-dependencies.ps1）
-# 装完本文件后会用 onnxruntime-directml 覆盖掉它，见这两个脚本里的 DirectML 段。
-onnxruntime>=1.18,<2
+# 推理内核（RISK-011 / RISK-020）：onnxruntime 与 onnxruntime-directml 是
+# 两个不同发行版，但提供同名 onnxruntime 包；同时安装会互相覆盖（本机实测
+# onnxruntime 1.31.0 盖掉 onnxruntime-directml 1.24.4 导致 DML 失效）。
+# 因此按平台显式分流，绝不在 Windows 上再直接请求 CPU onnxruntime：
+#   - Windows：只装 onnxruntime-directml（DmlExecutionProvider）
+#   - 非 Windows：装 CPU onnxruntime
+# 注意 rapidocr-onnxruntime 的元数据仍声明 onnxruntime>=1.7.0；Windows 打包
+# 链路（prep-bundle.ps1）用 uv --overrides 剔除该 CPU 依赖并在装后校验
+# DmlExecutionProvider + 强制重装 directml 兜底。
+onnxruntime-directml>=1.18,<2; sys_platform == 'win32'
+onnxruntime>=1.18,<2; sys_platform != 'win32'
 # 必须 headless 且 <5：rapidocr-onnxruntime 会拉 opencv-python(5.x)，两者同时落盘
 # 会把 cv2/ 覆盖成 165MB 混合体（同名 .pyd 互相覆盖，import cv2 随机崩）。
 # 打包脚本用 uv --overrides 把 opencv-python 从解析结果里剔掉，见 prep-bundle.ps1。

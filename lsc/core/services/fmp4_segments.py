@@ -6,12 +6,44 @@ _FTYP_MARKER = b"ftyp"
 _MOOV_MARKER = b"moov"
 _MOOF_MARKER = b"moof"
 _MDAT_MARKER = b"mdat"
+_HEADER_SIZE = 8
+_LARGE_HEADER_SIZE = 16
+
+# Result status codes for strict box stepping.
+_OK = "ok"
+_WAIT = "wait"
+_INVALID = "invalid"
 
 
 @dataclass(frozen=True)
 class Fmp4Segment:
     kind: str
     data: bytes
+
+
+def _parse_box_header(buf: bytes | bytearray, offset: int) -> tuple[str, bytes, int]:
+    """Parse one ISO BMFF box header at ``offset``.
+
+    Returns ``(status, box_type, total_size)`` where status is one of
+    ``ok`` / ``wait`` (need more bytes) / ``invalid`` (not a valid box header).
+    Supports 64-bit ``largesize`` (size == 1) and rejects size 0 (box extends
+    to EOF, unusable for streaming segmentation).
+    """
+    length = len(buf)
+    if offset < 0 or offset + _HEADER_SIZE > length:
+        return _WAIT, b"", 0
+    size = int.from_bytes(buf[offset:offset + 4], "big")
+    box_type = bytes(buf[offset + 4:offset + 8])
+    if size == 1:
+        if offset + _LARGE_HEADER_SIZE > length:
+            return _WAIT, box_type, 0
+        size = int.from_bytes(buf[offset + 8:offset + 16], "big")
+        if size < _LARGE_HEADER_SIZE:
+            return _INVALID, box_type, 0
+        return _OK, box_type, size
+    if size < _HEADER_SIZE:
+        return _INVALID, box_type, 0
+    return _OK, box_type, size
 
 
 class Fmp4SegmentParser:
@@ -48,23 +80,73 @@ class Fmp4SegmentParser:
             return None
         return Fmp4Segment(kind="media", data=media_data)
 
+    def _try_extract_pair(
+        self,
+        buf: bytearray,
+        start: int,
+        first_marker: bytes,
+        second_marker: bytes,
+    ) -> tuple[str, bytes]:
+        """Attempt strict box-size stepping from ``start``.
+
+        Never searches inside a box payload: the first box's declared size is
+        trusted (validated structurally) and stepping continues from the exact
+        end of each box.  A fake ``mdat`` header embedded inside a ``moof``
+        payload therefore cannot truncate the media segment.
+        """
+        status, box_type, size = _parse_box_header(buf, start)
+        if status == _WAIT:
+            return _WAIT, b""
+        if status != _OK or box_type != first_marker:
+            return _INVALID, b""
+        if size > self._max_buffer_bytes * 4:
+            return _INVALID, b""
+        offset = start
+        first_box = True
+        while True:
+            status, box_type, size = _parse_box_header(buf, offset)
+            if status == _WAIT:
+                return _WAIT, b""
+            if status != _OK:
+                return _INVALID, b""
+            if size > self._max_buffer_bytes * 4:
+                return _INVALID, b""
+            box_end = offset + size
+            if first_box and box_type != first_marker:
+                return _INVALID, b""
+            first_box = False
+            if box_type == second_marker:
+                if box_end > len(buf):
+                    return _WAIT, b""
+                data = bytes(buf[start:box_end])
+                del buf[:box_end]
+                return _OK, data
+            # Intermediate box (or the first box): it must be complete before
+            # we can trust the next header offset.
+            if box_end > len(buf):
+                return _WAIT, b""
+            offset = box_end
+
     def _extract_box_pair(self, first_marker: bytes, second_marker: bytes) -> bytes | None:
-        first_idx = self._buf.find(first_marker)
-        if first_idx < 4:
-            return None
-        first_start = first_idx - 4
-
-        second_idx = self._buf.find(second_marker, first_idx + 4)
-        if second_idx < 4:
-            return None
-        second_size = int.from_bytes(self._buf[second_idx - 4:second_idx], "big")
-        second_end = second_idx - 4 + second_size
-        if second_size < 8 or second_end > len(self._buf):
-            return None
-
-        data = bytes(self._buf[first_start:second_end])
-        del self._buf[:second_end]
-        return data
+        search_pos = 0
+        while True:
+            marker_idx = self._buf.find(first_marker, search_pos)
+            if marker_idx < 0:
+                return None
+            if marker_idx < 4:
+                search_pos = marker_idx + 1
+                continue
+            start = marker_idx - 4
+            status, data = self._try_extract_pair(
+                self._buf, start, first_marker, second_marker
+            )
+            if status == _OK:
+                return data
+            if status == _WAIT:
+                return None
+            # Corrupted leading bytes / bogus candidate: resync to the next
+            # occurrence and require a structurally valid box header there.
+            search_pos = marker_idx + 1
 
     def _trim_oversized_buffer(self) -> None:
         if len(self._buf) <= self._max_buffer_bytes * 2:

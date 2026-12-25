@@ -106,6 +106,7 @@ def register_recording_handlers(
     load_settings,
     expand_user_path,
     reattach_shared_preview,
+    clear_mse_push_paused=None,
 ) -> None:
     """注册录制相关 handlers。
 
@@ -126,6 +127,8 @@ def register_recording_handlers(
         load_settings: 加载设置函数。
         expand_user_path: 路径展开函数。
         reattach_shared_preview: 录制启动后重挂共享预览的协程。
+        clear_mse_push_paused: 清除房间 MSE 背压暂停的回调（RISK-017：新录制
+            epoch 开跑时旧流遗留的 pause 必须清掉，否则新流 media 段被静默丢）。
     """
 
     @server.on('start_recording')
@@ -257,6 +260,14 @@ def register_recording_handlers(
             error_msg = last_err or '录制进程未保持运行，未写入有效录像文件'
             _rec_log.warning("[录制] startup reported success but recording is inactive: room=%s, error=%s", room_id, error_msg)
         if is_recording:
+            # RISK-017（后端侧）：新录制 epoch 开跑（recording_id 已在编排线程
+            # 轮换）。上一条流遗留的 MSE backpressure 暂停必须清掉，否则新流的
+            # media 段会被旧 pause 静默丢弃。
+            if clear_mse_push_paused is not None:
+                try:
+                    clear_mse_push_paused(room_id)
+                except Exception as exc:  # noqa: BLE001 - 清理失败不影响启动结果
+                    _rec_log.debug("clear mse push paused failed for %s: %s", room_id, exc)
             with recording_history_lock:
                 recording_history.append({
                     'title': recording_status.get('streamer_name') or '未知主播',
@@ -266,7 +277,11 @@ def register_recording_handlers(
                 })
                 if len(recording_history) > max_recording_history:
                     del recording_history[:len(recording_history) - max_recording_history]
-                save_recording_history(recording_history)
+                history_snapshot = [dict(record) for record in recording_history]
+            # RISK-016：落盘走 executor，不在事件循环内同步 json.dump。
+            await asyncio.get_running_loop().run_in_executor(
+                bridge_executor, save_recording_history, history_snapshot
+            )
             if success:
                 await reattach_shared_preview(
                     room_id, bool(recording_status.get('preview_enabled'))
@@ -310,15 +325,40 @@ def register_recording_handlers(
         except Exception as exc:
             _log.error("停止录制异常: room_id=%s, error=%s", room_id, exc)
             # 超时 ≠ 失败：停止仍在编排线程上继续跑完（实测超时后 2s 才定稿）。
-            # 先回查真实状态，只有"确实还在录"才答失败，否则把这次操作按成功回。
-            stopped = await wait_recording_stopped(
-                lambda rid: read_room_recording_status(manager, rid),
-                room_id,
-                executor=bridge_executor,
-            )
+            # 先回查真实状态，只有"确实还在录"才按未停处理；回查自身再抛错
+            # （如回查走 call() 二次超时）也必须吞掉 —— RISK-006 生产日志实证：
+            # 异常处理分支的二次超时会覆盖原始异常，让诊断线索直接丢失。
+            stopped = False
+            try:
+                stopped = await wait_recording_stopped(
+                    lambda rid: read_room_recording_status(manager, rid),
+                    room_id,
+                    executor=bridge_executor,
+                )
+            except Exception as probe_exc:
+                _log.warning(
+                    "停止录制回查失败（按结果未知处理）: room_id=%s, probe_error=%s, original_error=%s",
+                    room_id, probe_exc, exc,
+                )
             if not stopped:
-                broadcast_rooms()
-                return {'success': False, 'error': humanize_error(str(exc))}
+                try:
+                    broadcast_rooms()
+                except Exception as broadcast_exc:
+                    _log.debug("停止录制异常后的状态广播失败（忽略）: %s", broadcast_exc)
+                response: dict[str, Any] = {
+                    'success': False,
+                    'room_id': room_id,
+                    'error': humanize_error(str(exc)),
+                }
+                if isinstance(exc, TimeoutError):
+                    # 超时 = 结果未知 ≠ 未执行（CLAUDE.md §2.1）：如实回 pending
+                    # 态，不伪造「操作没跑」，也提示前端不要盲目重试。
+                    response['pending'] = True
+                    response['detail'] = (
+                        '停止指令已提交但结果未知（编排线程繁忙），停止可能仍在执行；'
+                        '请稍后刷新录制状态，不要重复点击'
+                    )
+                return response
             _log.warning("停止录制调用超时但回查已停止: room_id=%s", room_id)
             success = True
         _log.info("停止录制完成: room_id=%s, success=%s", room_id, success)
@@ -332,7 +372,12 @@ def register_recording_handlers(
                     duration = (end - start).total_seconds()
                     record['duration'] = f"{int(duration // 3600):02d}:{int((duration % 3600) // 60):02d}:{int(duration % 60):02d}"
                     break
-            save_recording_history(recording_history)
+            history_snapshot = [dict(record) for record in recording_history]
+        # RISK-016：落盘走 executor，不在事件循环内同步 json.dump（500 条历史
+        # 的序列化可阻塞事件循环数十毫秒，挤占 WS ping / MSE 帧推送）。
+        await asyncio.get_running_loop().run_in_executor(
+            bridge_executor, save_recording_history, history_snapshot
+        )
 
         broadcast_rooms()
         # 取路径也要经线程池：`get_room` 走 ``call()``，编排线程仍忙时会在这里再超时
@@ -430,7 +475,11 @@ def register_recording_handlers(
                         duration = (end - start).total_seconds()
                         record['duration'] = f"{int(duration // 3600):02d}:{int((duration % 3600) // 60):02d}:{int(duration % 60):02d}"
                         break
-            save_recording_history(recording_history)
+            history_snapshot = [dict(record) for record in recording_history]
+        # RISK-016：落盘走 executor（同单路 stop_recording 口径）
+        await asyncio.get_running_loop().run_in_executor(
+            bridge_executor, save_recording_history, history_snapshot
+        )
 
         broadcast_rooms()
         failed = [rid for rid in room_ids if not results.get(rid)]

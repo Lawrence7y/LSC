@@ -4,6 +4,7 @@
 """
 from __future__ import annotations
 
+import gc
 import logging
 import os
 import re
@@ -18,6 +19,7 @@ from lsc.analyzer.ocr_accel import (
     read_settings_ocr_accel,
     run_ffmpeg_with_hwaccel_fallback,
 )
+from lsc.analyzer.ocr_accel import get_ocr_accel_status as get_ocr_accel_status
 from lsc.utils.process_launcher import run_hidden
 
 _log = logging.getLogger(__name__)
@@ -88,17 +90,23 @@ _ocr_lock = threading.Lock()  # #8: prevent concurrent multi-room OCR init
 
 
 def invalidate_ocr() -> None:
-    """销毁 OCR 单例，供设置变更后重建。"""
+    """销毁 OCR 单例，供设置变更后重建（显式释放 ORT/DirectML 引用）。"""
     global _ocr_instance
     _ocr_instance = None
+    gc.collect()
 
 
 def _get_ocr() -> Any:
     """获取 RapidOCR 单例（懒加载，线程安全）。"""
     global _ocr_instance
     with _ocr_lock:
+        if _ocr_instance is not None:
+            from lsc.analyzer.ocr_accel import should_retry_ocr_fallback
+
+            if should_retry_ocr_fallback():
+                invalidate_ocr()
         if _ocr_instance is None:
-            from lsc.analyzer.ocr_accel import create_ocr, read_settings_ocr_accel
+            from lsc.analyzer.ocr_accel import create_ocr
             _ocr_instance = create_ocr(read_settings_ocr_accel())
     return _ocr_instance
 

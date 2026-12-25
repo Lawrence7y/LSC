@@ -163,12 +163,34 @@ def _log_model_confidence(
     )
 
 
-def _predict_broadcast_batch(classifier: Any, frames: list[Any]) -> Any:
-    """Use configured broadcast fusion while keeping test/fallback classifiers compatible."""
+def _predict_broadcast_batch(
+    classifier: Any,
+    frames: list[Any],
+    *,
+    cancel_check: Callable[[], bool] | None = None,
+) -> Any:
+    """Use configured broadcast fusion while keeping test/fallback classifiers compatible.
+
+    When ``cancel_check`` is supplied, large batches are split into bounded
+    chunks and cancellation is polled between chunks so an aborted boundary
+    audit releases ``_analysis_thread_semaphore`` promptly.
+    """
     predictor = getattr(classifier, "predict_broadcast_batch", None)
-    if callable(predictor):
+    if not callable(predictor):
+        predictor = classifier.predict_batch
+    if cancel_check is None or len(frames) <= _PREDICT_CANCEL_CHUNK_FRAMES:
         return predictor(frames)
-    return classifier.predict_batch(frames)
+    import numpy as np
+
+    from lsc.utils.cancellable_ffmpeg import FFmpegCancelled
+
+    outputs: list[Any] = []
+    for offset in range(0, len(frames), _PREDICT_CANCEL_CHUNK_FRAMES):
+        if cancel_check():
+            raise FFmpegCancelled("cancelled during broadcast batch inference")
+        chunk = frames[offset : offset + _PREDICT_CANCEL_CHUNK_FRAMES]
+        outputs.append(np.asarray(predictor(chunk)))
+    return np.concatenate(outputs, axis=0)
 
 
 def _stabilize_broadcast_samples(
@@ -1294,6 +1316,51 @@ _FINALIZED_SPANS_CACHE_KEY = "__finalized_round_spans__"
 _FINALIZED_SPANS_MAX = 128
 
 
+_CACHE_INTERNAL_KEYS = frozenset({_SPLIT_FAMILY_CACHE_KEY, _FINALIZED_SPANS_CACHE_KEY})
+BROADCAST_AUDIT_CACHE_MAX_ENTRIES = 64
+_PREDICT_CANCEL_CHUNK_FRAMES = 32
+
+
+def _is_delivered_finalized_cache_item(item: dict[str, Any]) -> bool:
+    """Whether a cache entry is finalized AND delivered as an accepted round.
+
+    ``pending_no_exclusion`` / inconclusive-start entries keep their cache so a
+    repeat audit hits the cached decision without re-extracting frames (existing
+    retry/cache contract). Accepted ``passed`` + ``vision_confirmed`` rounds are
+    already delivered and are safe to evict.
+    """
+    if not item.get("completed"):
+        return False
+    stamped = item.get("stamped_decision")
+    if not isinstance(stamped, dict):
+        return True
+    if str(stamped.get("broadcast_audit") or "") != "passed":
+        return False
+    return str(stamped.get("confirm_status") or "") == "vision_confirmed"
+
+
+def _evict_finalized_audit_cache_entries(audit_cache: dict[str, Any] | None) -> None:
+    """Drop finalized/delivered candidate entries and enforce a bounded cap."""
+    if not isinstance(audit_cache, dict):
+        return
+    for key in list(audit_cache):
+        if key in _CACHE_INTERNAL_KEYS:
+            continue
+        item = audit_cache.get(key)
+        if isinstance(item, dict) and _is_delivered_finalized_cache_item(item):
+            audit_cache.pop(key, None)
+    while len(audit_cache) > BROADCAST_AUDIT_CACHE_MAX_ENTRIES:
+        evicted = False
+        for key in list(audit_cache):
+            if key in _CACHE_INTERNAL_KEYS:
+                continue
+            audit_cache.pop(key, None)
+            evicted = True
+            break
+        if not evicted:
+            break
+
+
 def _is_finalized_round(item: dict[str, Any]) -> bool:
     """是否已定稿为**真实回合**（passed）。
 
@@ -2038,7 +2105,11 @@ def audit_broadcast_rounds(
                 }
                 if gate_frames:
                     _raise_if_cancelled("start gate inference")
-                    gate_probs = _predict_broadcast_batch(clf, [img for _, img in gate_frames])
+                    gate_probs = _predict_broadcast_batch(
+                        clf,
+                        [img for _, img in gate_frames],
+                        cancel_check=cancel_check,
+                    )
                     for _gate_index, ((gate_ts, _), gate_row) in enumerate(
                         zip(gate_frames, gate_probs, strict=True)
                     ):
@@ -2361,11 +2432,26 @@ def audit_broadcast_rounds(
                 reason="no_frames",
             )
             continue
-        probs = _predict_broadcast_batch(clf, [img for _, img in frames]) if frames else []
+        probs = (
+            _predict_broadcast_batch(
+                clf,
+                [img for _, img in frames],
+                cancel_check=cancel_check,
+            )
+            if frames
+            else []
+        )
         _raise_if_cancelled("tail inference")
         samples: list[tuple[float, str, float]] = list(cached_samples)
         timer_samples: list[tuple[float, float | None, str]] = list(cached_timer_samples)
         freeze_samples: list[tuple[float, str, float]] = list(cached_freeze_samples)
+        if max_media_step_sec is not None:
+            # 在线微步骤：cache 直接持有当前列表引用，循环内只做原地 append；
+            # 旧实现每帧 list(samples) 全量复制 → O(N²) 内存抖动。
+            cache_item["samples"] = samples
+            cache_item["timer_samples"] = timer_samples
+            cache_item["freeze_samples"] = freeze_samples
+            cache_item["scanned_end"] = cached_scanned_end
         # 1fps 已足够覆盖持续数秒的赛事 Replay/结果转场；计时器 OCR 只在
         # 低频周期或模型给出非 combat 疑点时触发，避免每个窗口重复跑大量 OCR。
         timer_stride = max(
@@ -2451,9 +2537,6 @@ def audit_broadcast_rounds(
             # 已完成的证据写入 cache，重试从最后成功 PTS 继续，
             # 避免超时后反复支付同一批推理/OCR 成本。
             if max_media_step_sec is not None:
-                cache_item["samples"] = list(samples)
-                cache_item["timer_samples"] = list(timer_samples)
-                cache_item["freeze_samples"] = list(freeze_samples)
                 cache_item["scanned_end"] = max(
                     cached_scanned_end,
                     float(ts),
@@ -2539,7 +2622,11 @@ def audit_broadcast_rounds(
             )
             _raise_if_cancelled("fallback inference")
             if full_frames:
-                full_probs = _predict_broadcast_batch(clf, [img for _, img in full_frames])
+                full_probs = _predict_broadcast_batch(
+                    clf,
+                    [img for _, img in full_frames],
+                    cancel_check=cancel_check,
+                )
                 full_samples: list[tuple[float, str, float]] = []
                 for _, ((full_ts, _), full_row) in enumerate(zip(full_frames, full_probs, strict=True)):
                     _raise_if_cancelled("fallback samples")
@@ -2638,9 +2725,14 @@ def audit_broadcast_rounds(
                     2.0,
                 )
                 if refine_frames:
-                    refine_probs = _predict_broadcast_batch(clf, [img for _, img in refine_frames])
+                    refine_probs = _predict_broadcast_batch(
+                        clf,
+                        [img for _, img in refine_frames],
+                        cancel_check=cancel_check,
+                    )
                     refine_samples: list[tuple[float, str, float]] = []
                     for refine_ts, refine_row in zip(refine_frames, refine_probs, strict=True):
+                        _raise_if_cancelled("refine samples")
                         refine_label, refine_confidence = _stable_visual_label(
                             refine_row,
                             stable_prob=stable_prob,
@@ -3009,6 +3101,7 @@ def audit_broadcast_rounds(
     # 已定稿真实回合的跨度进共享台账：收尾缺口补扫据此排除"已经有人管"的区间，
     # 不再把同一回合合成第二遍（两条审计路径共用同一个 audit_cache）。
     _remember_finalized_spans(audit_cache, output)
+    _evict_finalized_audit_cache_entries(audit_cache)
     return output
 
 
@@ -3075,10 +3168,12 @@ def audit_broadcast_rounds_with_outcomes(
             max_media_step_sec=max_media_step_sec,
         )
     except FFmpegCancelled:
+        _evict_finalized_audit_cache_entries(audit_cache)
         _fill_pending_for_undecided(
             expanded_rounds, outcomes, available_end=available_end
         )
         raise
+    _evict_finalized_audit_cache_entries(audit_cache)
     if deferred_rounds:
         # 在线微步骤只推进第一个子块；其余以 pending 交回调用方队列续扫
         # （audit_cache 保证下一轮不重复抽帧）。
@@ -3270,7 +3365,11 @@ def sweep_gap_rounds(
                 _log.warning("缺口补扫抽帧失败 %.1f-%.1f: %s", cursor, chunk_end, exc)
                 frames = []
             if frames:
-                probs = _predict_broadcast_batch(classifier, [img for _ts, img in frames])
+                probs = _predict_broadcast_batch(
+                    classifier,
+                    [img for _ts, img in frames],
+                    cancel_check=cancel_check,
+                )
                 for (ts, _img), row in zip(frames, probs, strict=True):
                     label, conf = _stable_visual_label(
                         row, stable_prob=stable_prob, class_stable_prob=class_stable_prob,

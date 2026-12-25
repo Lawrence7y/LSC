@@ -7,6 +7,7 @@ import os
 import platform
 import re
 import tempfile
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -14,6 +15,60 @@ from typing import Any
 _log = logging.getLogger(__name__)
 
 _process_probe: dict[str, Any] | None = None
+
+# 允许瞬态 DML/ORT 失败后的退避重建（而非永久静默锁定 CPU）。
+FALLBACK_RETRY_BACKOFF_SEC = 300.0
+
+_health_lock = threading.Lock()
+_ocr_accel_status: dict[str, Any] = {
+    "requested_accel": None,
+    "effective_accel": None,
+    "fallback_active": False,
+    "fallback_reason": None,
+    "dml_available": False,
+    "available_providers": [],
+    "fallback_at_mono": None,
+}
+
+
+def _update_ocr_accel_status(**fields: Any) -> None:
+    with _health_lock:
+        _ocr_accel_status.update(fields)
+
+
+def get_ocr_accel_status() -> dict[str, Any]:
+    """Return a thread-safe copy of the structured OCR accel health state."""
+    with _health_lock:
+        status = dict(_ocr_accel_status)
+    providers = status.get("available_providers")
+    status["available_providers"] = list(providers) if isinstance(providers, list) else []
+    return status
+
+
+def should_retry_ocr_fallback(*, now_mono: float | None = None) -> bool:
+    """True when a CPU fallback has aged past the backoff window."""
+    with _health_lock:
+        if not _ocr_accel_status.get("fallback_active"):
+            return False
+        fallback_at = _ocr_accel_status.get("fallback_at_mono")
+        if not isinstance(fallback_at, (int, float)):
+            return False
+        now = time.monotonic() if now_mono is None else float(now_mono)
+        return (now - float(fallback_at)) >= FALLBACK_RETRY_BACKOFF_SEC
+
+
+def _reset_ocr_accel_status() -> None:
+    """Reset health state (tests / settings reload)."""
+    with _health_lock:
+        _ocr_accel_status.update({
+            "requested_accel": None,
+            "effective_accel": None,
+            "fallback_active": False,
+            "fallback_reason": None,
+            "dml_available": False,
+            "available_providers": [],
+            "fallback_at_mono": None,
+        })
 
 # Minimal valid 1x1 white PNG (last-resort probe image).
 _MINIMAL_PNG = (
@@ -321,15 +376,53 @@ def run_probe_if_needed(mode: str | None) -> str:
 def create_ocr(mode: str | None = None) -> Any:
     from rapidocr_onnxruntime import RapidOCR  # type: ignore[import-untyped]
 
+    requested = normalize_ocr_accel(mode)
+    providers = _onnx_providers()
+    dml_available = (
+        "DmlExecutionProvider" in providers and _is_windows_dml_capable()
+    )
     effective = run_probe_if_needed(mode)
     kwargs = rapidocr_kwargs_for(effective)
+    fallback_active = False
+    fallback_reason: str | None = None
+    if requested in ("dml", "cuda") and effective != requested:
+        fallback_active = True
+        if requested == "dml" and not dml_available:
+            fallback_reason = (
+                "DmlExecutionProvider unavailable (possible onnxruntime package conflict)"
+            )
+        elif requested == "cuda" and "CUDAExecutionProvider" not in providers:
+            fallback_reason = "CUDAExecutionProvider unavailable"
+        else:
+            fallback_reason = f"requested ocr_accel={requested} resolved to {effective}"
+        _log.warning(
+            "OCR accel requested=%s but resolved=%s: %s",
+            requested,
+            effective,
+            fallback_reason,
+        )
     try:
         inst = RapidOCR(**kwargs)
     except Exception as exc:
         _log.warning("RapidOCR(%s) 失败，回退 CPU: %s", effective, exc)
         inst = RapidOCR()
+        fallback_active = True
+        exc_reason = f"{type(exc).__name__}: {exc}"
+        fallback_reason = (
+            f"{fallback_reason}; {exc_reason}" if fallback_reason else exc_reason
+        )
+        effective = "cpu"
     else:
         _log.info("OCR accel active: %s kwargs=%s", effective, kwargs)
+    _update_ocr_accel_status(
+        requested_accel=requested,
+        effective_accel=effective,
+        fallback_active=fallback_active,
+        fallback_reason=fallback_reason,
+        dml_available=dml_available,
+        available_providers=providers,
+        fallback_at_mono=time.monotonic() if fallback_active else None,
+    )
     return inst
 
 

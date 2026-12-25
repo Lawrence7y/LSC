@@ -31,8 +31,24 @@ from lsc.analyzer.ocr_accel import (
     read_settings_ocr_accel,
 )
 from lsc.platforms.redaction import redact_text
+from lsc.utils.cancellable_ffmpeg import FFmpegCancelled
 
 _log = logging.getLogger(__name__)
+
+
+class FrameExtractionTruncatedError(RuntimeError):
+    """FFmpeg 抽帧被截断或解码损坏，禁止把残缺帧集当作完整结果使用。"""
+
+
+# FFmpeg 在输入被截断/损坏时输出到 stderr 的典型解码错误签名（小写匹配）。
+_FFMPEG_DECODE_ERROR_SIGNATURES: tuple[str, ...] = (
+    "invalid nal unit size",
+    "decoding error",
+    "error splitting the input into nal units",
+    "moov atom not found",
+    "invalid data found when processing input",
+    "corrupt decoded frame",
+)
 
 BOUNDARY_SOURCE = "valorant_ocr_v1"
 # 交战钟下限（沿用历史常量名）：交战计时读数须 >45s，上限 105s。
@@ -755,6 +771,8 @@ def _refine_boundary_ts(
                 cancel_check=cancel_check,
                 overlap_sec=0.0,
             )
+    except FFmpegCancelled:
+        raise
     except Exception as exc:  # noqa: BLE001
         _log.debug("边界密扫抽帧失败: %s", exc)
         return None
@@ -768,7 +786,7 @@ def _refine_boundary_ts(
     run_start: float | None = None
     for ts, img in frames:
         if cancel_check and cancel_check():
-            return None
+            raise FFmpegCancelled("cancelled during boundary refine")
         if target == "combat":
             try:
                 timer, _, _ = _read_top_anchors_for_profile(img, source_profile)
@@ -1037,6 +1055,8 @@ def refine_valorant_round_boundaries(
         start_coarse = float(r.get("start_coarse", r.get("start", 0.0) or 0.0))
         end_coarse = float(r.get("end_coarse", r.get("end", 0.0) or 0.0))
         start_ts = _call_refine(float(r["start"]), "combat")
+        if cancel_check and cancel_check():
+            break
         if start_ts is not None:
             r["start_refined"] = round(start_ts, 3)
             r["start"] = r["start_refined"]
@@ -1064,6 +1084,8 @@ def refine_valorant_round_boundaries(
                     "prep",
                     min_start_ts=_min_prep_ts,
                 )
+            if cancel_check and cancel_check():
+                break
             if end_ts is not None and end_ts > float(r["start"]) + _MIN_ROUND_SEC:
                 r["end_refined"] = round(end_ts, 3)
                 r["end"] = r["end_refined"]
@@ -1208,8 +1230,6 @@ def detect_valorant_rounds_ocr(
     if progress_callback:
         progress_callback("ocr", 0.0, "OCR 抽帧")
 
-    from lsc.utils.cancellable_ffmpeg import FFmpegCancelled
-
     # 采样间隔 → fps：ocr_sample_interval 秒抽一帧，下限 0.25fps（4s/帧）
     sample_fps = max(0.25, 1.0 / max(float(ocr_sample_interval), 0.1))
 
@@ -1263,6 +1283,8 @@ def detect_valorant_rounds_ocr(
     total_frames = 0
     any_frames = False
     while sub_start < scan_end:
+        if cancel_check and cancel_check():
+            raise FFmpegCancelled("cancelled during ocr scan")
         sub_end = min(scan_end, sub_start + _SUB_WINDOW_SEC)
         extracted_frames = extract_frames_cancellable(
             video_path,
@@ -1812,7 +1834,6 @@ def extract_frames_cancellable(
     统一抽到 640×360 固定尺寸（非 16:9 letterbox 补边），rawvideo(bgr24)
     内存管道直通 numpy；mjpeg 路径保留为最后兜底。
     """
-    from lsc.utils.cancellable_ffmpeg import FFmpegCancelled
     from lsc.utils.process_launcher import prepare_launch
 
     scan_start = max(0.0, start_sec - overlap_sec)
@@ -1859,22 +1880,29 @@ def extract_frames_cancellable(
             cmd += ["-q:v", "2", "-f", "image2pipe", "-c:v", "mjpeg", "pipe:1"]
         return cmd
 
-    attempts: list[tuple[list[str], bool]] = []
+    # (label, command, is_raw, is_software_cpu_decode)
+    attempts: list[tuple[str, list[str], bool, bool]] = []
     if gpu_hw and gpu_vf != cpu_vf:
         gpu_cmd = _build_pipe_cmd(gpu_vf, raw=True)
-        attempts.append(([gpu_cmd[0], *gpu_hw, *gpu_cmd[1:]], True))
+        attempts.append(("gpu_scale", [gpu_cmd[0], *gpu_hw, *gpu_cmd[1:]], True, False))
     hwaccel_args = ffmpeg_hwaccel_args(read_settings_ocr_accel())
     cpu_cmd = _build_pipe_cmd(cpu_vf, raw=True)
     if hwaccel_args:
-        attempts.append(([cpu_cmd[0], *hwaccel_args, *cpu_cmd[1:]], True))
-    attempts.append((cpu_cmd, True))
+        attempts.append(("hwaccel", [cpu_cmd[0], *hwaccel_args, *cpu_cmd[1:]], True, False))
+    attempts.append(("cpu_software", cpu_cmd, True, True))
     mjpeg_vf = f"fps={fps:.3f},scale={_raw_w}:-2,showinfo"
-    attempts.append((_build_pipe_cmd(mjpeg_vf, raw=False), False))
+    attempts.append(("mjpeg", _build_pipe_cmd(mjpeg_vf, raw=False), False, True))
+
+    expected_frames = max(1, int(round(scan_duration * float(fps))))
 
     env, creation_flags, cwd = prepare_launch(ffmpeg_path)
     frame_ts_pattern = re.compile(r"pts_time:(\d+\.?\d*)")
+    skip_until_software = False
 
-    for attempt_i, (cmd, is_raw) in enumerate(attempts):
+    for attempt_i, (attempt_label, cmd, is_raw, is_software_cpu) in enumerate(attempts):
+        if skip_until_software and not is_software_cpu:
+            continue
+        skip_until_software = False
         if cancel_check and cancel_check():
             raise FFmpegCancelled("ffmpeg cancelled")
         popen_kwargs: dict = {
@@ -1960,24 +1988,53 @@ def extract_frames_cancellable(
         if cancelled:
             raise FFmpegCancelled("ffmpeg cancelled")
 
-        if proc.returncode != 0 and not frames:
-            last_err = b"".join(stderr_chunks).decode("utf-8", errors="replace")[-500:]
-            safe_err = redact_text(last_err.replace("\r", " ").replace("\n", " | "))
-            if attempt_i + 1 < len(attempts):
+        stderr_text = b"".join(stderr_chunks).decode("utf-8", errors="replace")
+        stderr_lower = stderr_text.lower()
+        decode_error_hit = next(
+            (sig for sig in _FFMPEG_DECODE_ERROR_SIGNATURES if sig in stderr_lower),
+            None,
+        )
+        frame_count = len(frames)
+        frame_deficit = (
+            expected_frames >= 4 and frame_count < expected_frames * 0.8
+        )
+        empty_frames = frame_count == 0
+        # 注意：窗口超出实时文件末尾（EOF）时 FFmpeg 可返回 rc=0、无解码错误、
+        # 帧数少于预期，甚至 0 帧——那是正常 EOF，不得误判为截断。
+        # 只有非零退出码，或 stderr 命中解码损坏签名且帧数不足（含 0 帧）
+        # 时才判定为截断/损坏。
+        truncated = bool(
+            proc.returncode != 0
+            or (decode_error_hit is not None and (frame_deficit or empty_frames))
+        )
+        if truncated:
+            last_err = redact_text(stderr_text[-500:].replace("\r", " ").replace("\n", " | "))
+            detail = (
+                f"label={attempt_label} code={proc.returncode} "
+                f"frames={frame_count}/{expected_frames} "
+                f"decode_error={decode_error_hit or 'none'}"
+            )
+            if is_software_cpu:
                 _log.warning(
-                    "frame extract hwaccel 失败 (code=%s attempt=%d/%d raw=%s)，回退软解；stderr=%s",
-                    proc.returncode,
+                    "frame extract 截断/解码损坏 (attempt=%d/%d %s)，CPU 软解仍失败，拒绝返回残缺帧；stderr=%s",
                     attempt_i + 1,
                     len(attempts),
-                    is_raw,
-                    safe_err or "<empty>",
+                    detail,
+                    last_err or "<empty>",
                 )
-                continue
-            raise RuntimeError(
-                f"frame extract failed rc={proc.returncode}: {safe_err}"
+                raise FrameExtractionTruncatedError(
+                    f"frame extract truncated ({detail}): {last_err}"
+                )
+            _log.warning(
+                "frame extract 截断/解码损坏 (attempt=%d/%d %s)，回退 CPU 软解重试；stderr=%s",
+                attempt_i + 1,
+                len(attempts),
+                detail,
+                last_err or "<empty>",
             )
+            skip_until_software = True
+            continue
 
-        stderr_text = b"".join(stderr_chunks).decode("utf-8", errors="replace")
         precise_timestamps: list[float] = []
         for match in frame_ts_pattern.finditer(stderr_text):
             ts = float(match.group(1))
@@ -1997,6 +2054,7 @@ __all__ = [
     "BOUNDARY_SOURCE",
     "BROADCAST_MODE_SHADOW_ENV",
     "BUY_TIMER_MAX_SEC",
+    "FrameExtractionTruncatedError",
     "OcrRoundFSM",
     "apply_replay_end_exclusion",
     "broadcast_mode_shadow_enabled",

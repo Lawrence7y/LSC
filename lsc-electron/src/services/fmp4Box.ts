@@ -170,9 +170,16 @@ export interface Fmp4PushResult {
 
 /**
  * 增量式 fMP4 切分器：`push()` 任意长度字节块，输出可喂 MSE 的 init/media 段。
+ *
+ * 零放大缓冲策略：输入 chunk 以分块队列保存并维护游标，不随每次 push/consume
+ * 重新分配拼接整个剩余缓冲。完整 box 优先以 subarray 视图切出（零拷贝）；
+ * 只有跨 chunk 边界的 box 或拼装跨块 media 段时才做一次精确拷贝。
  */
 export class Fmp4BoxSplitter {
-  private _buf: Uint8Array = EMPTY
+  private _chunks: Uint8Array[] = []
+  private _headIdx = 0
+  private _headOffset = 0
+  private _pending = 0
   /** 已解析消费的字节总数（相对流起点），用于计算 media 段偏移 */
   private _consumed = 0
   private _held: Uint8Array[] = []
@@ -191,34 +198,105 @@ export class Fmp4BoxSplitter {
 
   /** 尚有未消费字节（读取位置应停在此处继续等待增长）。 */
   get pendingBytes(): number {
-    return this._buf.length
+    return this._pending
+  }
+
+  private _dropHeadChunks(): void {
+    while (this._headIdx < this._chunks.length) {
+      const first = this._chunks[this._headIdx]
+      if (this._headOffset < first.length) break
+      this._headOffset -= first.length
+      this._headIdx += 1
+    }
+    // 已消费完的分块从队列移除；偶发批量 splice 避免 shift() 的 O(n) 搬移
+    if (this._headIdx >= 64 || (this._headIdx > 0 && this._headIdx === this._chunks.length)) {
+      this._chunks.splice(0, this._headIdx)
+      this._headIdx = 0
+    }
+  }
+
+  /** 读取相对未消费队首 [offset, offset+length) 字节；不跨块时返回 subarray 视图。 */
+  private _readSlice(offset: number, length: number): Uint8Array {
+    let remainingOffset = offset
+    for (let i = this._headIdx; i < this._chunks.length; i += 1) {
+      const chunk = this._chunks[i]
+      const start = i === this._headIdx ? this._headOffset : 0
+      const avail = chunk.length - start
+      if (remainingOffset >= avail) {
+        remainingOffset -= avail
+        continue
+      }
+      if (remainingOffset + length <= avail) {
+        const from = start + remainingOffset
+        return chunk.subarray(from, from + length)
+      }
+      break
+    }
+    // 跨分块：单次精确拷贝
+    const out = new Uint8Array(length)
+    let copied = 0
+    let skip = offset
+    for (let i = this._headIdx; i < this._chunks.length && copied < length; i += 1) {
+      const chunk = this._chunks[i]
+      const start = i === this._headIdx ? this._headOffset : 0
+      const avail = chunk.length - start
+      if (skip >= avail) {
+        skip -= avail
+        continue
+      }
+      const from = start + skip
+      const n = Math.min(length - copied, chunk.length - from)
+      out.set(chunk.subarray(from, from + n), copied)
+      copied += n
+      skip = 0
+    }
+    return copied === length ? out : out.subarray(0, copied)
+  }
+
+  private _advance(count: number): void {
+    this._headOffset += count
+    this._pending -= count
+    this._consumed += count
+    this._dropHeadChunks()
   }
 
   push(chunk: Uint8Array): Fmp4PushResult {
     if (chunk.length > 0) {
-      const merged = new Uint8Array(this._buf.length + chunk.length)
-      merged.set(this._buf, 0)
-      merged.set(chunk, this._buf.length)
-      this._buf = merged
+      // 输入 chunk 直接进入分块队列（不做 Array.prototype.concat 全量拷贝）
+      this._chunks.push(chunk)
+      this._pending += chunk.length
     }
     let init: Uint8Array | null = null
     const segments: Fmp4MediaSegment[] = []
 
-    let at = 0
-    while (at + 8 <= this._buf.length) {
-      const header = readBoxHeader(this._buf, at)
-      if (!header) break
-      if (header.end > this._buf.length) break // 不完整，等待更多数据
-      const boxBytes = this._buf.subarray(header.start, header.end)
-      const boxStartAbs = this._consumed + header.start
-      at = header.end
+    while (this._pending >= 8) {
+      // 先读前 8 字节解析基础头，若为 largesize(size=1) 再读 16 字节
+      const head8 = this._readSlice(0, 8)
+      let boxLength = readUint32(head8, 0)
+      let headerSize = 8
+      const type = readAscii(head8, 4, 4)
+      if (boxLength === 1) {
+        if (this._pending < 16) break
+        const head16 = this._readSlice(0, 16)
+        boxLength = readUint64(head16, 8)
+        headerSize = 16
+      } else if (boxLength !== 0 && boxLength < headerSize) {
+        break // 非法 box 头：与原 readBoxHeader 返回 null 语义一致，停止消费
+      }
+      const header: Fmp4BoxHeader = { type, start: 0, end: boxLength === 0 ? this._pending : boxLength, headerSize }
+      if (boxLength !== 0 && boxLength > this._pending) break // 不完整，等待更多数据
+      const boxSize = header.end
+
+      const boxBytes = this._readSlice(0, boxSize)
+      const boxStartAbs = this._consumed
+      this._advance(boxSize)
 
       if (header.type === 'ftyp') {
-        this._ftypParts = [boxBytes.slice()]
+        this._ftypParts = [boxBytes]
         continue
       }
       if (header.type === 'moov') {
-        const parts = [...this._ftypParts, boxBytes.slice()]
+        const parts = [...this._ftypParts, boxBytes]
         const total = parts.reduce((n, p) => n + p.length, 0)
         const out = new Uint8Array(total)
         let cursor = 0
@@ -233,16 +311,16 @@ export class Fmp4BoxSplitter {
       }
       if (header.type === 'styp' || header.type === 'moof') {
         if (this._held.length === 0) this._heldStart = boxStartAbs
-        this._held.push(boxBytes.slice())
+        this._held.push(boxBytes)
         continue
       }
       if (header.type === 'mdat') {
         if (this._held.length === 0) this._heldStart = boxStartAbs
-        this._held.push(boxBytes.slice())
+        this._held.push(boxBytes)
         const moof = this._held.find((b) => readAscii(b, 4, 4) === 'moof')
         const tPtsSec = moof && this._track ? readTfdtSeconds(moof, this._track) : null
         segments.push({
-          bytes: concatBytes(this._held),
+          bytes: concatContiguousOrCopy(this._held),
           offset: this._heldStart,
           tPtsSec,
         })
@@ -254,13 +332,9 @@ export class Fmp4BoxSplitter {
         continue
       }
       // 未知顶层盒：若正处于 media 段拼装中则一并保留，否则丢弃
-      if (this._held.length > 0) this._held.push(boxBytes.slice())
+      if (this._held.length > 0) this._held.push(boxBytes)
     }
 
-    if (at > 0) {
-      this._consumed += at
-      this._buf = this._buf.subarray(at).slice()
-    }
     return { init, segments, track: this._track }
   }
 
@@ -277,11 +351,35 @@ export class Fmp4BoxSplitter {
    *   以它为基准，索引里始终记录绝对字节位置。
    */
   resetPosition(baseOffset = 0): void {
-    this._buf = EMPTY
+    this._chunks = []
+    this._headIdx = 0
+    this._headOffset = 0
+    this._pending = 0
     this._held = []
     this._heldStart = -1
     this._consumed = baseOffset
   }
+}
+
+/** 若所有切片共享同一底层缓冲且首尾相接则返回零拷贝视图，否则单次拷贝拼接。 */
+function concatContiguousOrCopy(parts: Uint8Array[]): Uint8Array {
+  if (parts.length === 0) return EMPTY
+  if (parts.length === 1) return parts[0]
+  let contiguous = true
+  const first = parts[0]
+  let expectedOffset = first.byteOffset
+  for (let i = 0; i < parts.length; i += 1) {
+    const part = parts[i]
+    if (part.buffer !== first.buffer || part.byteOffset !== expectedOffset) {
+      contiguous = false
+      break
+    }
+    expectedOffset += part.byteLength
+  }
+  if (contiguous) {
+    return new Uint8Array(first.buffer as ArrayBuffer, first.byteOffset, expectedOffset - first.byteOffset)
+  }
+  return concatBytes(parts)
 }
 
 function concatBytes(parts: Uint8Array[]): Uint8Array {

@@ -95,11 +95,13 @@ def test_critical_messages_keep_queue_order_equal_to_seq_order(hub, monkeypatch)
 
 
 def test_droppable_telemetry_never_consumes_a_sequence_number(hub):
-    """遥测被丢弃是设计行为，不能被算进"关键消息缺号"这条告警里。"""
+    """遥测（last-value 槽位化后）不占号：进槽待发，但仍不参与缺号判定。"""
     hub.queue_broadcast({'type': 'system_stats', 'data': {}})
-    telemetry = hub.get_broadcast(block=False)
-    assert telemetry is not None
-    assert '_seq' not in telemetry
+    # RISK-013：last-value 类型进生产者侧槽位（不入队），由 drain 端拉走投递
+    pending = hub.pull_pending_last_value()
+    assert len(pending) == 1
+    assert '_seq' not in pending[0]
+    assert hub.get_broadcast(block=False) is None  # 队列里没有遥测
 
     hub.queue_broadcast({'type': 'clip_completed', 'data': {}})
     critical = hub.get_broadcast(block=False)
@@ -108,10 +110,13 @@ def test_droppable_telemetry_never_consumes_a_sequence_number(hub):
 
 
 def test_full_queue_drop_leaves_no_phantom_gap(hub):
-    """队列满时丢一条遥测：下一条关键消息的号必须是连续的 2，而不是跳过 2。"""
+    """队列满时丢一条遥测：下一条关键消息的号必须是连续的 2，而不是跳过 2。
+
+    mse_segment 属可丢弃但不做 last-value 槽位化的类型：队列满时按设计内丢弃计数。
+    """
     hub._broadcast_queue = queue.Queue(maxsize=1)
     hub.queue_broadcast({'type': 'clip_completed', 'data': {'n': 1}})
-    hub.queue_broadcast({'type': 'rooms_updated', 'data': {}})
+    hub.queue_broadcast({'type': 'mse_segment', 'data': {}})
     hub.queue_broadcast({'type': 'clip_completed', 'data': {'n': 2}})
 
     assert _drain_seqs(hub) == [1, 2]

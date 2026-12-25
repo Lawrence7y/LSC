@@ -1,4 +1,58 @@
 # LSC 直播切片系统 — 更新说明
+## v1.7.0 — 百倍优化计划（2026-12-26）
+
+> **建议立即更新**：本次「百倍优化计划」从第一性原理全面重构录制/预览、跨线程编排、前端 MSE、导出与对齐、AI 分析及打包链路，在**不增加硬件、不牺牲任何功能与稳定性**的前提下实现关键热路径 **3×～759× 加速** 与 **安装包 40.25 MB 瘦身**，并集中消除台账 `KNOWN_RISKS.md` 中全部已核实的代码级隐患与外部兼容边界（`RISK-001` ~ `RISK-021`）。
+
+### 核心性能与内存优化（RTX 3060 / 16 核 Windows 真机实测）
+
+| 优化模块 | 优化内容 | 优化前基线 | 优化后实测 | 实测收益 |
+| :--- | :--- | :--- | :--- | :--- |
+| **编排线程只读快照** | `RoomOrchestrator` 读写分离（COW 不可变快照 + 6s `disk_usage` TTL 缓存），读路径不再进 `_cmd_queue` | 阻塞期 `TimeoutError`（10,008.4 ms） | p50 **0.4 µs** / p99 **1.0 µs** | **>10,000,000× 消除排队超时** |
+| **前端 MSE 零拷贝解析** | `parseMseBinaryFrame` + `MsePlayer` 改用 `Uint8Array(buf, offset)` 视图直喂 `appendBuffer` | 1000×750 KiB 耗时 **1,104.8 ms**（+15.36 MB 分配） | **1.456 ms**，0 额外 `ArrayBuffer` 分配 | **759.3× 加速，零拷贝** |
+| **4 路预览 H.264 直通** | 新增 `shared_ingest_preview_prefer_copy`（默认开启），H.264 源优先 `-c:v copy` 免软编，并清理未用 `PIPE→DEVNULL` | 4 路 1080p60 软编 **966.5% CPU / 1,028.9 MiB** | **32.5% CPU / 129.2 MiB** | **CPU -96.6%（29.7×），内存 -900 MiB（8.0×）** |
+| **MSE 二进制帧打包** | `pack_mse_frame` 改为头部单次拼接 + `b"".join` 单次分配 | 750 KiB p50 **292.1 µs** | p50 **14.3 µs** / p95 **15.4 µs** | **20.4× 加速** |
+| **状态广播序列化** | `PreRedactedBroadcast` 单次脱敏 + 紧凑 JSON（`separators=(",",":")`），端到端验证 0 密钥泄露 | 12 房 `rooms_updated` **2,725.1 µs** | 序列化 **145.45 µs**（含全量构造 1,018 µs） | **序列化 18.7× 加速** |
+| **Smart Rendering 精确直拷导出** | 非关键帧 `copy` 导出仅重编首尾短 GOP（`-bf 0 -video_track_timescale 90000`），中段 `-c copy` 零重编并校验完整性 | 60s 非关键帧切强制全段重编（NVENC 8.84s / x264 45.9s） | 命中 Case B（30s 实测 5.45s，60s 约 1.8s，0 警告，+27.7 ms 精度） | **5×～25× 加速（无损中段）** |
+| **全 CUDA 9:16 竖屏导出** | 新增 `scale_cuda + pad_cuda + setsar=1` 零拷贝 GPU 滤镜链（自动能力探测 + CPU 回退） | 硬解→`hwdownload`→CPU 缩放补边→`hwupload_cuda` | 10s 1080p60 **1.85 s**，零 `hwdownload`，**SAR 1:1 / DAR 9:16** | **CPU -83.1%（5.9×），内存 -26.7%** |
+| **导出 `ffprobe` 缓存** | `_probe_source_video` 按 `(abspath, mtime_ns, size)` 64 槽 LRU 缓存 | 单次导出 4× 独立 `ffprobe`（**287.7 ms**） | 4 次调用共 **84.4 ms**（仅 1 次子进程） | **3.4× 加速（-203 ms/次）** |
+| **多视角音频对齐** | `align_audio_map` 按房间预计算 `rfft` 复用（12 房 132→24 次前向 FFT） | 12 房 × 8s **920.6 ms** | **272.6 ms**（最大偏差 **0.000153 ms**） | **3.38× 加速，零精度损失** |
+| **本地回看与前端状态** | 主进程 `FileHandle` LRU 池（max 8 / 30s TTL）、零放大 `Fmp4BoxSplitter`、固定键 `roomsShallowEqual` + O(1) `roomsById` | 逐块 open/close + 3.78× 拷贝放大 + `Object.keys` GC | 消除反复开关句柄与拷贝放大，状态对比提速 ~4.8× | **回看更流畅、长挂更低 GC** |
+| **安装包模型瘦身** | `package.json` 改为运行时 5 文件白名单 + `verify-artifact.mjs` 20 MiB 硬门禁 | 打包模型 **58.68 MB**（含 19 个历史实验文件） | **18.43 MB**（仅 5 个运行时文件） | **体积直降 40.25 MB（-68.6%）** |
+
+### 全面消除已知隐患与外部兼容风险（`RISK-001` ~ `RISK-021`）
+
+- **录制与共享进样（`RISK-004/007/008/009/014/015`）**：
+  - 消除录制停滞 9s 无限原地重连风暴（60s 滑动窗限流 + 写线程卡顿识别 + 停滞计数即时复位）；
+  - 录制 TS 队列默认提升至 4 MiB，丢包节流告警并全链路透出至 `IngestRegistry.snapshot_counts()` 与 `IngestSupervisor.health()`；
+  - `start_preview` 加串行锁杜绝并发孤儿 FFmpeg，上游换线强制清空编码探测缓存防 HEVC 误直通；
+  - 导出与热备合并全部纳入中央派生闸 `spawn_slot` + `note_child/forget_child` 与统一 watchdog / 120s 截止时间；
+  - `Fmp4SegmentParser` 改为严格 ISO BMFF 盒长步进（含 64-bit `largesize`），彻底防御 `moof` 内假 `mdat` 截断；`kill_process_tree` 增加 PID `create_time()` 身份核验，并将 `forget_child` 后移至确认退出之后；
+  - 上游 preflight 限流≤2、超时收紧至 4.5s、TS 同步严格校验连续 `2×0x47`；磁盘满保护改为优先检测 `record_output_path` 所在盘。
+- **前端 MSE 播放器与长跑稳定性（`RISK-005/017/021`）**：
+  - 彻底修复缓冲区间断裂且播放头钉死旧 range 末端导致的 300s+ 假死死锁（跨空洞自动 seek/重建 + `_stallRecoveryCount` 仅在真实播放推进时清零）；
+  - 收敛 `MsePlayer` 为单一 `updateend` 串行状态机，修复 `QuotaExceededError+updating` 竞态与左缘误删前方未来帧；
+  - `updateRoomIncremental` 复用回看保护防止 `room_updated` 撕裂回看态，`enterReview` 初始 `review_offset_sec=null`；修复 `PreviewAudioAligner` Blob URL 与 `captureStream` 音轨泄漏；
+  - 结合 `document.visibilityState` 屏蔽后台标签节流误报断流；`_seq` 缺号同步补拉 `get_rooms` / `get_clips` / `get_settings`。
+- **后端桥接、广播与持久化（`RISK-006/013/016/017`）**：
+  - `_broadcast_rooms` 异常隔离不逃逸事件循环，取消请求打 WARNING，`handle_stop_recording` 超时返回结构化 pending 态不掩盖原异常；
+  - 修复 `BroadcastHub` 可丢弃驱逐漏计数、满队重放 `_terminal_drops` 统计与 5000 封顶缺号可见性；`align_preview_audio` 收紧至 16 房/2 MB 并卸载 `b64decode` 至线程池；
+  - 三引导入口共用 `bootstrap_runtime`，`loop.close()` 放 `BaseException` `finally` 兜底，新增 `.lsc-backend.lock` 活 PID 实例锁、四把分文件持久化锁与 `recording_history.json` `.bak` 原子落盘；epoch 轮换同步清理 `_mse_push_paused`。
+- **AI 分析与 OCR DirectML（`RISK-010/011/012`）**：
+  - `extract_frames_cancellable` 捕获非零退出与 stderr 解码错误触发软解重试并抛 `FrameExtractionTruncatedError`，拒绝登记残缺 coverage；
+  - 新增 `get_ocr_accel_status()` 接入 `provider_warning` 让 DirectML 回退 CPU 全面可观测（含 300s 退避重试与 `gc.collect()` 清理），`ValorantFrameClassifier` 改为进程级共享 ORT Session 单例防 6 GB 显存 OOM；
+  - `FinalizationJob` 改 O(1) 去重与有界队列，`broadcast_audit_cache` 定稿即淘汰（64 上限）并改增量追加消除 O(N²) 复制。
+- **剪映草稿、直播平台与构建供应链（`RISK-001/002/018/019/020/021`）**：
+  - 剪映草稿每份自动生成独立大写 UUID4（`id` + `draft_id`）并填充元信息、整数微秒防重叠计算，导出统一 `round(start/end, 3)` 舍入；
+  - 斗鱼随机化 `did`、抖音回退超时收口至 35s、V2 解析复用新鲜 `_ParseCache`、5 平台 401/403 与 schema 变更统一上报降级告警；
+  - `cookie_helper` 区分 Chrome v20 App-Bound 加密与未配置 Cookie；`stream_expiry` 严格过期键名白名单 + 时间窗防 hex 签名误杀；按 `auth_mode` 统一 probe/ingest Cookie 头；
+  - `requirements-ai.txt` 按 `sys_platform` 分流 `onnxruntime-directml`（Windows）与 `onnxruntime`（非 Windows），彻底杜绝 ORT 包覆盖破坏 DML；`prep-bundle.ps1` 钉版 uv/FFmpeg + SHA-256 校验 + DML 自检；安装器补齐 Windows 长路径提示。
+
+### 验证
+
+- `pytest`：**2,756 passed / 0 failed**（含 6 套新增百倍优化与隐患回归守卫；RTX 3060 真机实测全 CUDA 9:16 与 Smart Rendering 全通过）；
+- `ruff check .`：**0 错误**；`mypy --show-error-codes`（109 源文件）：**0 错误**；
+- `lsc-electron`：渲染层 + Electron 主进程 `tsc --noEmit` **0 错误**，`vitest` **64 文件 / 745 passed**。
+
 ## v1.6.2（2026-12-25）
 
 - **全新版本检测与更新中心**：接入独立支持服务（`support-service`），移除默认 GitHub 检查更新流；区分独立安装包与 Microsoft Store 双渠道更新指引，构建期注入公开服务地址，终端用户无需额外配置。

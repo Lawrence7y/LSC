@@ -1,6 +1,8 @@
 """V2-compatible resolver built on top of the existing adapters."""
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import time
 from collections.abc import Iterable, Mapping
@@ -14,6 +16,7 @@ from urllib.parse import parse_qs, urlparse
 
 from lsc.utils.coerce import safe_float
 
+from .base import normalize_stream_request_headers
 from .candidate_health import CandidateHealthStore, get_default_candidate_health_store
 from .capabilities import get_platform_capabilities, uses_ingest_probe
 from .credentials import (
@@ -41,7 +44,13 @@ from .models import (
 )
 from .probe import ProbeService, select_best_candidate
 from .redaction import redact_text, redact_url
-from .registry import detect_platform, get_adapters, parse_stream
+from .registry import (
+    detect_platform,
+    get_adapters,
+    get_fresh_cached_parse,
+    parse_stream,
+    store_cached_parse,
+)
 
 _log = logging.getLogger(__name__)
 
@@ -93,6 +102,7 @@ def _error_from_stream_info(info: Any) -> PlatformError | None:
         "ROOM_NOT_FOUND": FailureKind.OFFLINE,
         "NOT_FOUND": FailureKind.OFFLINE,
         "PARSE_FAILED": FailureKind.PLATFORM_SCHEMA_CHANGED,
+        "PARSER_STALE": FailureKind.PLATFORM_SCHEMA_CHANGED,
         "SCHEMA_CHANGED": FailureKind.PLATFORM_SCHEMA_CHANGED,
         "UNSUPPORTED_PROTOCOL": FailureKind.UNSUPPORTED_PROTOCOL,
         "UNSUPPORTED_URL": FailureKind.UNSUPPORTED_PROTOCOL,
@@ -190,6 +200,7 @@ def _candidate_from_url(
         return None
     default_confidence = 0.3 if platform == "generic" else 0.65
     confidence = safe_float(raw.get("confidence", default_confidence) or default_confidence, 0.5)
+    headers = normalize_stream_request_headers(headers, platform=platform)
     parsed = urlparse(url)
     path = (parsed.path or "").lower()
     protocol = str(raw.get("protocol") or raw.get("format") or "").lower()
@@ -222,44 +233,89 @@ def _candidate_from_url(
     )
 
 
-def _extract_expiry(url: str, raw: Mapping[str, object]) -> float | None:
+# 过期时间可信窗口（hex 时间戳专用；与 stream_expiry 保持同一口径）
+_EXPIRY_HEX_PAST_WINDOW_SEC = 300.0
+_EXPIRY_HEX_FUTURE_WINDOW_SEC = 86400.0
+_EXPIRY_PARAM_KEYS = frozenset(
+    {
+        "exp",
+        "expire",
+        "expires",
+        "expires_at",
+        "expiresat",
+        "txtime",
+        "wstime",
+        "ws_time",
+        "deadline",
+        "valid_until",
+        "e",
+        "t",
+        "end",
+        "until",
+        "lmt",
+    }
+)
+_HEX_DIGITS = frozenset("0123456789abcdefABCDEF")
+
+
+def _extract_expiry(
+    url: str,
+    raw: Mapping[str, object],
+    *,
+    now: float | None = None,
+) -> float | None:
     """Extract a platform expiry without changing the signed URL.
 
     Platform adapters use several spellings (``expire``, ``expires``,
     ``wsTime`` and explicit ``expires_at`` metadata).  Decimal Unix seconds
-    and hexadecimal timestamps are both accepted; invalid values are ignored
-    so a malformed hint never makes a candidate unusable by itself.
+    keep their historical behaviour.  6+ char hexadecimal values are ONLY
+    interpreted as timestamps when the key is in the explicit expiry
+    whitelist AND the decoded timestamp falls inside the plausible live
+    window ``[now - 300, now + 86400]`` — ordinary hex signatures such as
+    ``sign=65f0abcd`` / ``txSecret=deadbeef`` / ``token=67001234`` are ignored.
     """
-    values: list[object] = [
-        raw.get("expires_at"),
-        raw.get("expiresAt"),
-        raw.get("expire"),
-        raw.get("expires"),
-        raw.get("wsTime"),
+    current = time.time() if now is None else float(now)
+    values: list[tuple[str, object]] = [
+        ("expires_at", raw.get("expires_at")),
+        ("expires_at", raw.get("expiresAt")),
+        ("expire", raw.get("expire")),
+        ("expires", raw.get("expires")),
+        ("wsTime", raw.get("wsTime")),
     ]
     try:
         query = parse_qs(urlparse(url).query)
     except Exception:
         query = {}
-    for key in ("expires_at", "expires", "expire", "exp", "wsTime", "timestamp"):
-        values.extend(query.get(key, ()))
-    now = time.time()
-    for value in values:
+    for key, vals in query.items():
+        for val in vals:
+            values.append((key, val))
+    for key, value in values:
         if value is None or value == "":
+            continue
+        name = str(key or "").strip().lower()
+        if name not in _EXPIRY_PARAM_KEYS:
             continue
         try:
             text = str(value).strip()
             if not text:
                 continue
-            # Pure decimal values are Unix seconds; hex-like values are used
-            # by some signed CDN URLs (usually ``wsTime``/``expire``).
             if text.isdigit():
-                parsed = float(text)
-            elif len(text) >= 6 and all(ch in "0123456789abcdefABCDEF" for ch in text):
+                parsed = float(int(text, 10))
+                if parsed >= 100_000_000 and parsed > current:
+                    return parsed
+                continue
+            if len(text) >= 6 and all(ch in _HEX_DIGITS for ch in text):
                 parsed = float(int(text, 16))
-            else:
-                parsed = float(text)
-            if parsed >= 100_000_000 and parsed > now:
+                if (
+                    parsed >= 100_000_000
+                    and current - _EXPIRY_HEX_PAST_WINDOW_SEC
+                    <= parsed
+                    <= current + _EXPIRY_HEX_FUTURE_WINDOW_SEC
+                ):
+                    return parsed
+                continue
+            parsed = float(text)
+            if parsed >= 100_000_000 and parsed > current:
                 return parsed
         except (TypeError, ValueError, OverflowError):
             continue
@@ -366,12 +422,108 @@ def _merge_credential_headers(info: Any, context: CredentialContext) -> Any:
     if info is None or not context.headers:
         return info
     existing = dict(getattr(info, "headers", {}) or {})
-    existing.update(dict(context.headers))
+    had_cookie = any(key.lower() == "cookie" for key in existing)
+    for key, value in dict(context.headers).items():
+        if key.lower() == "cookie" and not had_cookie:
+            # Adapters such as Douyin deliberately strip Cookie from CDN
+            # headers (huge exports overflow FFmpeg's HTTP header buffer);
+            # never re-inject it during the V2 credential merge.
+            continue
+        existing[key] = value
     try:
         info.headers = existing
     except (AttributeError, TypeError):
         return info
     return info
+
+
+def _clone_stream_info(info: Any) -> Any:
+    """Return a shallow copy safe to mutate without touching cached state."""
+    try:
+        return replace(
+            info,
+            headers=dict(getattr(info, "headers", {}) or {}),
+            quality_urls=dict(getattr(info, "quality_urls", {}) or {}),
+            raw=dict(getattr(info, "raw", {}) or {}),
+            candidate_urls=tuple(getattr(info, "candidate_urls", ()) or ()),
+        )
+    except (AttributeError, TypeError):
+        return info
+
+
+_V2_FRESH_CACHE_MAX_AGE_SEC = 2.0
+
+
+def _v2_cache_scope(
+    credential_context: Any,
+    request: Any,
+    adapters: Iterable[PlatformAdapter] | None,
+    adapter_list: tuple[PlatformAdapter, ...],
+) -> str:
+    """Build a credential/adapter-scoped cache key for V2 parse reuse."""
+    parts: list[str] = []
+    adapter_signature = ",".join(
+        f"{type(adapter).__module__}.{type(adapter).__qualname__}"
+        for adapter in adapter_list
+    )
+    parts.append(("adapters=default:" if adapters is None else "adapters=custom:") + adapter_signature)
+    if isinstance(credential_context, CredentialContext):
+        parts.append(f"acct={credential_context.account_ref}")
+        parts.append(f"status={credential_context.status.value}")
+        headers = dict(credential_context.headers or {})
+        if headers:
+            canonical = json.dumps(
+                sorted((str(key), str(value)) for key, value in headers.items()),
+                ensure_ascii=False,
+                separators=(",", ":"),
+            )
+            parts.append(
+                "headers="
+                + hashlib.sha256(canonical.encode("utf-8", errors="replace")).hexdigest()[:16]
+            )
+    network_context = dict(getattr(request, "network_context", {}) or {})
+    proxy = str(
+        network_context.get("proxy_url")
+        or network_context.get("http_proxy")
+        or network_context.get("https_proxy")
+        or ""
+    ).strip()
+    if proxy:
+        parts.append(
+            "proxy=" + hashlib.sha256(proxy.encode("utf-8", errors="replace")).hexdigest()[:12]
+        )
+    profile = str(network_context.get("profile") or "").strip()
+    if profile:
+        parts.append(f"profile={profile}")
+    return "|".join(parts)
+
+
+def _v2_unscoped_cache_eligible(
+    request: Any,
+    credential_context: Any,
+    adapters: Iterable[PlatformAdapter] | None = None,
+) -> bool:
+    """Whether a V2 parse may share the legacy URL-only cache entry.
+
+    Only provider-derived (not explicitly scoped) default-account contexts
+    without Cookie/header material or proxy overrides qualify, so a URL-only
+    entry can never leak across accounts, proxies or credential generations.
+    """
+    if adapters is not None:
+        return False
+    if getattr(request, "credential_context", None) is not None:
+        return False
+    network_context = dict(getattr(request, "network_context", {}) or {})
+    if any(
+        str(network_context.get(key) or "").strip()
+        for key in ("proxy_url", "http_proxy", "https_proxy", "profile")
+    ):
+        return False
+    if not isinstance(credential_context, CredentialContext):
+        return True
+    if credential_context.account_ref not in {"", "default"}:
+        return False
+    return not bool(credential_context.headers)
 
 
 def resolve_stream_v2(
@@ -501,13 +653,42 @@ def resolve_stream_v2(
             ),
         )
 
-    try:
-        info = _parse_with_credential_context(
+    cache_scope = _v2_cache_scope(credential_context, request, adapters, adapter_list)
+    unscoped_cache = _v2_unscoped_cache_eligible(request, credential_context, adapters)
+    cached_info: Any | None = None
+    if not request.force_refresh:
+        cached_info = get_fresh_cached_parse(
             source_url,
-            adapter_list,
-            credential_context,
-            request.force_refresh,
+            platform,
+            scope=cache_scope,
+            max_age_sec=_V2_FRESH_CACHE_MAX_AGE_SEC,
         )
+        if cached_info is None and unscoped_cache:
+            cached_info = get_fresh_cached_parse(
+                source_url,
+                platform,
+                scope="",
+                max_age_sec=_V2_FRESH_CACHE_MAX_AGE_SEC,
+            )
+    try:
+        if cached_info is not None:
+            info = _clone_stream_info(cached_info)
+        else:
+            info = _parse_with_credential_context(
+                source_url,
+                adapter_list,
+                credential_context,
+                request.force_refresh,
+            )
+            cached_copy = _clone_stream_info(info)
+            store_cached_parse(
+                source_url,
+                platform,
+                cached_copy,
+                scope=cache_scope,
+            )
+            if unscoped_cache:
+                store_cached_parse(source_url, platform, _clone_stream_info(info), scope="")
         if isinstance(credential_context, CredentialContext):
             info = _merge_credential_headers(info, credential_context)
     except Exception as exc:

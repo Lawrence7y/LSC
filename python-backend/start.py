@@ -22,9 +22,9 @@ from lsc.core.orchestrator import RoomOrchestrator
 def main():
     # 第三引导入口原先零测试覆盖且缺五项基建：无 logging 配置（INFO 全部
     # 不可见）、无 excepthook、无端口 stdout 打印（前端靠正则匹配拿端口，
-    # 该入口实际监听 server.py 默认 19876，前端只能拿 9876 兜底 ⇒ 直连失败）、
-    # 广播协程无异常恢复（一条异常即永久停播）。2026-09-24 向 main 入口收敛。
-    from main import _install_exception_hook, _setup_logging
+    # 2026-09-24 向 main 入口收敛。RISK-016：实例锁 + 房间恢复 + 录像自愈 +
+    # LSC_PARENT_PID 看门狗与主入口共用同一套 bootstrap（bootstrap_runtime）。
+    from main import _install_exception_hook, _setup_logging, bootstrap_runtime
 
     log = _setup_logging()
     _install_exception_hook(log)
@@ -37,6 +37,9 @@ def main():
 
     loop = asyncio.new_event_loop()
     stop_event = threading.Event()
+    if not bootstrap_runtime(manager, log=log, stop_event=stop_event, request_stop=stop_event.set):
+        # 数据目录被另一个活后端占用：拒绝双开（rooms.json 会被互相覆盖）。
+        raise SystemExit("LSC backend bootstrap failed: data dir owned by another live instance")
 
     async def _drain_broadcasts():
         """从 bridge 队列消费广播消息并推送给 WebSocket 客户端（事件驱动）。"""
@@ -110,10 +113,11 @@ def main():
             log.warning("manager shutdown failed: %s", exc)
         # 与 main.py.stop 同口径：1s 去抖窗口里未落盘的 rooms.json 必须冲刷
         try:
-            from persistence import flush_pending_room_saves
+            from persistence import flush_pending_room_saves, release_instance_lock
 
             if not flush_pending_room_saves(fsync=True):
                 log.error("房间配置最终落盘失败")
+            release_instance_lock()
         except Exception as exc:
             log.error("房间配置最终落盘异常: %s", exc, exc_info=True)
         try:

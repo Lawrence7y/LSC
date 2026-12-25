@@ -1,4 +1,4 @@
-# LSC Live Stream Clipper - Build the Microsoft Store (MSIX/AppX) package
+﻿# LSC Live Stream Clipper - Build the Microsoft Store (MSIX/AppX) package
 #
 # Native electron-builder AppX — NOT MSIX Packaging Tool conversion.
 # Wrapping the NSIS "Setup.exe" with MSIX Packaging Tool is policy 10.2.5
@@ -25,6 +25,19 @@ $Utf8NoBom = New-Object System.Text.UTF8Encoding $false
 
 $ScriptDir = $PSScriptRoot
 $AppDir = Resolve-Path (Join-Path $ScriptDir "..")
+
+# ----- 0b. Windows 长路径提示（RISK-020，只读检查，不提权） -----
+# 读取 HKLM 注册表不需要管理员权限；仅告警，不改变安装/打包行为。
+$longPathsEnabled = 0
+try {
+    $fsProps = Get-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' -Name 'LongPathsEnabled' -ErrorAction Stop
+    if ($null -ne $fsProps.LongPathsEnabled) { $longPathsEnabled = [int]$fsProps.LongPathsEnabled }
+} catch {
+    $longPathsEnabled = 0
+}
+if ($longPathsEnabled -ne 1) {
+    Write-Host "  WARNING: Windows LongPathsEnabled=0; 录制/导出目录超过 260 字符时 MSIX 沙箱内可能失败（可在系统策略中启用长路径，无需管理员运行本脚本）。" -ForegroundColor Yellow
+}
 
 # ----- 0a. PS 5.1 模块加载守卫（2026-12-14 实测） -----
 # 本机 PSModulePath 若混入 PowerShell 7 的模块目录（Program Files\PowerShell\7\Modules），
@@ -163,6 +176,12 @@ try {
     $filtered = @($build.extraResources | Where-Object {
         $_.to -ne "uv" -and $_.to -ne "install-runtime-dependencies.ps1"
     })
+    # RISK-012：Store 包必须保留 5 文件模型白名单（extraResources 里独立的
+    # lsc/analyzer/models 条目）；裁剪 uv/安装器时不得误删它。
+    $modelsResources = @($filtered | Where-Object { $_.to -eq "lsc/analyzer/models" })
+    if ($modelsResources.Count -eq 0) {
+        throw "package.json extraResources missing lsc/analyzer/models whitelist entry (RISK-012)"
+    }
     # python-backend 里的 dependency_manager.py 是运行时依赖安装器（政策 10.2.5），
     # 自包含 Store 包不应携带它；同时剔除 __pycache__ / *.pyc。
     foreach ($res in $filtered) {
@@ -221,6 +240,24 @@ try {
         $_.FullName -match '(?i)(^|/)uv\.exe$' -or
         $_.FullName -match '(?i)install-runtime-dependencies\.ps1$'
     } | ForEach-Object { $_.FullName })
+    # RISK-012：Store 包同样只允许 5 个运行时模型文件，且总量 <= 20 MiB。
+    # electron-builder AppX 容器把 extraResources 放在 app/resources/ 之下。
+    $requiredModelEntries = @(
+        'app/resources/lsc/analyzer/models/valorant_phase_v1.onnx',
+        'app/resources/lsc/analyzer/models/valorant_phase_v1.json',
+        'app/resources/lsc/analyzer/models/valorant_phase_broadcast_finetune_v4_fused_20260907/valorant_phase_v1.onnx',
+        'app/resources/lsc/analyzer/models/valorant_phase_broadcast_finetune_v4_fused_20260907/valorant_phase_v1.json',
+        'app/resources/lsc/analyzer/models/valorant_phase_broadcast_finetune_v4_fused_20260907/valorant_marker_v1.onnx'
+    )
+    $modelEntries = @($zip.Entries | Where-Object {
+        $normalized = $_.FullName -replace '\\', '/'
+        $normalized -like 'app/resources/lsc/analyzer/models/*' -and -not $normalized.EndsWith('/')
+    })
+    $modelEntryNames = @($modelEntries | ForEach-Object { $_.FullName -replace '\\', '/' })
+    $missingModelEntries = @($requiredModelEntries | Where-Object { $_ -notin $modelEntryNames })
+    $unexpectedModelEntries = @($modelEntryNames | Where-Object { $_ -notin $requiredModelEntries })
+    $modelsTotalBytes = 0
+    foreach ($entry in $modelEntries) { $modelsTotalBytes += [int64]$entry.Length }
 } finally {
     $zip.Dispose()
 }
@@ -250,6 +287,15 @@ if ($setupExes) {
 # dependency installers that violate policy 10.2.5.
 if ($installerEntries) {
     $failures += ("Package still contains runtime dependency installer: " + ($installerEntries -join ", "))
+}
+if ($missingModelEntries.Count -gt 0) {
+    $failures += ("Store package missing runtime model files: " + ($missingModelEntries -join ", "))
+}
+if ($unexpectedModelEntries.Count -gt 0) {
+    $failures += ("Store package contains non-whitelisted model files: " + ($unexpectedModelEntries -join ", "))
+}
+if ($modelsTotalBytes -gt 20MB) {
+    $failures += ("Store package lsc/analyzer/models exceeds 20 MiB budget: $modelsTotalBytes bytes")
 }
 
 if ($failures.Count -gt 0) {

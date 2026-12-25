@@ -1,6 +1,6 @@
 {
   "name": "lsc-electron",
-  "version": "1.6.2",
+  "version": "1.7.0",
   "description": "LSC 直播切片系统 - Electron 版本",
   "author": "Lawrence7y",
   "repository": {
@@ -92,7 +92,18 @@
           "!__pycache__/**",
           "!**/__pycache__/**",
           "!*.pyc",
-          "!analyzer/models/backups/**"
+          "!analyzer/models/**"
+        ]
+      },
+      {
+        "from": "../lsc/analyzer/models",
+        "to": "lsc/analyzer/models",
+        "filter": [
+          "valorant_phase_v1.onnx",
+          "valorant_phase_v1.json",
+          "valorant_phase_broadcast_finetune_v4_fused_20260907/valorant_phase_v1.onnx",
+          "valorant_phase_broadcast_finetune_v4_fused_20260907/valorant_phase_v1.json",
+          "valorant_phase_broadcast_finetune_v4_fused_20260907/valorant_marker_v1.onnx"
         ]
       },
       {

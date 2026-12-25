@@ -12,7 +12,13 @@ import subprocess
 import sys
 import threading
 import time
-from typing import Any
+from typing import Any, cast
+
+try:
+    import psutil
+except ImportError:
+    # psutil 为可选依赖：缺失时 create_time 身份核验降级为不记录。
+    psutil = None  # type: ignore[assignment]
 
 _log = logging.getLogger(__name__)
 
@@ -172,6 +178,9 @@ MAX_LIVE_CHILDREN = max(1, int(os.environ.get("LSC_MAX_LIVE_CHILDREN", "48")))
 _spawn_gate = threading.Semaphore(MAX_CONCURRENT_SPAWNS)
 _children_lock = threading.Lock()
 _live_children: dict[int, str] = {}
+# PID 复用防护（RISK-014）：note_child 时记录进程 create_time，强杀前核对。
+_child_create_times: dict[int, float] = {}
+_PID_CREATE_TIME_TOLERANCE_SEC = 1.0
 _inflight_spawns = 0
 _rejected_spawn_total = 0
 _failopen_total = 0
@@ -255,13 +264,30 @@ class _Slot:
         _spawn_gate.release()
 
 
+def _read_process_create_time(pid: int) -> float | None:
+    """Read process creation time via psutil; None when unavailable."""
+    if psutil is None:
+        return None
+    try:
+        return float(psutil.Process(int(pid)).create_time())
+    except Exception as exc:
+        _log.debug("create_time lookup failed pid=%s: %s", pid, exc)
+        return None
+
+
 def note_child(child: Any, category: str) -> Any:
     """登记一个已启动的长生命周期子进程；调用方退出时必须 `forget_child`。"""
     pid = getattr(child, "pid", None)
     if pid is None:
         return child
+    pid_int = int(pid)
+    create_time = _read_process_create_time(pid_int)
     with _children_lock:
-        _live_children[int(pid)] = category
+        _live_children[pid_int] = category
+        if create_time is not None:
+            _child_create_times[pid_int] = create_time
+        else:
+            _child_create_times.pop(pid_int, None)
         total = len(_live_children)
     if total > MAX_LIVE_CHILDREN:
         # 只告警不强杀：见上方设计边界。超限说明有站点忘了 forget_child 或房数失控。
@@ -277,8 +303,10 @@ def forget_child(child: Any) -> None:
     pid = getattr(child, "pid", None)
     if pid is None:
         return
+    pid_int = int(pid)
     with _children_lock:
-        _live_children.pop(int(pid), None)
+        _live_children.pop(pid_int, None)
+        _child_create_times.pop(pid_int, None)
 
 
 def _category_counts() -> dict[str, int]:
@@ -323,8 +351,85 @@ def run_hidden(cmd: list[str] | tuple[str, ...], /, **kwargs: object) -> subproc
     ``spawn_slot`` 只闸启动瞬间；短命令路径一律不拦（与 main 行为一致）。
     """
     spawn_category = str(kwargs.pop("spawn_category", "transient"))
+    track_live_child = bool(kwargs.pop("track_live_child", False))
+    slot_timeout = float(cast(float, kwargs.pop("slot_timeout_sec", 6.0)))
     _count_transient_spawn(spawn_category)
-    return subprocess.run(cmd, **hidden_run_kwargs(**kwargs))  # type: ignore[arg-type, call-overload, no-any-return]  # noqa: S603
+    if not track_live_child:
+        return subprocess.run(cmd, **hidden_run_kwargs(**kwargs))  # type: ignore[arg-type, call-overload, no-any-return]  # noqa: S603
+    # 长命令需要计入预算/诊断：派生名额只覆盖 Popen 瞬间，随后转 note_child
+    # 记账，进程结束（或超时被杀）后在 finally 注销。
+    run_kwargs = hidden_run_kwargs(**kwargs)
+    timeout = run_kwargs.pop("timeout", None)
+    check = bool(run_kwargs.pop("check", False))
+    capture_output = bool(run_kwargs.pop("capture_output", False))
+    if capture_output:
+        run_kwargs.setdefault("stdout", subprocess.PIPE)
+        run_kwargs.setdefault("stderr", subprocess.PIPE)
+    with spawn_slot(spawn_category, timeout_sec=slot_timeout, fail_open=True):
+        proc = subprocess.Popen(list(cmd), **run_kwargs)  # type: ignore[arg-type, call-overload]  # noqa: S603
+        note_child(proc, spawn_category)
+    try:
+        try:
+            out, err = proc.communicate(timeout=timeout)  # type: ignore[arg-type]
+        except subprocess.TimeoutExpired:
+            kill_process_tree(proc)
+            try:
+                proc.communicate(timeout=5.0)
+            except Exception as exc:
+                _log.debug("tracked child communicate after kill failed: %s", exc)
+            raise
+        returncode = int(getattr(proc, "returncode", 0) or 0)
+        completed = subprocess.CompletedProcess(cmd, returncode, out, err)
+        if check and returncode != 0:
+            raise subprocess.CalledProcessError(returncode, cmd, out, err)
+        return completed
+    finally:
+        forget_child(proc)
+
+
+def _poll_process_exited(proc: Any) -> bool:
+    """True when ``proc.poll()`` reports the process already exited."""
+    poll = getattr(proc, "poll", None)
+    if not callable(poll):
+        return False
+    try:
+        return poll() is not None
+    except Exception as exc:
+        _log.debug("poll failed during kill identity check: %s", exc)
+        return False
+
+
+def _verify_pid_identity(pid: int) -> bool:
+    """Reject a PID whose current create_time no longer matches note_child.
+
+    If no create_time was recorded (psutil unavailable when noted), fall back
+    to trusting the caller's process handle.  If a create_time was recorded but
+    can no longer be read (process vanished / access denied), refuse to kill
+    rather than risk terminating a recycled PID.
+    """
+    with _children_lock:
+        expected = (
+            _child_create_times.get(pid) if pid in _live_children else None
+        )
+    if expected is None:
+        return True
+    current = _read_process_create_time(pid)
+    if current is None:
+        _log.warning(
+            "refusing to kill pid=%s: cannot verify create_time against %s",
+            pid,
+            expected,
+        )
+        return False
+    if abs(current - expected) > _PID_CREATE_TIME_TOLERANCE_SEC:
+        _log.warning(
+            "refusing to kill pid=%s: create_time mismatch (recorded=%.3f current=%.3f, PID recycled)",
+            pid,
+            expected,
+            current,
+        )
+        return False
+    return True
 
 
 def kill_process_tree(proc: Any, grace_sec: float = 3.0) -> None:
@@ -334,19 +439,37 @@ def kill_process_tree(proc: Any, grace_sec: float = 3.0) -> None:
     POSIX: SIGTERM → 非阻塞轮询 ``grace_sec`` → SIGKILL。
     分级停机（q/terminate → 等待 → 强杀）的最终一级必须走本函数，
     禁止直接 ``proc.kill()``（Windows 上只杀主进程、不杀树）。
-    进程已退出时静默返回（PID 竞态安全）。
+    进程已退出时静默返回（PID 竞态安全）。强杀前核对 PID 身份
+    （poll 仍存活 + note_child 记录的 create_time），避免误杀复用 PID。
     """
     pid = getattr(proc, "pid", None)
     if pid is None:
         return
+    if _poll_process_exited(proc):
+        return
+    try:
+        pid_int = int(pid)
+    except (TypeError, ValueError):
+        return
+    if not _verify_pid_identity(pid_int):
+        return
     if _IS_WINDOWS:
         try:
-            subprocess.run(
+            completed = subprocess.run(
                 ["taskkill", "/T", "/F", "/PID", str(pid)],
                 capture_output=True,
                 timeout=10,
                 **hidden_run_kwargs(),
             )
+            returncode = getattr(completed, "returncode", 0)
+            if isinstance(returncode, int) and returncode not in (0, 128):
+                stderr_text = getattr(completed, "stderr", "") or ""
+                _log.warning(
+                    "taskkill /T /F pid=%s returned code=%s stderr=%s",
+                    pid,
+                    returncode,
+                    str(stderr_text)[-300:],
+                )
         except Exception as exc:
             _log.debug("taskkill /T /F failed for pid=%s: %s", pid, exc)
         return

@@ -67,11 +67,14 @@ class TestTerminalBroadcastPreservation:
         hub = _make_hub()
         maxsize = hub._broadcast_queue.maxsize
 
+        # rooms_updated 现在走生产者侧 last-value 槽位（永不入队，RISK-013），
+        # 「满队丢遥测」语义改用仍在队列排队的可丢弃类型 mse_segment 验证。
         for i in range(maxsize):
-            hub.queue_broadcast({"type": "rooms_updated", "data": {"i": i}})
+            hub.queue_broadcast({"type": "mse_segment", "data": {"i": i}})
 
         hub.queue_broadcast({"type": "mse_segment", "data": {"overflow": True}})
 
         assert hub._broadcast_queue.qsize() == maxsize
+        assert hub.broadcast_health()["dropped_droppable"] == 1
         queued = _drain_queue(hub)
-        assert all(m.get("type") == "rooms_updated" for m in queued)
+        assert all(m.get("type") == "mse_segment" for m in queued)

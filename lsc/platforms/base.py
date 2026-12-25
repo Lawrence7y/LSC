@@ -5,7 +5,7 @@ import abc
 import logging
 import re
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from http.client import HTTPMessage
 from typing import IO, Any, Protocol
@@ -31,7 +31,73 @@ ERROR_PARSE_FAILED = "parse_failed"
 # 前者重试与让用户查网络都没用，只有更新解析规则才能恢复。见 registry.parse_stream 的分类。
 ERROR_PARSER_STALE = "parser_stale"
 
+# 平台降级观测的稳定 kind（经 diagnostics.note_degradation 汇总到 platform_degradation）。
+DEGRADATION_PARSER_STALE = "parser_stale"
+DEGRADATION_SCHEMA_CHANGED = "schema_changed"
+
 _log = logging.getLogger(__name__)
+
+
+def extract_http_status(value: object) -> int | None:
+    """Return an HTTP status code carried by an exception or error text."""
+    if value is None:
+        return None
+    for attr in ("code", "status", "status_code"):
+        raw = getattr(value, attr, None)
+        if isinstance(raw, int) and not isinstance(raw, bool):
+            return raw
+    match = re.search(r"\b(?:HTTP\s*(?:error\s*)?)?([45]\d\d)\b", str(value), re.IGNORECASE)
+    if match:
+        try:
+            return int(match.group(1))
+        except ValueError:
+            return None
+    return None
+
+
+def detect_http_auth_rejection(value: object) -> int | None:
+    """Return 401/403 when a platform response rejected our credentials/signature."""
+    status = extract_http_status(value)
+    if status in (401, 403):
+        return status
+    text = str(value or "").lower()
+    if "unauthorized" in text:
+        return 401
+    if "forbidden" in text:
+        return 403
+    return None
+
+
+def note_parser_degradation(platform: str, kind: str, *, reason: str) -> bool:
+    """Record a structured platform degradation event via the shared diagnostics hook."""
+    from . import diagnostics as _platform_diagnostics
+
+    first = _platform_diagnostics.note_degradation(platform, kind, reason=reason)
+    if first:
+        _log.warning(
+            "平台解析降级 platform=%s kind=%s reason=%s",
+            platform,
+            kind,
+            reason,
+        )
+    return first
+
+
+def note_parser_stale(platform: str, *, reason: str) -> bool:
+    """Record a parser_stale degradation (anti-bot/signature/persistedQuery rejection)."""
+    return note_parser_degradation(platform, DEGRADATION_PARSER_STALE, reason=reason)
+
+
+def note_schema_changed(platform: str, *, reason: str) -> bool:
+    """Record a schema_changed degradation (missing/renamed JSON keys, broken SSR)."""
+    return note_parser_degradation(platform, DEGRADATION_SCHEMA_CHANGED, reason=reason)
+
+
+def missing_expected_keys(payload: object, expected: Iterable[str]) -> tuple[str, ...]:
+    """Return expected keys absent from a JSON object payload."""
+    if not isinstance(payload, Mapping):
+        return tuple(expected)
+    return tuple(key for key in expected if key not in payload)
 
 # Unified HTTP defaults for all platform adapters.
 DEFAULT_HTTP_TIMEOUT = 12  # seconds per attempt
@@ -325,8 +391,53 @@ def sanitize_undefined_to_null(text: str) -> str:
     return re.sub(r"\bundefined\b", "null", text)
 
 
-def headers_to_ffmpeg_input_args(headers: dict[str, str] | None) -> list[str]:
-    """Convert request headers to FFmpeg input arguments."""
+def normalize_stream_request_headers(
+    headers: Mapping[str, str] | None,
+    *,
+    platform: str = "",
+    auth_mode: str | None = None,
+) -> dict[str, str]:
+    """Normalize probe/ingest request headers according to platform ``auth_mode``.
+
+    ``auth_mode == "cookie"`` platforms need Cookie for stream auth, so a
+    non-empty Cookie header is preserved. Anonymous/signed platforms omit
+    Cookie cleanly. Empty values are always dropped so no blank header is sent.
+    """
+    mode = str(auth_mode or "").strip().lower()
+    if not mode and platform:
+        try:
+            from .capabilities import get_platform_capabilities
+
+            mode = str(get_platform_capabilities(platform).auth_mode or "").strip().lower()
+        except Exception:
+            mode = ""
+    keep_cookie = mode in {"", "cookie"}
+    normalized: dict[str, str] = {}
+    for key, value in (headers or {}).items():
+        key_text = str(key).replace("\r", "").replace("\n", "").strip()
+        value_text = str(value).replace("\r", "").replace("\n", "").strip()
+        if not key_text or not value_text:
+            continue
+        if key_text.lower() == "cookie" and not keep_cookie:
+            continue
+        normalized[key_text] = value_text
+    return normalized
+
+
+def headers_to_ffmpeg_input_args(
+    headers: dict[str, str] | None,
+    *,
+    platform: str = "",
+    auth_mode: str | None = None,
+) -> list[str]:
+    """Convert request headers to FFmpeg input arguments.
+
+    Cookie handling is unified with ``PlatformCapabilities.auth_mode``:
+    cookie-auth platforms keep a non-empty Cookie so probe and ingest use the
+    same authenticated header set; anonymous/signed platforms omit it cleanly.
+    Legacy probe/ingest callers that do not pass a platform consume headers
+    already normalized by the resolver, so a present Cookie is preserved.
+    """
     # FFmpeg libavformat/http.c 对 -headers 参数有硬限制：旧版（≤7.x）为
     # 32768 字节，新版（8.x master，如 BtbN 2026-08 内置构建）收紧到 4096
     # 字节，超限直接报 "overlong headers" + EINVAL（code -22）。
@@ -335,14 +446,11 @@ def headers_to_ffmpeg_input_args(headers: dict[str, str] | None) -> list[str]:
     # UA 走独立的 -user_agent，不占此预算。
     _FFMPEG_HEADERS_MAX_BYTES = 3800
 
-    def _sanitize_header_part(value: object) -> str:
-        return str(value).replace("\r", "").replace("\n", "").strip()
-
-    clean_headers = {
-        _sanitize_header_part(key): _sanitize_header_part(value)
-        for key, value in (headers or {}).items()
-        if _sanitize_header_part(key) and _sanitize_header_part(value)
-    }
+    clean_headers = normalize_stream_request_headers(
+        headers,
+        platform=platform,
+        auth_mode=auth_mode,
+    )
     if not clean_headers:
         return []
 
@@ -354,23 +462,24 @@ def headers_to_ffmpeg_input_args(headers: dict[str, str] | None) -> list[str]:
     def _blob_for(hdrs: dict[str, str]) -> str:
         return "".join(f"{key}: {value}\r\n" for key, value in hdrs.items())
 
-    if any(k.lower() == "cookie" for k in clean_headers):
-        clean_headers = {k: v for k, v in clean_headers.items() if k.lower() != "cookie"}
     header_blob = _blob_for(clean_headers)
     blob_bytes = len(header_blob.encode("utf-8", errors="replace"))
     if blob_bytes > _FFMPEG_HEADERS_MAX_BYTES:
-        # 超限保护：优先丢弃 Cookie（拉流鉴权基本不需要），仍超则逐项丢弃
-        # 最长的头，绝不让 FFmpeg 因 "overlong headers" 直接失败。
+        # 超限保护：先逐项丢弃最长的非 Cookie 头，保住拉流鉴权所需的 Cookie；
+        # 仍然超限才丢 Cookie，绝不让 FFmpeg 因 "overlong headers" 直接失败。
         dropped: list[str] = []
-        trimmed = {k: v for k, v in clean_headers.items() if k.lower() != "cookie"}
-        if len(trimmed) != len(clean_headers):
-            dropped.append("Cookie")
+        trimmed = dict(clean_headers)
+        header_blob = ""
         while trimmed:
             candidate = _blob_for(trimmed)
             if len(candidate.encode("utf-8", errors="replace")) <= _FFMPEG_HEADERS_MAX_BYTES:
                 header_blob = candidate
                 break
-            longest = max(trimmed, key=lambda k: len(trimmed[k]))
+            non_cookie = [key for key in trimmed if key.lower() != "cookie"]
+            if non_cookie:
+                longest = max(non_cookie, key=lambda key: len(trimmed[key]))
+            else:
+                longest = max(trimmed, key=lambda key: len(trimmed[key]))
             dropped.append(longest)
             del trimmed[longest]
         if dropped:
@@ -386,7 +495,8 @@ def headers_to_ffmpeg_input_args(headers: dict[str, str] | None) -> list[str]:
         # FFmpeg HTTP ignores User-Agent inside -headers and sends Lavf/* unless
         # this dedicated option is set.
         args.extend(["-user_agent", user_agent])
-    args.extend(["-headers", header_blob])
+    if header_blob:
+        args.extend(["-headers", header_blob])
     return args
 
 
@@ -465,7 +575,7 @@ class StreamInfo:
             "error": self.error,
             "errorCode": self.error_code,
             "_headers": dict(self.headers),
-            "_inputArgs": headers_to_ffmpeg_input_args(self.headers),
+            "_inputArgs": headers_to_ffmpeg_input_args(self.headers, platform=self.platform),
             "_raw": dict(self.raw),
             "category": self.category,
         }

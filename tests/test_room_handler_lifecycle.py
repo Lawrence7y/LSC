@@ -874,8 +874,11 @@ def test_recording_history_capped_on_load():
     """_load_recording_history must slice to _MAX_RECORDING_HISTORY (#18)."""
 
     source = (ROOT / "python-backend/handlers/room_handler.py").read_text(encoding="utf-8")
-    assert "return data[-_MAX_RECORDING_HISTORY:]" in source, \
-        "load must trim to max"
+    # RISK-016：加载已委托 persistence.load_recording_history（.bak 耐久度），
+    # 裁剪逻辑在 persistence 侧（max_entries）。
+    assert "load_recording_history(RECORDING_HISTORY_FILE" in source, "load must delegate to persistence"
+    persistence_src = (ROOT / "python-backend/persistence.py").read_text(encoding="utf-8")
+    assert "return data[-max_entries:]" in persistence_src, "load must trim to max"
 
 
 def test_recording_history_capped_on_append():

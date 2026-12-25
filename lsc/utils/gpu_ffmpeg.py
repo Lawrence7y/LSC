@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import json
 import logging
+import re
+import threading
 from typing import Any
 
 from lsc.utils.process_launcher import run_hidden
@@ -29,6 +31,10 @@ _nvenc_ok: bool | None = None
 _scale_cuda_ok: bool | None = None
 #: d3d11va 可用性按 ffmpeg 路径缓存（不同构建可能一个带 D3D11 一个不带）。
 _d3d11va_ok: dict[str, bool] = {}
+#: Full-CUDA 竖屏滤镜（scale_cuda + pad_cuda）可用性按 ffmpeg 路径缓存。
+_cuda_vertical_filters_ok: dict[str, bool] = {}
+_cuda_vertical_lock = threading.Lock()
+_FILTER_NAME_RE = re.compile(r"\b(scale_cuda|pad_cuda)\b")
 
 
 def nvenc_available() -> bool:
@@ -230,6 +236,48 @@ VERTICAL_LETTERBOX_VF = (
     "pad=1080:1920:(ow-iw)/2:(oh-ih)/2:black"
 )
 
+# Full-CUDA 零拷贝竖屏链：setsar=1 必须保留，否则 SAR 被继承成非 1:1（DAR 偏离 9:16）。
+CUDA_VERTICAL_LETTERBOX_CHAIN = (
+    "scale_cuda=1080:1920:force_original_aspect_ratio=decrease,"
+    "pad_cuda=1080:1920:(ow-iw)/2:(oh-ih)/2:black,setsar=1"
+)
+
+
+def probe_cuda_vertical_filters(ffmpeg_path: str = "ffmpeg") -> bool:
+    """检测 ``scale_cuda`` 与 ``pad_cuda`` 是否可用且 CUDA/NVENC 处于激活状态（按路径缓存）。"""
+    key = ffmpeg_path or "ffmpeg"
+    with _cuda_vertical_lock:
+        if key in _cuda_vertical_filters_ok:
+            return _cuda_vertical_filters_ok[key]
+    ok = False
+    try:
+        if nvenc_available():
+            result = run_hidden(
+                [key, "-hide_banner", "-filters"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="ignore",
+                timeout=8,
+            )
+            found = set(_FILTER_NAME_RE.findall(result.stdout or "")) if result.returncode == 0 else set()
+            ok = "scale_cuda" in found and "pad_cuda" in found
+    except Exception as exc:
+        _log.debug("probe_cuda_vertical_filters failed: %s", exc)
+        ok = False
+    with _cuda_vertical_lock:
+        _cuda_vertical_filters_ok[key] = ok
+    return ok
+
+
+def build_cuda_vertical_vf(*, fps: float = 0.0) -> list[str]:
+    """Full-CUDA 零拷贝 9:16 letterbox 链（无 hwdownload/hwupload，SAR=1:1）。
+
+    若调用方额外指定了 ``fps``，在 CUDA 链后无法直接挂 CPU ``fps`` 滤镜而不触发下载，
+    此处保持纯 GPU 链（帧率由编码端/源帧率保持），由上层决定是否退回普通滤镜链。
+    """
+    return ["-vf", CUDA_VERTICAL_LETTERBOX_CHAIN]
+
 
 def build_cuda_vf(
     *,
@@ -237,12 +285,17 @@ def build_cuda_vf(
     resolution: str = "",
     fps: float = 0.0,
     force_original_aspect_ratio: str = "",
+    full_cuda: bool = False,
 ) -> list[str]:
     """构建尽量留在 GPU 的 ``-vf`` 链。
 
-    竖屏补边（pad）无稳定 CUDA 版表达式时：硬解 → hwdownload → scale/pad/fps
-    → hwupload_cuda → NVENC。缩放目标比旧「裁剪后拉满」更小，CPU 更轻。
+    ``full_cuda=True`` 且 ``vertical_crop=True`` 时返回零拷贝
+    ``scale_cuda + pad_cuda + setsar=1`` 链（不含 hwdownload）；否则竖屏补边在
+    硬解 → hwdownload → scale/pad/fps → hwupload_cuda → NVENC 之间转换。
     """
+    if full_cuda and vertical_crop and not (fps and fps > 0):
+        return build_cuda_vertical_vf()
+
     filters: list[str] = []
     need_download = False
 

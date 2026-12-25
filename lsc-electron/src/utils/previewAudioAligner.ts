@@ -96,11 +96,10 @@ class PreviewAudioAligner {
     if (this.workletPromise) return this.workletPromise
 
     this.workletPromise = (async () => {
+      const blob = new Blob([WORKLET_CODE], { type: 'application/javascript' })
+      const url = URL.createObjectURL(blob)
       try {
-        const blob = new Blob([WORKLET_CODE], { type: 'application/javascript' })
-        const url = URL.createObjectURL(blob)
         await ctx.audioWorklet.addModule(url)
-        URL.revokeObjectURL(url)
         this.workletLoaded = true
         console.log('[PreviewAudioAligner] AudioWorklet module loaded')
         return true
@@ -109,6 +108,8 @@ class PreviewAudioAligner {
         console.error('[PreviewAudioAligner] loadWorklet failed:', detail, e)
         this.workletPromise = null
         return false
+      } finally {
+        URL.revokeObjectURL(url)
       }
     })()
 
@@ -288,11 +289,33 @@ class PreviewAudioAligner {
     let connectedSource: AudioNode | null = null
     let workletNode: AudioWorkletNode | null = null
     let zeroGainNode: GainNode | null = null
+    // captureStream() 回退路径创建的流与节点：必须由本函数在结束/异常时负责 stop+disconnect
+    let fallbackStream: MediaStream | null = null
+    let fallbackAudioStream: MediaStream | null = null
+    let fallbackSourceNode: MediaStreamAudioSourceNode | null = null
+
+    const cleanupFallbackStreamResources = () => {
+      try { fallbackSourceNode?.disconnect() } catch { /* ignore */ }
+      fallbackSourceNode = null
+      const tracks = new Set<MediaStreamTrack>()
+      for (const s of [fallbackStream, fallbackAudioStream]) {
+        if (!s) continue
+        try {
+          for (const t of s.getTracks()) tracks.add(t)
+        } catch { /* ignore */ }
+      }
+      fallbackStream = null
+      fallbackAudioStream = null
+      tracks.forEach((t) => {
+        try { t.stop() } catch { /* ignore */ }
+      })
+    }
 
     const disconnectPartial = () => {
       try { if (connectedSource && workletNode) connectedSource.disconnect(workletNode) } catch {}
       try { workletNode?.disconnect() } catch {}
       try { zeroGainNode?.disconnect() } catch {}
+      cleanupFallbackStreamResources()
     }
 
     try {
@@ -343,10 +366,12 @@ class PreviewAudioAligner {
           mozCaptureStream?: () => MediaStream
         }
         const stream: MediaStream | undefined = v.captureStream?.() ?? v.mozCaptureStream?.()
+        fallbackStream = stream ?? null
         if (!stream) {
           console.error(`[PreviewAudioAligner] captureStream() not available for room ${roomId}`)
           this.setCaptureDiagnostics(roomId, { reason: 'capture_stream_unavailable', ready_state: video.readyState })
           restoreMutedOverride()
+          cleanupFallbackStreamResources()
           return null
         }
         const audioTracks = stream.getAudioTracks()
@@ -354,18 +379,28 @@ class PreviewAudioAligner {
           console.warn(`[PreviewAudioAligner] No audio tracks for room ${roomId}`)
           this.setCaptureDiagnostics(roomId, { reason: 'no_audio_track', ready_state: video.readyState, has_audio_track: false })
           restoreMutedOverride()
+          cleanupFallbackStreamResources()
           return null
         }
         const audioStream = new MediaStream(audioTracks)
-        source = ctx.createMediaStreamSource(audioStream)
+        fallbackAudioStream = audioStream
+        const msSource = ctx.createMediaStreamSource(audioStream)
+        fallbackSourceNode = msSource
+        source = msSource
+        connectedSource = msSource
         console.log(`[PreviewAudioAligner] Using captureStream fallback for room ${roomId}`)
       }
 
       if (!ok) {
         console.warn(`[PreviewAudioAligner] Worklet unavailable, falling back to ScriptProcessor for room ${roomId}`)
-        return await this.captureWithScriptProcessor(
-          roomId, source, ctx, duration, video, restoreMutedOverride,
-        )
+        try {
+          return await this.captureWithScriptProcessor(
+            roomId, source, ctx, duration, video, restoreMutedOverride,
+          )
+        } finally {
+          disconnectPartial()
+          restoreMutedOverride()
+        }
       }
 
       const sampleRate = ctx.sampleRate

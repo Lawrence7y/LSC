@@ -24,10 +24,14 @@ from .base import (
     DEFAULT_USER_AGENT,
     ERROR_OFFLINE,
     ERROR_PARSE_FAILED,
+    ERROR_PARSER_STALE,
     ERROR_RESTRICTED,
     BasePlatformAdapter,
     StreamInfo,
+    detect_http_auth_rejection,
     fetch_url,
+    note_parser_stale,
+    note_schema_changed,
 )
 
 _log = logging.getLogger(__name__)
@@ -343,10 +347,19 @@ class TwitchAdapter(BasePlatformAdapter):
                     ERROR_OFFLINE,
                     headers=media_headers,
                 )
+            status = detect_http_auth_rejection(exc)
+            if status is not None:
+                note_parser_stale("twitch", reason=f"gql_http_{status}")
+                return self._failed(
+                    clean_url,
+                    f"Twitch 接口拒绝请求（HTTP {status}），解析器可能需要更新",
+                    ERROR_RESTRICTED,
+                    headers=media_headers,
+                )
             _log.debug("Twitch GQL request failed for %s: %s", login, exc)
             return self._failed(
                 clean_url,
-                "Twitch 接口请求失败: {exc}",
+                f"Twitch 接口请求失败: {exc}",
                 ERROR_PARSE_FAILED,
                 headers=media_headers,
             )
@@ -354,6 +367,7 @@ class TwitchAdapter(BasePlatformAdapter):
         try:
             data = json.loads(body)
         except (TypeError, ValueError):
+            note_schema_changed("twitch", reason="invalid_json")
             return self._failed(
                 clean_url,
                 "Twitch 返回数据无法解析",
@@ -361,6 +375,7 @@ class TwitchAdapter(BasePlatformAdapter):
                 headers=media_headers,
             )
         if not isinstance(data, dict):
+            note_schema_changed("twitch", reason="payload_not_object")
             return self._failed(
                 clean_url,
                 "Twitch 返回数据无法解析",
@@ -372,13 +387,47 @@ class TwitchAdapter(BasePlatformAdapter):
             message = ""
             if isinstance(errors, list) and errors and isinstance(errors[0], dict):
                 message = str(errors[0].get("message", ""))
+            lowered = message.lower()
+            if (
+                "persistedquery" in lowered
+                or "persisted_query" in lowered
+                or "persisted query" in lowered
+                or "sha256" in lowered
+                or ("persisted" in lowered and ("hash" in lowered or "query" in lowered))
+                or ("invalid" in lowered and "hash" in lowered)
+            ):
+                note_parser_stale("twitch", reason="persisted_query_rejected")
             return self._failed(
                 clean_url,
                 f"Twitch 接口返回错误: {message}".strip(),
                 ERROR_PARSE_FAILED,
                 headers=media_headers,
             )
+        if "data" not in data:
+            note_schema_changed("twitch", reason="missing_data_key")
+            return self._failed(
+                clean_url,
+                "Twitch 接口返回结构已变化（缺少 data 字段）",
+                ERROR_PARSER_STALE,
+                headers=media_headers,
+            )
         payload_data = data.get("data")
+        if payload_data is not None and not isinstance(payload_data, dict):
+            note_schema_changed("twitch", reason="data_not_object")
+            return self._failed(
+                clean_url,
+                "Twitch 接口返回结构已变化（data 字段类型异常）",
+                ERROR_PARSER_STALE,
+                headers=media_headers,
+            )
+        if isinstance(payload_data, dict) and "streamPlaybackAccessToken" not in payload_data:
+            note_schema_changed("twitch", reason="missing_streamPlaybackAccessToken")
+            return self._failed(
+                clean_url,
+                "Twitch 接口返回结构已变化（缺少 streamPlaybackAccessToken）",
+                ERROR_PARSER_STALE,
+                headers=media_headers,
+            )
         token = (
             payload_data.get("streamPlaybackAccessToken")
             if isinstance(payload_data, dict)
@@ -389,6 +438,14 @@ class TwitchAdapter(BasePlatformAdapter):
                 clean_url,
                 "Twitch 频道未开播或不存在",
                 ERROR_OFFLINE,
+                headers=media_headers,
+            )
+        if "value" not in token or "signature" not in token:
+            note_schema_changed("twitch", reason="missing_token_fields")
+            return self._failed(
+                clean_url,
+                "Twitch 接口返回结构已变化（令牌字段缺失）",
+                ERROR_PARSER_STALE,
                 headers=media_headers,
             )
         value = token.get("value")
@@ -425,6 +482,9 @@ class TwitchAdapter(BasePlatformAdapter):
                 proxy_url=proxy_url,
             )
         except Exception as exc:
+            status = detect_http_auth_rejection(exc)
+            if status is not None:
+                note_parser_stale("twitch", reason=f"usher_http_{status}")
             _log.debug("Twitch usher request failed for %s: %s", login, exc)
             return self._failed(
                 clean_url,
@@ -435,6 +495,12 @@ class TwitchAdapter(BasePlatformAdapter):
 
         quality_urls, origin_url = _parse_master_playlist(playlist, usher_url)
         if not origin_url or "#EXTM3U" not in playlist:
+            lowered_playlist = (playlist or "").lower()
+            if not any(
+                marker in lowered_playlist
+                for marker in ("offline", "not live", "does not exist", "channel is")
+            ):
+                note_schema_changed("twitch", reason="usher_playlist_missing_extm3u")
             return self._failed(
                 clean_url,
                 "Twitch 频道未开播或不存在",

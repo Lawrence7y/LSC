@@ -139,6 +139,22 @@ def crop_normalized_roi(
     return frame[top:bottom, left:right]
 
 
+class _SharedSessionEntry:
+    """One ORT InferenceSession shared across classifier facades."""
+
+    __slots__ = ("session", "lock", "provider", "refcount")
+
+    def __init__(self, session: Any, provider: str) -> None:
+        self.session = session
+        self.lock = threading.Lock()
+        self.provider = provider
+        self.refcount = 1
+
+
+_session_cache_lock = threading.Lock()
+_session_cache: dict[tuple[str, tuple[str, ...]], _SharedSessionEntry] = {}
+
+
 class ValorantFrameClassifier:
     """线程安全懒加载的 Valorant 五分类器。"""
 
@@ -164,6 +180,10 @@ class ValorantFrameClassifier:
         self._marker_error: str | None = None
         self._marker_failures = 0
         self._lock = threading.Lock()
+        self._inference_lock = threading.Lock()
+        self._marker_inference_lock = threading.Lock()
+        self._shared_session_key: tuple[str, tuple[str, ...]] | None = None
+        self._shared_marker_key: tuple[str, tuple[str, ...]] | None = None
         self._telemetry_lock = threading.Lock()
         self._inference_frames_total = 0
         self._last_inference_frames = 0
@@ -249,7 +269,9 @@ class ValorantFrameClassifier:
             digest = hashlib.sha256(onnx_path.read_bytes()).hexdigest()
             if digest.lower() != str(meta["sha256"]).lower():
                 raise ModelContractError("sha256 mismatch")
-            self._session = self._create_session(onnx_path)
+            session, inference_lock = self._acquire_shared_session(onnx_path)
+            self._session = session
+            self._inference_lock = inference_lock
             self._meta = meta
             _log.info(
                 "Valorant classifier loaded: model=%s provider=%s path=%s",
@@ -304,6 +326,50 @@ class ValorantFrameClassifier:
         if not valid_class_thresholds:
             raise ModelContractError("class threshold contract invalid")
 
+    def _apply_provider_metadata(self, actual_provider: str) -> None:
+        self._provider = actual_provider
+        self._provider_warning = None
+        if actual_provider == "CPUExecutionProvider":
+            requested = normalize_ocr_accel(read_settings_ocr_accel())
+            if requested != "cpu":
+                self._provider_warning = (
+                    f"Valorant classifier fell back to CPU (ocr_accel={requested})"
+                )
+                _log.warning(self._provider_warning)
+
+    def _acquire_shared_session(
+        self,
+        onnx_path: Path,
+        *,
+        marker: bool = False,
+    ) -> tuple[Any, threading.Lock]:
+        """Return a process-shared ORT session + its inference lock.
+
+        Keyed by ``(resolved_model_dir, providers_tuple)`` so multiple rooms
+        loading the same model reuse one session instead of duplicating VRAM.
+        """
+        providers_key = tuple(list_accel_candidates())
+        key = (str(onnx_path.resolve()), providers_key)
+        with _session_cache_lock:
+            entry = _session_cache.get(key)
+            if entry is None:
+                session = (
+                    self._create_marker_session(onnx_path)
+                    if marker
+                    else self._create_session(onnx_path)
+                )
+                actual = str(session.get_providers()[0])
+                entry = _SharedSessionEntry(session, actual)
+                _session_cache[key] = entry
+            else:
+                entry.refcount += 1
+        if marker:
+            self._shared_marker_key = key
+        else:
+            self._shared_session_key = key
+            self._apply_provider_metadata(entry.provider)
+        return entry.session, entry.lock
+
     def _create_session(self, onnx_path: Path) -> Any:
         try:
             import onnxruntime as ort  # type: ignore[import-untyped]
@@ -311,7 +377,6 @@ class ValorantFrameClassifier:
             raise ModelContractError("onnxruntime is unavailable") from exc
 
         last_error: Exception | None = None
-        self._provider_warning = None
         for accel in list_accel_candidates():
             provider = _provider_name(accel)
             try:
@@ -322,14 +387,6 @@ class ValorantFrameClassifier:
                 if accel != "cpu" and actual == "CPUExecutionProvider":
                     last_error = RuntimeError(f"{provider} unavailable")
                     continue
-                self._provider = actual
-                if actual == "CPUExecutionProvider":
-                    requested = normalize_ocr_accel(read_settings_ocr_accel())
-                    if requested != "cpu":
-                        self._provider_warning = (
-                            f"Valorant classifier fell back to CPU (ocr_accel={requested})"
-                        )
-                        _log.warning(self._provider_warning)
                 return session
             except Exception as exc:  # noqa: BLE001 - 尝试下一个 provider
                 last_error = exc
@@ -350,9 +407,10 @@ class ValorantFrameClassifier:
         started = time.perf_counter()
         batch = self._preprocess_batch(frames_bgr)
         input_name = self._session.get_inputs()[0].name
-        probs = np.asarray(
-            self._session.run(None, {input_name: batch})[0], dtype=np.float32,
-        )
+        with self._inference_lock:
+            probs = np.asarray(
+                self._session.run(None, {input_name: batch})[0], dtype=np.float32,
+            )
         expected = (len(frames_bgr), len(_CLASS_NAMES))
         if probs.shape != expected:
             raise ModelContractError(f"probabilities shape mismatch: {probs.shape}")
@@ -404,7 +462,9 @@ class ValorantFrameClassifier:
             _log.warning("回放标记支路不可用（%s），按整帧证据处理", self._marker_error)
             return None
         try:
-            self._marker_session = self._create_marker_session(path)
+            marker_session, marker_lock = self._acquire_shared_session(path, marker=True)
+            self._marker_session = marker_session
+            self._marker_inference_lock = marker_lock
             _log.info("回放标记支路已加载: %s", path)
         except ModelContractError as exc:
             self._marker_error = str(exc)
@@ -455,10 +515,11 @@ class ValorantFrameClassifier:
             column: list[float] = []
             for offset in range(0, len(crops), _MARKER_MAX_CROPS_PER_RUN):
                 chunk = crops[offset : offset + _MARKER_MAX_CROPS_PER_RUN]
-                probs = np.asarray(
-                    session.run(None, {input_name: self._preprocess_batch(chunk)})[0],
-                    dtype=np.float32,
-                )
+                with self._marker_inference_lock:
+                    probs = np.asarray(
+                        session.run(None, {input_name: self._preprocess_batch(chunk)})[0],
+                        dtype=np.float32,
+                    )
                 if probs.shape != (len(chunk), len(_CLASS_NAMES)):
                     raise ModelContractError(
                         f"marker roi probabilities shape mismatch: {probs.shape}"
@@ -491,6 +552,10 @@ class ValorantFrameClassifier:
                 # 连续失败说明是环境性问题（显存/Provider），继续每批重试只会刷日志+白烧时间
                 self._marker_session = None
                 self._marker_error = f"disabled_after_{self._marker_failures}_failures: {exc}"
+                marker_key = self._shared_marker_key
+                self._shared_marker_key = None
+                if marker_key is not None:
+                    self._release_shared_keys([marker_key])
                 _log.error(
                     "回放标记支路连续失败 %d 次，已停用（本进程内不再尝试）：%s",
                     self._marker_failures, exc,
@@ -567,6 +632,35 @@ class ValorantFrameClassifier:
             row_total = fused.sum(axis=1, keepdims=True)
             fused = (fused / np.clip(row_total, 1e-6, None)).astype(np.float32)
         return fused
+
+    def _release_shared_keys(self, keys: list[tuple[str, tuple[str, ...]]]) -> None:
+        if not keys:
+            return
+        with _session_cache_lock:
+            for key in keys:
+                entry = _session_cache.get(key)
+                if entry is None:
+                    continue
+                entry.refcount -= 1
+                if entry.refcount <= 0:
+                    _session_cache.pop(key, None)
+
+    def close(self) -> None:
+        """Release this facade's references to shared ORT sessions (idempotent)."""
+        with self._lock:
+            keys = [
+                key
+                for key in (self._shared_session_key, self._shared_marker_key)
+                if key is not None
+            ]
+            self._session = None
+            self._marker_session = None
+            self._meta = None
+            self._shared_session_key = None
+            self._shared_marker_key = None
+            self._inference_lock = threading.Lock()
+            self._marker_inference_lock = threading.Lock()
+        self._release_shared_keys(keys)
 
     def _preprocess_batch(self, frames_bgr: list[np.ndarray]) -> np.ndarray:
         import cv2

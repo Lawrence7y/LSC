@@ -67,6 +67,23 @@ const REQUIRED_FILES_SELF_CONTAINED = [
 ]
 
 /**
+ * 运行时真正加载的 5 个 Valorant 模型文件（相对 resources/lsc/analyzer/models）。
+ * RISK-012：历史实验权重 / teacher_targets.json / .bak 绝不应进安装包。
+ * 注意 valorant_marker_v1.json 不在运行时加载（marker_roi_branch 只读 .onnx），
+ * 因此白名单刻意只保留 5 个运行时文件。
+ */
+const REQUIRED_MODEL_FILES = [
+  'valorant_phase_v1.onnx',
+  'valorant_phase_v1.json',
+  'valorant_phase_broadcast_finetune_v4_fused_20260907/valorant_phase_v1.onnx',
+  'valorant_phase_broadcast_finetune_v4_fused_20260907/valorant_phase_v1.json',
+  'valorant_phase_broadcast_finetune_v4_fused_20260907/valorant_marker_v1.onnx',
+]
+
+/** 模型目录体积预算：5 个运行时文件实测 ~17.6 MiB，20 MiB 为硬上限。 */
+const MODELS_SIZE_BUDGET_BYTES = 20 * 1024 * 1024
+
+/**
  * 自包含包必须能 import 的三方包。
  * 前三个是启动门禁（main.ts 的 REQUIRED_RUNTIME_MODULES），其余是 OCR/AI 运行时。
  */
@@ -105,6 +122,21 @@ function warn(message) {
 
 function rel(full) {
   return path.relative(appDir, full) || '.'
+}
+
+/** Recursively list regular files under a directory (empty array when missing). */
+function directoryFiles(root) {
+  const files = []
+  if (!fs.existsSync(root)) return files
+  for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+    const full = path.join(root, entry.name)
+    if (entry.isDirectory()) {
+      files.push(...directoryFiles(full))
+    } else if (entry.isFile()) {
+      files.push(full)
+    }
+  }
+  return files
 }
 
 function requireFile(relPath, what) {
@@ -167,6 +199,44 @@ function main() {
 
   // ── 1. 必含文件 ──────────────────────────────────────────────────────
   for (const [relPath, what] of REQUIRED_FILES) requireFile(relPath, what)
+
+  // ── 1b. 运行时模型白名单与体积预算（RISK-012）────────────────────────
+  // 安装包只允许 5 个运行时模型文件；实验目录 / 备份 / .bak 泄漏会直接把
+  // 安装包撑大 ~40 MB，这里做硬门禁（缺文件或超预算都 exit 1）。
+  const modelsDir = path.join(resourcesDir, 'lsc', 'analyzer', 'models')
+  for (const modelRel of REQUIRED_MODEL_FILES) {
+    const modelFull = path.join(modelsDir, modelRel)
+    if (!fs.existsSync(modelFull) || !fs.statSync(modelFull).isFile()) {
+      fail(
+        `产物缺少运行时模型文件：${rel(modelFull)}`,
+        '检查 package.json 的 build.extraResources（lsc/analyzer/models 5 文件白名单）',
+      )
+    }
+  }
+  const modelFiles = directoryFiles(modelsDir)
+  const modelsBytes = modelFiles.reduce((sum, file) => sum + fs.statSync(file).size, 0)
+  if (modelsBytes > MODELS_SIZE_BUDGET_BYTES) {
+    fail(
+      `产物 lsc/analyzer/models 体积 ${(modelsBytes / (1024 * 1024)).toFixed(2)} MiB 超过 ` +
+        `${(MODELS_SIZE_BUDGET_BYTES / (1024 * 1024)).toFixed(0)} MiB 预算：实验权重/备份不应进安装包（RISK-012）`,
+      '检查 package.json 的 ../lsc filter 是否包含 !analyzer/models/**，只保留 5 个运行时模型白名单',
+    )
+  }
+  const unexpectedModels = modelFiles
+    .map((file) => path.relative(modelsDir, file).split(path.sep).join('/'))
+    .filter((modelRel) => !REQUIRED_MODEL_FILES.includes(modelRel))
+  if (unexpectedModels.length > 0) {
+    fail(
+      `产物 lsc/analyzer/models 含白名单外文件：${unexpectedModels.join(', ')}`,
+      '只允许 5 个运行时模型文件进入安装包（RISK-012）',
+    )
+  }
+  if (modelFiles.length > 0 && unexpectedModels.length === 0 && modelsBytes <= MODELS_SIZE_BUDGET_BYTES) {
+    console.log(
+      `[verify-artifact] 模型白名单 OK（${modelFiles.length} 个文件，` +
+        `${(modelsBytes / (1024 * 1024)).toFixed(2)} MiB <= 20 MiB）`,
+    )
+  }
 
   const pythonExe = path.join(resourcesDir, 'python', 'python.exe')
   const ffmpegExe = path.join(resourcesDir, 'ffmpeg', 'ffmpeg.exe')

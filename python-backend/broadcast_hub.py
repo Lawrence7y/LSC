@@ -27,6 +27,34 @@ _DROPPABLE_TYPES = frozenset({
     "system_stats",
 })
 
+# 生产者侧 last-value 覆盖的类型（与 server.drain_merge_broadcasts 的 drain 侧
+# 合并集合同源）。这四类都是可丢弃遥测（永不参与 _seq 发号）：同类型新值到达时
+# 直接覆盖待发槽位、不再重复入队，从源头消除 12 房高频 rooms_updated 的队列压力
+#（RISK-013：1000 条 rooms_updated 挤爆队列会驱逐真正需要投递的消息）。
+# 槽位由 drain 端 pull_pending_last_value() 取走后经既有 coalesce 合并投递。
+_LAST_VALUE_TYPES = frozenset({
+    "rooms_updated", "system_stats", "continuous_analysis_status", "analysis_progress",
+})
+
+# 饱和慢路径的有界等待（模块常量：回归测试可 monkeypatch 成毫秒级）。
+_SATURATION_RETRY_SEC = 5.0
+_SATURATION_RETRY_INTERVAL_SEC = 0.05
+_SATURATION_FINAL_BLOCK_SEC = 2.0
+
+
+class PreRedactedBroadcast(dict):
+    """已由构造方完成完整脱敏的广播载荷（OPT-02 单次脱敏快路径）。
+
+    `server._redact_public_payload` 看到该标记后只做一次浅拷贝，**绝不再对整棵
+    树二次 redact_mapping**（12 房 rooms_updated 全表广播里最贵的单步）。打标
+    不变式：只有「每处敏感字符串都已在构造时经 redact_url/redact_text，其余字段
+    为应用生成的标识符/路径/数值」的载荷才允许打标（当前唯一打标点是
+    room_handler 的 rooms_updated 构造）；任何**未**打标的消息仍由 server 端
+    全量 redact_mapping 兜底 —— 零脱敏缺口。
+    """
+
+    __slots__ = ()
+
 
 class BroadcastHub:
     """纯 Python 广播队列 + orchestrator 事件订阅。"""
@@ -47,6 +75,9 @@ class BroadcastHub:
         self._dropped_droppable = 0
         self._terminal_drops = 0
         self._wake_failures = 0
+        # 生产者侧 last-value 槽位：type -> 最新待发样本（每类至多一条，天然有界）。
+        self._pending_last_value: dict[str, dict[str, Any]] = {}
+        self._pending_lock = threading.Lock()
         self._async_loop: Any = None
         self._async_wake: Any = None
         self._subscribe_orchestrator_events()
@@ -137,6 +168,15 @@ class BroadcastHub:
         )
         self.queue_broadcast({"type": "runtime_event", "data": safe})
 
+    def pull_pending_last_value(self) -> list[dict[str, Any]]:
+        """拉走生产者侧 last-value 槽位的全部待发样本（drain 端调用）。"""
+        with self._pending_lock:
+            if not self._pending_last_value:
+                return []
+            items = list(self._pending_last_value.values())
+            self._pending_last_value.clear()
+            return items
+
     def get_broadcast(self, block: bool = False, timeout: float | None = None) -> dict[str, Any] | None:
         """从广播队列获取一条待发送的消息。"""
         try:
@@ -180,6 +220,14 @@ class BroadcastHub:
     def queue_broadcast(self, msg: dict[str, Any]) -> None:
         """线程安全地投递一条广播消息到队列，供 WebSocket 线程消费。"""
         msg_type = msg.get('type')
+        if msg_type in _LAST_VALUE_TYPES:
+            # RISK-013：生产者侧 last-value 覆盖。这些类型永不占 _seq，只保留
+            # 最新一份待发样本，12 房高频 rooms_updated 不再反复挤占队列空间。
+            with self._pending_lock:
+                self._pending_last_value[str(msg_type)] = msg
+            self.notify_broadcast()
+            _log.debug("coalesced last-value broadcast: type=%s", msg_type or '?')
+            return
         if self._offer(msg):
             _log.debug("queued broadcast: type=%s", msg_type or '?')
             return
@@ -208,6 +256,7 @@ class BroadcastHub:
                 'dropped_droppable': self._dropped_droppable,
                 'terminal_dropped': self._terminal_drops,
                 'wake_failures': self._wake_failures,
+                'pending_last_value': len(self._pending_last_value),
             }
 
     def _enqueue_preserving_terminal(self, msg: dict[str, Any]) -> None:
@@ -224,14 +273,33 @@ class BroadcastHub:
                     break
                 if item.get('type') not in _DROPPABLE_TYPES:
                     survivors.append(item)
+                else:
+                    # RISK-013 ①：为关键消息腾位而驱逐的可丢弃消息必须计数 ——
+                    # 原实现静默丢弃，_dropped_droppable 停在 0，生产指标全盲。
+                    self._dropped_droppable += 1
 
-            for item in survivors:
+            for index, item in enumerate(survivors):
                 try:
                     self._broadcast_queue.put_nowait(item)
                 except queue.Full:
                     # 放不下的幸存者直接丢弃并记日志，绝不能让异常沿
                     # queue_broadcast 逃逸杀死调用线程（executor 线程会直接死亡）。
-                    _log.warning("broadcast queue refill race, dropping survivor: type=%s", item.get('type'))
+                    # RISK-013 ②：重放竞态丢弃的带号幸存者 —— 含本次被拒的与
+                    # break 后不再重放的全部 —— 都必须计入 _terminal_drops，
+                    # 只计第一条、静默 break 会让其余关键消息的丢失零痕迹。
+                    _log.warning(
+                        "broadcast queue refill race, dropping %d survivor(s) from type=%s onward",
+                        len(survivors) - index,
+                        item.get('type'),
+                    )
+                    for lost in survivors[index:]:
+                        if '_seq' in lost:
+                            self._terminal_drops += 1
+                            note_degradation(
+                                _DEGRADATION_KEY,
+                                "broadcast_terminal_dropped",
+                                reason=str(lost.get('type') or '?'),
+                            )
                     break
 
             if self._offer_locked(msg):
@@ -244,35 +312,52 @@ class BroadcastHub:
             return
 
         # 饱和慢路径：**不**长时间持序列号锁（否则一个线程等 5s 会把所有生产者
-        # 一起堵死）。先扩容，再有界重试非阻塞入队；始终进不去时做一次不带号
-        # 的阻塞入队 —— 宁可这条不参与前端的缺号判定（无 `_seq` 即被跳过），
-        # 也不要像原实现那样在 `put` 超时后把关键消息整条丢掉。
+        # 一起堵死）。先扩容，再有界重试非阻塞入队；始终进不去时才短暂持锁做
+        # 带号阻塞入队（见下方 _SATURATION_FINAL_BLOCK_SEC 的取担说明）。
         self._expand_broadcast_queue()
         _log.error(
             "broadcast queue saturated, retrying critical message enqueue: type=%s",
             msg_type or '?',
         )
-        deadline = time.monotonic() + 5.0
+        deadline = time.monotonic() + _SATURATION_RETRY_SEC
         while time.monotonic() < deadline:
             if self._offer(msg):
                 return
-            time.sleep(0.05)
-        msg.pop('_seq', None)
-        try:
-            self._broadcast_queue.put(msg, block=True, timeout=5.0)
-            self.notify_broadcast()
-            _log.error(
-                "broadcast queue still full after expansion, enqueued critical message "
-                "without sequence number: type=%s",
-                msg_type or '?',
-            )
-        except queue.Full:
-            self._terminal_drops += 1
-            note_degradation(_DEGRADATION_KEY, "broadcast_terminal_dropped", reason=str(msg_type or '?'))
-            _log.error(
-                "broadcast queue still full after expansion, terminal message may be delayed: type=%s",
-                msg_type or '?',
-            )
+            time.sleep(_SATURATION_RETRY_INTERVAL_SEC)
+        # RISK-013 ③：最后兜底必须**带号**。旧实现先 `msg.pop('_seq')` 再阻塞入队
+        # = 关键消息被丢/被跳过缺号判定时前端完全不可见（RISK-013 实测 5000 封顶
+        # 后阻塞 10.16s 后无号丢弃）。现在：短暂持锁阻塞 put（有界
+        # _SATURATION_FINAL_BLOCK_SEC，锁内完成「发号+入队」保住不变式 ②）——
+        # 成功则这条照常带号投递；仍失败则丢弃但同样提交号段，下一条消息自然携带
+        # _seq+1，前端 `_seq > last + 1` 缺号检测触发 resync，配合 _terminal_drops
+        # 计数与高可见 ERROR，丢消息必有痕迹。
+        with self._seq_lock:
+            nxt = self._seq + 1
+            msg['_seq'] = nxt
+            try:
+                self._broadcast_queue.put(msg, block=True, timeout=_SATURATION_FINAL_BLOCK_SEC)
+            except queue.Full:
+                self._terminal_drops += 1
+                note_degradation(
+                    _DEGRADATION_KEY,
+                    "broadcast_terminal_dropped",
+                    reason=str(msg_type or '?'),
+                )
+                self._seq = nxt  # 提交号段：让缺口对前端可见
+                _log.error(
+                    "broadcast queue still full after expansion, terminal message DROPPED "
+                    "with sequence gap (front end will resync): type=%s dropped_seq=%d",
+                    msg_type or '?',
+                    nxt,
+                )
+                return
+            self._seq = nxt
+        self.notify_broadcast()
+        _log.error(
+            "broadcast queue still full after expansion, enqueued critical message "
+            "during saturation: type=%s",
+            msg_type or '?',
+        )
 
     def _expand_broadcast_queue(self) -> None:
         """Replace the broadcast queue with a larger one, preserving queued items."""

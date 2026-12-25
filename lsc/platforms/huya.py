@@ -24,8 +24,11 @@ from .base import (
     ERROR_RESTRICTED,
     BasePlatformAdapter,
     StreamInfo,
+    detect_http_auth_rejection,
     extract_json_after_marker,
     fetch_url,
+    note_parser_stale,
+    note_schema_changed,
 )
 from .redaction import redact_text, redact_url
 
@@ -98,6 +101,8 @@ def _fallback_to_web_token(reason: str, raw: str) -> str:
             "需要核对 fm/wsTime 结构与 _HUYA_SDK_CONSTANTS。",
             reason,
         )
+    # 结构化降级信号：SDK 签名/反爬参数被拒或格式漂移（RISK-018）。
+    note_parser_stale("huya", reason=f"sdk_query_{reason}")
     return raw
 
 
@@ -315,6 +320,17 @@ class HuyaAdapter(BasePlatformAdapter):
             )
             if followed is not None:
                 return followed
+            status = detect_http_auth_rejection(exc)
+            if status is not None:
+                note_parser_stale("huya", reason=f"page_http_{status}")
+                return self._failed(
+                    clean_url,
+                    f"虎牙页面拒绝请求（HTTP {status}），解析器可能需要更新",
+                    ERROR_RESTRICTED,
+                    raw={"http_status": status},
+                )
+            if isinstance(exc, ValueError) and "页面结构已变更" in str(exc):
+                note_schema_changed("huya", reason="missing_init_data")
             return self._failed(clean_url, f"虎牙直播间解析失败: {exc}", ERROR_PARSE_FAILED)
 
         room_info = data.get("roomInfo")
@@ -372,6 +388,9 @@ class HuyaAdapter(BasePlatformAdapter):
         if live_status is not None and int(live_status) != 1:
             return self._failed(clean_url, "虎牙直播间未开播", ERROR_OFFLINE, raw=data)
 
+        stream_payload = data.get("stream")
+        if not isinstance(stream_payload, dict) or "data" not in stream_payload:
+            note_schema_changed("huya", reason="missing_stream_data")
         quality_urls = self._extract_stream_urls(
             data,
             room_key=clean_url,

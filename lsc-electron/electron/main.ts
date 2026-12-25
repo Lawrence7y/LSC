@@ -1415,6 +1415,119 @@ function _evaluateOpenPathForReveal(p: string): OpenPathVerdict {
 /** 允许渲染进程按字节读取的媒体根目录白名单（模块级，启动时从 settings.json 加载 + allow-root 追加）。 */
 const localMediaRoots = new Set<string>()
 
+type FileHandle = Awaited<ReturnType<typeof fs.promises.open>>
+interface LocalMediaHandleEntry {
+  handle: FileHandle
+  mtimeMs: number
+  size: number
+  lastUsedAt: number
+  lastAccess: number
+}
+
+/** 有界 LRU FileHandle 池：避免每读 4 MiB 分块都 open()/close() 一次系统调用。 */
+const LOCAL_MEDIA_HANDLE_MAX = 8
+const LOCAL_MEDIA_HANDLE_IDLE_TTL_MS = 30_000
+const localMediaHandleCache = new Map<string, LocalMediaHandleEntry>()
+let localMediaHandleSeq = 0
+let localMediaHandleSweepTimer: ReturnType<typeof setInterval> | null = null
+
+function closeCachedHandle(key: string): void {
+  const entry = localMediaHandleCache.get(key)
+  if (!entry) return
+  localMediaHandleCache.delete(key)
+  entry.handle.close().catch(() => { /* 句柄可能已被外部关闭，忽略 */ })
+}
+
+function closeAllCachedHandles(): void {
+  for (const key of [...localMediaHandleCache.keys()]) {
+    closeCachedHandle(key)
+  }
+  if (localMediaHandleSweepTimer) {
+    clearInterval(localMediaHandleSweepTimer)
+    localMediaHandleSweepTimer = null
+  }
+}
+
+async function acquireLocalMediaHandle(filePath: string): Promise<{ handle: FileHandle; stat: fs.Stats }> {
+  const now = Date.now()
+  localMediaHandleSeq += 1
+  const cached = localMediaHandleCache.get(filePath)
+  if (cached) {
+    if (now - cached.lastUsedAt > LOCAL_MEDIA_HANDLE_IDLE_TTL_MS) {
+      closeCachedHandle(filePath)
+    } else {
+      try {
+        const stat = await cached.handle.stat()
+        if (stat.mtimeMs === cached.mtimeMs && stat.size === cached.size) {
+          // 触达即移到 LRU 最新位置
+          localMediaHandleCache.delete(filePath)
+          cached.lastUsedAt = now
+          cached.lastAccess = localMediaHandleSeq
+          localMediaHandleCache.set(filePath, cached)
+          return { handle: cached.handle, stat }
+        }
+      } catch {
+        // 句柄失效或 stat 失败：关闭并从缓存剔除，下面重开
+      }
+      closeCachedHandle(filePath)
+    }
+  }
+
+  // 先淘汰过期条目，再按 LRU 淘汰最久未用条目直到留出空位
+  for (const [key, entry] of [...localMediaHandleCache.entries()]) {
+    if (now - entry.lastUsedAt > LOCAL_MEDIA_HANDLE_IDLE_TTL_MS) {
+      closeCachedHandle(key)
+    }
+  }
+  while (localMediaHandleCache.size >= LOCAL_MEDIA_HANDLE_MAX) {
+    const oldestKey = [...localMediaHandleCache.entries()]
+      .sort((a, b) => a[1].lastAccess - b[1].lastAccess)[0]?.[0]
+    if (!oldestKey) break
+    closeCachedHandle(oldestKey)
+  }
+
+  const handle = await fs.promises.open(filePath, 'r')
+  try {
+    const stat = await handle.stat()
+    localMediaHandleCache.set(filePath, {
+      handle,
+      mtimeMs: stat.mtimeMs,
+      size: stat.size,
+      lastUsedAt: now,
+      lastAccess: localMediaHandleSeq,
+    })
+    if (!localMediaHandleSweepTimer) {
+      localMediaHandleSweepTimer = setInterval(() => {
+        const cutoff = Date.now() - LOCAL_MEDIA_HANDLE_IDLE_TTL_MS
+        for (const [key, entry] of [...localMediaHandleCache.entries()]) {
+          if (entry.lastUsedAt < cutoff) closeCachedHandle(key)
+        }
+      }, LOCAL_MEDIA_HANDLE_IDLE_TTL_MS)
+      if (typeof localMediaHandleSweepTimer.unref === 'function') {
+        localMediaHandleSweepTimer.unref()
+      }
+    }
+    return { handle, stat }
+  } catch (err) {
+    await handle.close().catch(() => undefined)
+    throw err
+  }
+}
+
+async function releaseLocalMediaHandle(filePath: string, handle: FileHandle, error?: unknown): Promise<void> {
+  if (!error) {
+    const entry = localMediaHandleCache.get(filePath)
+    if (entry && entry.handle === handle) return // 保留在池中复用
+  }
+  // 读取出错或句柄已不在缓存（例如写入时恰好触发淘汰关闭）：关闭并清理缓存项
+  const entry = localMediaHandleCache.get(filePath)
+  if (entry && entry.handle === handle) {
+    closeCachedHandle(filePath)
+  } else {
+    await handle.close().catch(() => undefined)
+  }
+}
+
 /** settings.json 的候选位置（与 _readJianyingDraftDirFromSettings 用同一套项目根解析口径）。 */
 function getProjectSettingsCandidates(): string[] {
   const backendDir = getBackendDir()
@@ -1562,7 +1675,9 @@ function registerLocalMediaIpc(): void {
   ipcMain.handle(
     'local-media:read',
     async (_event, args: { path?: unknown; offset?: unknown; length?: unknown } | undefined) => {
-      let handle: Awaited<ReturnType<typeof fs.promises.open>> | null = null
+      let handle: FileHandle | null = null
+      let openedPath: string | null = null
+      let readError: unknown
       try {
         const request = parseReadRequest(args, MAX_READ_LENGTH)
         if (!request.ok) {
@@ -1573,8 +1688,10 @@ function registerLocalMediaIpc(): void {
           appLog('WARN', 'LocalMedia', 'read 被拒绝: ' + result.error)
           return { ok: false, bytesRead: 0, size: 0, eof: true, error: result.error }
         }
-        handle = await fs.promises.open(result.path, 'r')
-        const stat = await handle.stat()
+        const acquired = await acquireLocalMediaHandle(result.path)
+        handle = acquired.handle
+        openedPath = result.path
+        const stat = acquired.stat
         const size = stat.size
         // 只读「当前已知大小」之内的字节，避免在 EOF 附近为无数据区域分配大缓冲
         const toRead = Math.min(request.length, Math.max(0, size - request.offset))
@@ -1592,14 +1709,19 @@ function registerLocalMediaIpc(): void {
           data,
         }
       } catch (err) {
+        readError = err
         appLog('WARN', 'LocalMedia', 'read 失败: ' + err)
         return { ok: false, bytesRead: 0, size: 0, eof: true, error: err instanceof Error ? err.message : String(err) }
       } finally {
         if (handle) {
-          try {
-            await handle.close()
-          } catch {
-            // 句柄已失效，忽略
+          if (openedPath) {
+            await releaseLocalMediaHandle(openedPath, handle, readError)
+          } else {
+            try {
+              await handle.close()
+            } catch {
+              // 句柄已失效，忽略
+            }
           }
         }
       }
@@ -2511,6 +2633,7 @@ async function finishGracefulAppQuit(reason: string): Promise<void> {
   })
 
   app.on('before-quit', (event) => {
+    closeAllCachedHandles()
     if (isQuitting) {
       return
     }
@@ -2523,6 +2646,7 @@ async function finishGracefulAppQuit(reason: string): Promise<void> {
   })
 
   process.on('exit', () => {
+    closeAllCachedHandles()
     killBackend()
   })
 

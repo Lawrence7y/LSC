@@ -14,7 +14,10 @@
 websockets>=12.0,<13
 
 # Audio cross-correlation alignment (numpy-based FFT)
-numpy>=1.24,<3
+# RISK-020：钉在 CI 已覆盖的 Python 3.10–3.12 + opencv-python-headless(>=2) +
+# onnxruntime-directml 兼容区间内，避免 1.x/2.x 跨主版本漂移（2.2.x 在
+# 3.10/3.11/3.12 均有轮子；2.3+ 已放弃 3.10）。
+numpy>=1.26,<2.3
 
 # System resource monitoring (CPU, memory, disk)
 psutil>=5.9,<7

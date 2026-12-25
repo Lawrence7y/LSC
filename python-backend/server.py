@@ -10,6 +10,7 @@ if TYPE_CHECKING:  # pragma: no cover - 只为静态检查，运行时不导入�
     from websockets.legacy.server import WebSocketServer
 
 import websockets
+from broadcast_hub import PreRedactedBroadcast
 from websockets.exceptions import ConnectionClosed
 from ws_auth import expected_ws_token, is_origin_allowed, validate_ws_token
 
@@ -125,7 +126,14 @@ def _status_summary_for_log(data: Any) -> Any:
 
 
 def _redact_public_payload(data: Any) -> Any:
-    """Redact values before they cross the WebSocket boundary."""
+    """Redact values before they cross the WebSocket boundary.
+
+    OPT-02 单次脱敏快路径：`PreRedactedBroadcast` 标记的载荷已由构造方
+    （room_handler 的 rooms_updated 构造）完成整棵树脱敏，这里只浅拷贝一次、
+    绝不二次遍历。任何未打标的消息仍走全量 redact_mapping —— 零脱敏缺口。
+    """
+    if isinstance(data, PreRedactedBroadcast):
+        return dict(data)
     if isinstance(data, dict):
         return redact_mapping(data)
     if isinstance(data, list):
@@ -157,8 +165,41 @@ class _NumpyJSONEncoder(json.JSONEncoder):
 
 
 def _json_dumps(obj) -> str:
-    """带 numpy 兼容的 JSON 序列化。"""
-    return json.dumps(obj, cls=_NumpyJSONEncoder)
+    """带 numpy 兼容的紧凑 JSON 序列化（OPT-02）。
+
+    `ensure_ascii=False`（中文直出 UTF-8，省去 Unicode 转义序列）+ 紧凑分隔符
+    （无空格），12 房 rooms_updated 序列化开销显著下降；websockets 以 UTF-8
+    文本帧发送，前端 `JSON.parse` 对两种形态无感。
+    """
+    return json.dumps(obj, cls=_NumpyJSONEncoder, ensure_ascii=False, separators=(",", ":"))
+
+
+def _port_occupier_info(port: int) -> str:
+    """尽力识别占用端口的进程（RISK-016：端口回退时给出现场证据）。
+
+    psutil 的 net_connections 在部分系统需要提权/可能超时：任何失败都降级为
+    空串，绝不影响端口回退主流程。
+    """
+    try:
+        import psutil
+
+        for conn in psutil.net_connections(kind="inet"):
+            laddr = getattr(conn, "laddr", None)
+            if laddr is None or getattr(laddr, "port", None) != port:
+                continue
+            if getattr(conn, "status", "") != psutil.CONN_LISTEN:
+                continue
+            pid = getattr(conn, "pid", None) or 0
+            if pid <= 0:
+                return "occupier=<unknown pid>"
+            try:
+                proc = psutil.Process(pid)
+                return f"occupier pid={pid} name={proc.name()}"
+            except Exception:
+                return f"occupier pid={pid}"
+    except Exception:
+        return ""
+    return ""
 
 
 class LSCWebSocketServer:
@@ -583,6 +624,15 @@ class LSCWebSocketServer:
                     finally:
                         heartbeat_task.cancel()
             except OSError as e:
+                # RISK-016：端口回退时尽力报出占用者身份（PID/进程名），
+                # 排查「为什么后端换了端口」不用再猜。
+                occupier = _port_occupier_info(port)
+                _log.warning(
+                    "Port %s unavailable (%s)%s",
+                    port,
+                    e,
+                    f": {occupier}" if occupier else " (occupier not inspectable)",
+                )
                 last_error = e
                 continue
 
@@ -640,6 +690,16 @@ def drain_merge_broadcasts(bridge):
             break
         messages.append(msg)
 
+    # RISK-013：生产者侧 last-value 槽位（BroadcastHub._pending_last_value）里的
+    # 最新样本也要取走，否则高频遥测只写槽不入队时永远没人投递。槽位在队列
+    # 之后拉取：槽内样本是 drain 开始后仍可能被新值覆盖的最新态，最终状态
+    # 以最后投递的这份为准；与队列消息之间的微秒级交错窗口最多造成一次
+    # 无害的旧态后置（rooms_updated 是全表替换、与其它事件互不覆盖，且下一轮
+    # drain 自愈），不引入票据/重排序的复杂度。
+    pull_pending = getattr(bridge, "pull_pending_last_value", None)
+    if callable(pull_pending):
+        messages.extend(pull_pending())
+
     coalesced: dict[str, dict[str, Any]] = {}
     order: list[str] = []
     dropped: dict[str, int] = {}
@@ -682,6 +742,10 @@ def main():
     from broadcast_hub import BroadcastHub
     from handlers.room_handler import register_room_handlers
 
+    # RISK-016：三个引导入口共用同一套启动期基建（实例锁 + 房间恢复 +
+    # 录像自愈 + LSC_PARENT_PID 看门狗），次入口不再漂移。
+    from main import bootstrap_runtime
+
     from lsc.core.orchestrator import RoomOrchestrator
 
     manager = RoomOrchestrator()
@@ -690,6 +754,14 @@ def main():
 
     loop = asyncio.new_event_loop()
     stop_event = threading.Event()
+    if not bootstrap_runtime(
+        manager,
+        log=_log,
+        stop_event=stop_event,
+        request_stop=stop_event.set,
+    ):
+        # 数据目录被另一个活后端占用：拒绝双开（rooms.json 会被互相覆盖）。
+        raise SystemExit("lsc backend bootstrap failed: data dir owned by another live instance")
 
     async def _drain_broadcasts():
         """从 bridge 队列消费广播消息并推送给 WebSocket 客户端（事件驱动）。"""
@@ -750,11 +822,12 @@ def main():
             _log.exception("manager shutdown failed")
         # 与 main.py.stop 同口径：冲刷 1s 去抖窗口内未落盘的 rooms.json
         try:
-            from persistence import flush_pending_room_saves
+            from persistence import flush_pending_room_saves, release_instance_lock
 
             if not flush_pending_room_saves(fsync=True):
                 print("[persistence] 房间配置最终落盘失败", flush=True)
                 _log.error("flush_pending_room_saves returned False: rooms.json 未落盘")
+            release_instance_lock()
         except Exception:
             # 房间配置丢失的最后一道防线：静默 pass 会让故障零证据
             _log.exception("flush_pending_room_saves raised: rooms.json 未落盘")

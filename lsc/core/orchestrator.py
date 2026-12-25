@@ -138,6 +138,13 @@ _MEDIUM_FREQ_INTERVAL = 1
 _SHARED_INGEST_STALL_CHECKS = 4  # 4 × 3s ≈ 12s，与 capture.check_health 量级对齐
 # Low-frequency: disk space check (every N ticks ≈ 12s)
 _LOW_FREQ_INTERVAL = 4
+# 磁盘满保护每 ~6s 检查一次（2 × 3s tick），结果命中 disk_usage TTL 缓存。
+_DISK_FLOOR_CHECK_INTERVAL = 2
+# shutil.disk_usage 慢盘缓存 TTL：避免慢盘阻塞编排线程。
+_DISK_USAGE_CACHE_TTL_SEC = 6.0
+# RISK-004：原地换上游 60s 滑动窗口内最多 3 次；超限升级为重启录制 sink。
+_UPSTREAM_INPLACE_RECOVERY_WINDOW_SEC = 60.0
+_UPSTREAM_INPLACE_RECOVERY_MAX = 3
 # 交错轮询：同一次 tick 只处理 1/N 房间的 medium 工作
 _STAGGER_GROUPS = 3
 
@@ -477,10 +484,20 @@ class _BatchRecordJob:
 
 
 class _CallRequest:
-    def __init__(self, fn: Callable, args: tuple, kwargs: dict):
+    def __init__(
+        self,
+        fn: Callable,
+        args: tuple,
+        kwargs: dict,
+        *,
+        created_mono: float | None = None,
+    ):
         self.fn = fn
         self.args = args
         self.kwargs = kwargs
+        self.created_mono = (
+            time.monotonic() if created_mono is None else created_mono
+        )
         self.result: Any = None
         self.exception: BaseException | None = None
         self.traceback: str | None = None
@@ -619,6 +636,16 @@ class RoomOrchestrator:
         # 共用同一把锁，避免信号量 + 计数器两套真相漂移。
         self._pending_cond = threading.Condition(self._pending_lock)
         self._rooms: dict[str, RoomSession] = {}
+        # OPT-01：不可变 COW 映射快照。list_rooms/get_room/room_count 直接从
+        # 快照读取，不再经 _cmd_queue 排队（编排线程阻塞时读路径仍 O(1)）。
+        # 写命令在编排线程同步结束后立即发布新快照。
+        self._rooms_snapshot: dict[str, RoomSession] = {}
+        # shutil.disk_usage 按解析目录的 TTL 缓存（path -> (expires_mono, free))。
+        self._disk_usage_cache: dict[str, tuple[float, int]] = {}
+        self._disk_usage_lock = threading.Lock()
+        # RISK-004：原地换上游的 60s 滑动窗口历史（room_id -> timestamps）。
+        self._upstream_recovery_lock = threading.Lock()
+        self._upstream_inplace_recovery_history: dict[str, list[float]] = {}
         # _lock 保护_rooms 及其属性（is_recording/last_error 等）并发读写
         self._lock = threading.RLock()
         self._connect_jobs: dict[str, _ConnectJob] = {}
@@ -722,6 +749,7 @@ class RoomOrchestrator:
                     item()
                 except Exception:
                     _log.exception("orchestrator command failed")
+                self._publish_rooms_snapshot()
             self._safe_on_deadlines()
 
     def _safe_on_deadlines(self) -> None:
@@ -735,6 +763,7 @@ class RoomOrchestrator:
             self._on_deadlines()
         except Exception:
             _log.exception("orchestrator global tick crashed, continuing")
+        self._publish_rooms_snapshot()
 
     def _compute_wait_timeout(self) -> float | None:
         now = time.monotonic()
@@ -777,9 +806,24 @@ class RoomOrchestrator:
             self._pending_count -= 1
             self._pending_cond.notify()
 
+    def _publish_rooms_snapshot(self) -> None:
+        """Refresh the COW read snapshot from ``_rooms`` (called on orch thread)."""
+        with self._lock:
+            self._rooms_snapshot = dict(self._rooms)
+
     def _dispatch_request(self, req: _CallRequest) -> None:
         if req.cancelled:
+            # RISK-006：超时后被取消的请求不再静默丢弃，必须留痕便于定位
+            # 「超时后副作用分裂」问题。
+            age = max(0.0, time.monotonic() - req.created_mono)
+            fn_desc = getattr(req.fn, "__qualname__", None) or repr(req.fn)
+            _log.warning(
+                "orchestrator skipped cancelled request age=%.2fs fn=%s",
+                age,
+                fn_desc,
+            )
             self._release_pending_slot()
+            req.event.set()
             return
         try:
             req.result = req.fn(*req.args, **req.kwargs)
@@ -788,6 +832,9 @@ class RoomOrchestrator:
             req.traceback = traceback.format_exc()
             _log.error("orchestrator call raised", exc_info=True)
         finally:
+            # 快照必须在 req.event.set() 之前刷新：调用方同步 call() 返回后
+            # 立即 get_room/list_rooms 必须看到本次命令造成的变更。
+            self._publish_rooms_snapshot()
             self._release_pending_slot()
             req.event.set()
 
@@ -800,7 +847,7 @@ class RoomOrchestrator:
                 f"orchestrator too busy ({self._pending_count} pending, "
                 f"max {self._MAX_PENDING_REQUESTS})"
             )
-        req = _CallRequest(fn, args, kwargs)
+        req = _CallRequest(fn, args, kwargs, created_mono=time.monotonic())
         try:
             self._cmd_queue.put_nowait(req)
         except queue.Full as exc:
@@ -880,9 +927,7 @@ class RoomOrchestrator:
             self._next_tick_deadline = time.monotonic() + (_TICK_INTERVAL_MS / 1000.0)
 
     def _disarm_tick_if_empty(self) -> None:
-        with self._lock:
-            empty = len(self._rooms) == 0
-        if empty:
+        if len(self._rooms_snapshot) == 0:
             self._next_tick_deadline = None
 
 
@@ -933,6 +978,7 @@ class RoomOrchestrator:
                 preview_widget=None,
             )
             self._rooms[room_id] = room
+            self._rooms_snapshot = dict(self._rooms)
 
         # Auto-start global timer when first room is added
         if self.room_count() == 1:
@@ -945,11 +991,19 @@ class RoomOrchestrator:
         return room
 
     def get_room(self, room_id: str) -> RoomSession | None:
-        """Return the ``RoomSession`` for ``room_id``, or ``None`` if not found."""
-        if self._thread is not None and threading.current_thread() is not self._thread:
-            return self.call(lambda: type(self).get_room(self, room_id=room_id))
+        """Return the ``RoomSession`` for ``room_id``, or ``None`` if not found.
+
+        OPT-01：从 COW 快照直接读取（不排队到 _cmd_queue）。
+        """
+        room = self._rooms_snapshot.get(room_id)
+        if room is not None:
+            return room
+        # 兼容直接操作 _rooms 的旧调用/测试：快照未命中时回退并刷新。
         with self._lock:
-            return self._rooms.get(room_id)
+            room = self._rooms.get(room_id)
+            if room is not None or len(self._rooms) != len(self._rooms_snapshot):
+                self._rooms_snapshot = dict(self._rooms)
+            return room
 
     @staticmethod
     def _legacy_recording_owns(room: RoomSession) -> bool:
@@ -1021,18 +1075,20 @@ class RoomOrchestrator:
             }
 
     def list_rooms(self) -> list[RoomSession]:
-        """Return all currently managed ``RoomSession`` objects."""
-        if self._thread is not None and threading.current_thread() is not self._thread:
-            return self.call(lambda: type(self).list_rooms(self))
-        with self._lock:
-            return list(self._rooms.values())
+        """Return all currently managed ``RoomSession`` objects (COW snapshot)."""
+        snapshot = self._rooms_snapshot
+        if len(snapshot) != len(self._rooms):
+            self._publish_rooms_snapshot()
+            snapshot = self._rooms_snapshot
+        return list(snapshot.values())
 
     def room_count(self) -> int:
-        """Return the number of rooms currently managed."""
-        if self._thread is not None and threading.current_thread() is not self._thread:
-            return self.call(lambda: type(self).room_count(self))
-        with self._lock:
-            return len(self._rooms)
+        """Return the number of rooms currently managed (COW snapshot)."""
+        snapshot = self._rooms_snapshot
+        if len(snapshot) != len(self._rooms):
+            self._publish_rooms_snapshot()
+            snapshot = self._rooms_snapshot
+        return len(snapshot)
 
     def max_rooms(self) -> int:
         """Return the configured upper limit on concurrently managed rooms."""
@@ -1055,8 +1111,11 @@ class RoomOrchestrator:
             return self.call(lambda: type(self).remove_room(self, room_id=room_id))
         with self._lock:
             room = self._rooms.pop(room_id, None)
+            self._rooms_snapshot = dict(self._rooms)
         if room is None:
             return False
+        with self._upstream_recovery_lock:
+            self._upstream_inplace_recovery_history.pop(room_id, None)
         self._pending_stream_infos.pop(room_id, None)
         self._stream_leases.pop(room_id, None)
         self._lease_managers.pop(room_id, None)
@@ -3777,6 +3836,7 @@ class RoomOrchestrator:
 
     def _shutdown_resources(self, timeout_sec: float = 10.0) -> dict[str, int]:
         """Manager-parity resource cleanup (runs on orchestrator thread)."""
+        self._publish_rooms_snapshot()
         shutdown_deadline = _time.monotonic() + max(0.1, float(timeout_sec))
         stats = {
             "rooms": len(self._rooms),
@@ -3905,6 +3965,7 @@ class RoomOrchestrator:
             room.preview_paused = False
 
         self._rooms.clear()
+        self._rooms_snapshot = {}
         self._pending_stream_infos.clear()
         self._stream_leases.clear()
         self._lease_managers.clear()
@@ -4033,6 +4094,25 @@ class RoomOrchestrator:
             stall_checks = 0
         room._shared_ingest_last_file_size = cur_size
         if stall_checks >= _SHARED_INGEST_STALL_CHECKS:
+            # RISK-004：触发停滞恢复后立即复位计数，避免每轮都持续命中。
+            room._shared_ingest_stall_checks = 0
+            # 先看录制写线程是否阻塞在 _write_all：若是则直接归类为录制 sink
+            # 故障，而不是误判为上游断流反复原地换上游。
+            try:
+                ingest = get_shared_ingest_registry().get(room.room_id)
+            except Exception:
+                ingest = None
+            writer_stalled = getattr(ingest, "is_recording_writer_stalled", None)
+            if callable(writer_stalled):
+                try:
+                    if bool(writer_stalled()):
+                        return "录制写入线程阻塞，录制 sink 可能已卡住"
+                except Exception as exc:
+                    _log.debug(
+                        "Room %s writer stall probe failed: %s",
+                        room.room_id,
+                        exc,
+                    )
             if cur_size == 0:
                 return "录制文件未写入数据，直播流可能已中断"
             return "输出文件长时间未增长，录制可能已卡住"
@@ -4071,6 +4151,37 @@ class RoomOrchestrator:
             return True
         return bool(error and is_recoverable_error(error))
 
+    def _inplace_recovery_count(self, room_id: str) -> int:
+        """Count in-place upstream recoveries in the current 60s window."""
+        now = _time.monotonic()
+        cutoff = now - _UPSTREAM_INPLACE_RECOVERY_WINDOW_SEC
+        with self._upstream_recovery_lock:
+            history = [
+                ts for ts in self._upstream_inplace_recovery_history.get(room_id, [])
+                if ts > cutoff
+            ]
+            if history:
+                self._upstream_inplace_recovery_history[room_id] = history
+            else:
+                self._upstream_inplace_recovery_history.pop(room_id, None)
+            return len(history)
+
+    def _allow_inplace_upstream_recovery(self, room_id: str) -> bool:
+        """60s sliding-window throttle: max 3 in-place recoveries (RISK-004)."""
+        now = _time.monotonic()
+        cutoff = now - _UPSTREAM_INPLACE_RECOVERY_WINDOW_SEC
+        with self._upstream_recovery_lock:
+            history = [
+                ts for ts in self._upstream_inplace_recovery_history.get(room_id, [])
+                if ts > cutoff
+            ]
+            if len(history) >= _UPSTREAM_INPLACE_RECOVERY_MAX:
+                self._upstream_inplace_recovery_history[room_id] = history
+                return False
+            history.append(now)
+            self._upstream_inplace_recovery_history[room_id] = history
+            return True
+
     def _recover_shared_upstream_in_place(self, room: RoomSession, *,
                                           _run_in_background: bool = False) -> bool:
         """Replace a dead remote upstream while keeping the recording sink and clock."""
@@ -4089,6 +4200,15 @@ class RoomOrchestrator:
         else:
             preview_ok = int(getattr(ingest, "preview_subscribers", 0) or 0) > 0
         if not recording_ok and not preview_ok:
+            return False
+        if not self._allow_inplace_upstream_recovery(room.room_id):
+            _log.warning(
+                "Room %s in-place upstream recovery throttled "
+                "(max %d per %.0fs); escalating to recording sink restart",
+                room.room_id,
+                _UPSTREAM_INPLACE_RECOVERY_MAX,
+                _UPSTREAM_INPLACE_RECOVERY_WINDOW_SEC,
+            )
             return False
         upstream_live = getattr(ingest, "upstream_is_live", None)
         if callable(upstream_live) and upstream_live():
@@ -4302,8 +4422,21 @@ class RoomOrchestrator:
         """
         try:
             if self._recover_shared_upstream_in_place(room, _run_in_background=background):
+                recovery_count = self._inplace_recovery_count(room.room_id)
+                if recovery_count <= 1:
+                    room.reconnect_attempts = 0
+                else:
+                    # 60s 窗口内重复原地恢复：不再无条件清零重连计数，
+                    # 让后续触发按退避/上限升级为重启录制 sink。
+                    _log.warning(
+                        "Room %s repeated in-place upstream recovery (%d in %.0fs); "
+                        "keeping reconnect_attempts=%d",
+                        room.room_id,
+                        recovery_count,
+                        _UPSTREAM_INPLACE_RECOVERY_WINDOW_SEC,
+                        room.reconnect_attempts,
+                    )
                 _log.info("Room %s recovered shared upstream without resetting recording", room.room_id)
-                room.reconnect_attempts = 0
                 room.reconnect_next_attempt_at = 0.0
                 room.is_reconnecting = False
                 room.last_error = ""
@@ -4690,11 +4823,13 @@ class RoomOrchestrator:
         when something actually changed.
         """
         self._tick_counter += 1
+        self._publish_rooms_snapshot()
         is_medium_tick = (self._tick_counter % _MEDIUM_FREQ_INTERVAL == 0)
         is_low_tick = (self._tick_counter % _LOW_FREQ_INTERVAL == 0)
+        is_disk_tick = (self._tick_counter % _DISK_FLOOR_CHECK_INTERVAL == 0)
         stagger_slot = self._tick_counter % _STAGGER_GROUPS
 
-        for room_idx, room in enumerate(list(self._rooms.values())):
+        for room_idx, room in enumerate(list(self._rooms_snapshot.values())):
             controller = room.controller
             room_medium = is_medium_tick and (room_idx % _STAGGER_GROUPS == stagger_slot)
 
@@ -4702,7 +4837,7 @@ class RoomOrchestrator:
             # 必须放在共享/legacy 路径分流**之前**：共享进样分支末尾的 continue
             # 曾让后面的磁盘检查对共享房间永不可达，而生产默认就是共享进样
             # （§5.1 承诺的 2GB 在录底线整体空转，2026-09-24 审查修复）。
-            if is_low_tick and room.is_recording:
+            if is_disk_tick and room.is_recording:
                 self._enforce_recording_disk_floor(room, controller)
 
             # ── Shared ingest health check (controller is None in Electron) ──
@@ -4830,8 +4965,18 @@ class RoomOrchestrator:
                             )
                             if self._use_supervised_recovery(room):
                                 self._start_supervised_recovery(room, ingest_error)
-                            else:
-                                self._recover_shared_upstream_in_place(room)
+                            elif not self._recover_shared_upstream_in_place(room):
+                                # RISK-004：原地换上游被 60s 窗口限流或无法执行时，
+                                # 升级为重启录制 sink（不得静默停留在死状态）。
+                                _log.warning(
+                                    "Room %s in-place upstream rotation unavailable; "
+                                    "escalating to recording reconnect",
+                                    room.room_id,
+                                )
+                                room.is_reconnecting = True
+                                self._start_recording_reconnect_thread(
+                                    room, ingest_error
+                                )
                         elif ingest_error and not room.is_reconnecting and not self._shared_ingest_recovery_allowed(room, ingest, ingest_error):
                             if not room.is_recording:
                                 continue
@@ -5032,23 +5177,36 @@ class RoomOrchestrator:
         self._dirty_recording = False
         self._dirty_connection = False
 
+    def _cached_disk_free_bytes(self, path: str) -> int:
+        """`shutil.disk_usage` 按目录 6s TTL 缓存（慢盘不阻塞编排线程）。"""
+        key = os.path.abspath(path)
+        now = _time.monotonic()
+        with self._disk_usage_lock:
+            cached = self._disk_usage_cache.get(key)
+            if cached is not None and cached[0] > now:
+                return cached[1]
+        free = int(shutil.disk_usage(key).free)
+        with self._disk_usage_lock:
+            self._disk_usage_cache[key] = (now + _DISK_USAGE_CACHE_TTL_SEC, free)
+        return free
+
     def _enforce_recording_disk_floor(self, room: Any, controller: Any) -> None:
         """磁盘满保护（CLAUDE.md §5.1）：录制中剩余空间低于 2GB 时强制安全关停。
 
         共享进样与 legacy 两条录制路径都必须覆盖——由 ``_on_global_tick`` 在
         路径分流之前统一调用，任何分支的提前 ``continue`` 都不可能绕过它。
-        controller 为 None（Electron 共享进样）时退化为 record_output_path
-        所在目录。
+        优先检查 ``room.record_output_path`` 所在目录（跨盘输出时不看可能过期的
+        ``controller.output_dir``，RISK-015），并用 6s 缓存避免慢盘卡顿。
         """
         try:
-            rec_dir = (
-                getattr(controller, "output_dir", "")
-                or os.path.dirname(room.record_output_path or "")
-            )
+            output_path = str(getattr(room, "record_output_path", "") or "")
+            rec_dir = os.path.dirname(output_path) if output_path else ""
+            if not rec_dir or not os.path.isdir(rec_dir):
+                rec_dir = str(getattr(controller, "output_dir", "") or "")
             if not rec_dir or not os.path.isdir(rec_dir):
                 _log.debug("Disk check skipped for room %s: rec_dir=%r", room.room_id, rec_dir)
                 return
-            free = shutil.disk_usage(rec_dir).free
+            free = self._cached_disk_free_bytes(rec_dir)
             if free < _MIN_FREE_BYTES_WHILE_RECORDING:
                 _log.warning(
                     "Room %s disk space low (%.1f GB left), stopping recording",

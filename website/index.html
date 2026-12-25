@@ -57,10 +57,10 @@
             <h1 id="title">多路直播，<br><span>一键同步切片</span></h1>
             <p><span>用 LSC 同时录制多达 12 路直播，</span><span>按声音对齐各路画面。</span><span>只标记一次，</span><span>批量导出多视角视频或剪映草稿。</span></p>
             <div class="hero-actions">
-              <a class="button main-action" href="https://github.com/Lawrence7y/LSC/releases/download/v1.6.2/LSC.Setup.1.6.2.exe"><i data-icon="windows"></i>下载 Windows 版</a>
+              <a class="button main-action" href="https://github.com/Lawrence7y/LSC/releases/download/v1.7.0/LSC.Setup.1.7.0.exe"><i data-icon="windows"></i>下载 Windows 版</a>
               <button class="button watch" data-demo><i data-icon="play"></i>观看原片<small>00:45</small></button>
             </div>
-            <div class="release"><a href="https://github.com/Lawrence7y/LSC/releases/tag/v1.6.2" target="_blank" rel="noopener"><span class="status"></span>v1.6.2 · 建议更新</a><span>Windows 10 / 11 x64</span><span>免费开源</span></div>
+            <div class="release"><a href="https://github.com/Lawrence7y/LSC/releases/tag/v1.7.0" target="_blank" rel="noopener"><span class="status"></span>v1.7.0 · 百倍优化计划</a><span>Windows 10 / 11 x64</span><span>免费开源</span></div>
           </div>
           <button class="stage" data-demo aria-label="播放《一个回合，四路视角》完整原片，1080p 60 帧，有声">
             <span class="art" aria-hidden="true">
@@ -253,7 +253,7 @@
     <section class="container help section" id="faq" aria-labelledby="help-title">
       <div><h2 id="help-title">常见问题</h2><a class="inline" href="https://github.com/Lawrence7y/LSC#readme" target="_blank" rel="noopener">阅读使用指南<i data-icon="external"></i></a></div>
       <div class="questions">
-        <details open><summary>v1.6.2 更新了什么？为什么建议更新到 v1.6.2 及以上？<i data-icon="plus"></i></summary><p>v1.6.2 正式接入独立支持服务，全面升级了<strong>版本检测与更新中心</strong>（自动区分独立安装包与 Microsoft Store 双渠道更新指引，不再默认依赖 GitHub 检查更新，彻底改善国内网络下检测更新易受限/失败的问题），并新增<strong>应用内问题反馈与处理进度查询</strong>（支持脱敏日志预览、截图附带与处理回复同步）。建议所有用户升级至 <strong>v1.6.2 及以上版本</strong>，以获得后续稳定的更新推送与问题反馈支持。</p></details>
+        <details open><summary>v1.7.0「百倍优化计划」更新了什么？为什么强烈建议升级？<i data-icon="plus"></i></summary><p><strong>v1.7.0「百倍优化计划」</strong>在不增加任何硬件资源的前提下，对核心链路进行了系统级重构与真机压测验收：编排只读快照 <strong>0.4 µs</strong> 彻底消除 10 秒超时；前端 MSE 零拷贝解析提速 <strong>759 倍</strong>；4 路 1080p60 预览优先 H.264 直通，<strong>CPU 降低 96.6%（29.7×）并节省 900 MiB 内存</strong>；非关键帧原画导出升级 <strong>Smart Rendering</strong>（中段零重编提速 5×～25×）；9:16 竖屏导出升级全 CUDA 零拷贝滤镜链（CPU 降低 83%）；12 房音频对齐提速 <strong>3.38 倍</strong>；清理冗余实验权重使安装包模型直降 <strong>40.25 MB（-68.6%）</strong>；并集中消除了 21 项长跑稳定性、剪映多草稿 UUID 冲突、MSE 冻结死锁与平台/DirectML 兼容隐患。同时完整保留 v1.6.2 的独立支持服务更新检测与应用内问题反馈能力，建议所有用户立即升级。</p></details>
         <details><summary>第一次使用，怎么录下并导出一段直播？<i data-icon="plus"></i></summary><p>粘贴直播间链接，选好画质后开启预览和录制。多视角素材先点「一键对齐」，再按 I 和 O 设置起止点，加入切片列表。确认后按 Ctrl + E 导出。可在「设置 › 关于与更新」重看新手引导。</p></details>
         <details><summary>支持哪些平台？直播间连接失败怎么办？<i data-icon="plus"></i></summary><p>支持哔哩哔哩、抖音、虎牙、斗鱼、快手、小红书、微博、Twitch 和 Kick，也可以输入媒体直链，或尝试解析其他直播页面。部分平台或高画质需要登录。请先确认主播正在直播，在「设置 › 平台凭证 Cookie」底部找到「平台自检」，粘贴链接后检查解析、线路和登录状态。</p></details>
         <details><summary>电脑需要什么配置？必须有独立显卡吗？<i data-icon="plus"></i></summary><p>需要 Windows 10 或 11 的 64 位系统，无需独立显卡。录制默认直拷原始流，转码支持 CPU、NVIDIA NVENC、Intel QSV 和 AMD AMF。安装包内的文字识别优先使用 DirectML 加速，不可用时可用 CPU，识别会慢一些。原画录制每路每小时约占 0.5–2 GB，实际占用取决于码率。</p></details>
@@ -267,12 +267,12 @@
       <div class="container">
         <i data-icon="brand"></i>
         <h2 id="download-title">下载 LSC 直播切片工作台</h2>
-        <p>适用于 Windows 10 / 11 x64，安装包已包含 Python 与 FFmpeg。<strong>建议升级至 v1.6.2 及以上版本</strong>，以启用新版稳定更新检测与应用内问题反馈功能。</p>
+        <p>适用于 Windows 10 / 11 x64，安装包已包含 Python 与 FFmpeg。<strong>强烈建议升级至 v1.7.0（百倍优化计划）</strong>，畅享零拷贝低占用预览、Smart Rendering 极速导出与全面长跑稳定性加固。</p>
         <div class="hero-actions">
-          <a class="button main-action" href="https://github.com/Lawrence7y/LSC/releases/download/v1.6.2/LSC.Setup.1.6.2.exe"><i data-icon="download"></i>下载离线安装包</a>
+          <a class="button main-action" href="https://github.com/Lawrence7y/LSC/releases/download/v1.7.0/LSC.Setup.1.7.0.exe"><i data-icon="download"></i>下载离线安装包</a>
           <a class="button watch" href="https://apps.microsoft.com/detail/9nqwm5kprwf1?hl=zh-CN&amp;gl=CN" target="_blank" rel="noopener"><i data-icon="store"></i>Microsoft Store</a>
         </div>
-        <div class="release"><span>离线包 v1.6.2 · 约 261 MB</span><a href="https://github.com/Lawrence7y/LSC/releases/tag/v1.6.2" target="_blank" rel="noopener">v1.6.2 更新说明<i data-icon="external"></i></a><a href="https://github.com/Lawrence7y/LSC/releases" target="_blank" rel="noopener">全部版本<i data-icon="external"></i></a></div>
+        <div class="release"><span>离线包 v1.7.0 · 约 260.5 MB（较上版瘦身 32.5 MB）</span><a href="https://github.com/Lawrence7y/LSC/releases/tag/v1.7.0" target="_blank" rel="noopener">v1.7.0 更新说明<i data-icon="external"></i></a><a href="https://github.com/Lawrence7y/LSC/releases" target="_blank" rel="noopener">全部版本<i data-icon="external"></i></a></div>
       <small>商店版的版本和大小以 Microsoft Store 页面为准。</small>
       </div>
     </section>

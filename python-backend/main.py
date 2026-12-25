@@ -19,6 +19,7 @@ import sys
 import threading
 import time
 import traceback
+from collections.abc import Callable
 from pathlib import Path
 
 # 路径设置
@@ -206,12 +207,133 @@ def _heal_orphan_recordings(manager) -> list[str]:
     return heal_stale_in_progress_recordings(roots, active_paths=active)
 
 
+def start_parent_watchdog(
+    *,
+    stop_event: threading.Event,
+    log: logging.Logger,
+    request_stop: Callable[[], None],
+) -> threading.Thread | None:
+    """启动 LSC_PARENT_PID 看门狗：Electron 异常退出时回调 request_stop。
+
+    三个引导入口共用（RISK-016）。未设置 LSC_PARENT_PID 时返回 None。
+    """
+    try:
+        parent_pid = int(os.environ.get("LSC_PARENT_PID", "0") or 0)
+    except ValueError:
+        parent_pid = 0
+    if parent_pid <= 0:
+        return None
+
+    def _watch() -> None:
+        try:
+            import psutil
+        except ImportError:
+            return
+        while not stop_event.wait(2.0):
+            if psutil.pid_exists(parent_pid):
+                continue
+            log.warning("Electron parent process exited; stopping backend (parent_pid=%s)", parent_pid)
+            request_stop()
+            return
+
+    thread = threading.Thread(
+        target=_watch,
+        name="electron-parent-watchdog",
+        daemon=True,
+    )
+    thread.start()
+    return thread
+
+
+def bootstrap_runtime(
+    manager,
+    *,
+    log: logging.Logger | None = None,
+    stop_event: threading.Event | None = None,
+    request_stop: Callable[[], None] | None = None,
+) -> bool:
+    """三个引导入口（main.py / server.py __main__ / start.py）共用的启动期基建。
+
+    RISK-016：此前 server.py __main__ 与 start.py 两个次入口缺失房间恢复、
+    录像自愈与父进程看门狗，行为与主入口漂移。
+
+    步骤：
+    1. 数据目录实例锁（`.lsc-backend.lock`，PID + 时间戳；另一活后端占用时
+       拒绝启动，陈旧锁按死 PID 自动回收）；
+    2. ``restore_persisted_rooms``：从 rooms.json 恢复房间（重启恢复唯一来源）；
+    3. ``_heal_orphan_recordings``：补齐「已停写但仍 ``_录制中``」的录像收尾；
+    4. LSC_PARENT_PID 看门狗（提供 stop_event 时启动）。
+
+    Returns:
+        False = 启动必须中止（数据目录被另一个活实例占用，且未设
+        ``LSC_ALLOW_MULTI_INSTANCE=1``）。
+    """
+    logger = log if log is not None else _log
+    lock_ok, lock_message = acquire_instance_lock()
+    if not lock_ok:
+        logger.error("%s", lock_message)
+        return False
+    from handlers.room_handler import restore_persisted_rooms
+
+    try:
+        restored = restore_persisted_rooms(manager)
+        logger.info("Restored %d persisted room(s) before WebSocket startup", restored)
+    except Exception:
+        # 房间恢复失败不应阻止后端启动；连接后仍可手动重新添加。
+        logger.exception("Failed to restore persisted rooms")
+
+    # 启动期自愈：补齐"录制已停、但收尾改名失败"留下的 `_录制中` 录像。
+    # 不做的话这类录像会永久挡住剪映草稿导出（详见 _heal_orphan_recordings 文档）。
+    try:
+        healed = _heal_orphan_recordings(manager)
+        if healed:
+            logger.warning(
+                "启动自愈：已补齐 %d 个未收尾录像（原名含 '_录制中' 会挡住草稿导出）: %s",
+                len(healed), ", ".join(os.path.basename(p) for p in healed),
+            )
+        else:
+            logger.info("启动自愈：无未收尾录像")
+    except Exception:
+        logger.exception("启动自愈未收尾录像失败（不影响启动）")
+
+    if stop_event is not None:
+        start_parent_watchdog(
+            stop_event=stop_event,
+            log=logger,
+            request_stop=request_stop or (lambda: stop_event.set()),
+        )
+    return True
+
+
+def _close_ws_loop(broadcaster: asyncio.Future | None, loop: asyncio.AbstractEventLoop) -> None:
+    """ws 线程停机收尾：取消 broadcaster 并关闭事件循环。
+
+    RISK-016：``asyncio.CancelledError`` 自 Python 3.8 起继承 **BaseException**，
+    只捕 ``Exception`` 会让 ``loop.close()`` 被跳过（停机链中断，线程带着活
+    loop 退出）。
+    """
+    if broadcaster is not None:
+        broadcaster.cancel()
+        try:
+            loop.run_until_complete(asyncio.gather(broadcaster, return_exceptions=True))
+        except BaseException as exc:  # noqa: BLE001 - CancelledError/SystemExit 都不能跳过 close
+            _log.debug("broadcaster cleanup raised (ignored): %r", exc)
+    try:
+        loop.close()
+    except Exception as exc:
+        _log.debug("loop.close failed (ignored): %s", exc)
+
+
 _log = _setup_logging()
 _install_exception_hook(_log)
 
 
 from broadcast_hub import BroadcastHub
-from persistence import flush_pending_room_saves
+from persistence import (
+    acquire_instance_lock,
+    flush_pending_room_saves,
+    release_instance_lock,
+)
 from server import LSCWebSocketServer
 
 from lsc.core.orchestrator import RoomOrchestrator
@@ -234,36 +356,19 @@ class LSCWebSocketBackend:
         self._parent_watch_thread: threading.Thread | None = None
 
     def _start_parent_watchdog(self) -> None:
-        """Electron 异常退出时主动清理录制/预览/分析及 FFmpeg 子进程。"""
-        try:
-            parent_pid = int(os.environ.get("LSC_PARENT_PID", "0") or 0)
-        except ValueError:
-            parent_pid = 0
-        if parent_pid <= 0:
-            return
+        """Electron 异常退出时主动清理录制/预览/分析及 FFmpeg 子进程。
 
-        def _watch() -> None:
-            try:
-                import psutil
-            except ImportError:
-                return
-            while not self._main_stop.wait(2.0):
-                if psutil.pid_exists(parent_pid):
-                    continue
-                _log.warning("Electron parent process exited; stopping backend (parent_pid=%s)", parent_pid)
-                self.stop()
-                return
-
-        self._parent_watch_thread = threading.Thread(
-            target=_watch,
-            name="electron-parent-watchdog",
-            daemon=True,
+        实现已抽到模块级 `start_parent_watchdog`（RISK-016：三个引导入口共用）。
+        """
+        self._parent_watch_thread = start_parent_watchdog(
+            stop_event=self._main_stop,
+            log=_log,
+            request_stop=self.stop,
         )
-        self._parent_watch_thread.start()
 
     def _run_ws_server(self):
         """在工作线程中运行 WebSocket 服务器。"""
-        from handlers.room_handler import register_room_handlers, restore_persisted_rooms
+        from handlers.room_handler import register_room_handlers
 
         # 用局部变量持有 loop/event：`self._loop` / `self._stop_event` 的类型是
         # 「可空」（在 __init__ 里先置 None），本函数之外没人再改赋值，但 mypy 无法
@@ -274,26 +379,8 @@ class LSCWebSocketBackend:
         stop_event = asyncio.Event()
         self._stop_event = stop_event
 
-        try:
-            restored = restore_persisted_rooms(self.manager)
-            _log.info("Restored %d persisted room(s) before WebSocket startup", restored)
-        except Exception:
-            # 房间恢复失败不应阻止后端启动；连接后仍可手动重新添加。
-            _log.exception("Failed to restore persisted rooms")
-
-        # 启动期自愈：补齐"录制已停、但收尾改名失败"留下的 `_录制中` 录像。
-        # 不做的话这类录像会永久挡住剪映草稿导出（详见 _heal_orphan_recordings 文档）。
-        try:
-            healed = _heal_orphan_recordings(self.manager)
-            if healed:
-                _log.warning(
-                    "启动自愈：已补齐 %d 个未收尾录像（原名含 '_录制中' 会挡住草稿导出）: %s",
-                    len(healed), ", ".join(os.path.basename(p) for p in healed),
-                )
-            else:
-                _log.info("启动自愈：无未收尾录像")
-        except Exception:
-            _log.exception("启动自愈未收尾录像失败（不影响启动）")
+        # 房间恢复 / 录像自愈 / 实例锁已上移到 start() 里的 bootstrap_runtime
+        # （RISK-016：三个入口共用同一套启动基建；本线程启动时它们已全部完成）。
 
         register_room_handlers(self.server, self.bridge)
 
@@ -327,13 +414,8 @@ class LSCWebSocketBackend:
         except Exception:
             _log.exception("WebSocket server thread crashed")
         finally:
-            broadcaster.cancel()
-            try:
-                # 给 broadcaster 一点时间清理
-                loop.run_until_complete(asyncio.gather(broadcaster, return_exceptions=True))
-            except Exception as exc:
-                _log.debug("操作异常（已忽略）: %s", exc)
-            loop.close()
+            # RISK-016：CancelledError 继承 BaseException，不能让它跳过 loop.close()
+            _close_ws_loop(broadcaster, loop)
             _log.info("WebSocket server thread exited")
 
     async def _broadcast_coroutine(self):
@@ -383,7 +465,16 @@ class LSCWebSocketBackend:
             "LSC_VALORANT_BROADCAST_MODE_SHADOW",
             os.environ.get("LSC_VALORANT_BROADCAST_MODE_SHADOW", ""),
         )
-        self._start_parent_watchdog()
+        # RISK-016：数据目录实例锁 + 房间恢复 + 录像自愈 + 父进程看门狗，
+        # 三个引导入口共用同一套顺序。数据目录被另一个活后端占用时拒绝启动
+        # （rooms.json 会被互相覆盖；LSC_ALLOW_MULTI_INSTANCE=1 可强制多开）。
+        if not bootstrap_runtime(
+            self.manager,
+            log=_log,
+            stop_event=self._main_stop,
+            request_stop=self.stop,
+        ):
+            raise SystemExit("LSC backend bootstrap failed: data dir owned by another live instance")
 
         self._ws_thread = threading.Thread(target=self._run_ws_server, daemon=True)
         self._ws_thread.start()
@@ -449,9 +540,16 @@ class LSCWebSocketBackend:
         finally:
             # 3) 解除主线程 wait —— 无条件
             self._main_stop.set()
-        # 4) 等待 ws 线程结束（最多 3 秒）
+        # 4) 等待 ws 线程结束（最多 3 秒）；超时未退出必须升级告警而不是静默放弃
+        #    （daemon 线程会被强杀，活 loop 上的清理逻辑全部丢失，RISK-016）。
         if self._ws_thread is not None:
             self._ws_thread.join(timeout=3.0)
+            if self._ws_thread.is_alive():
+                _log.warning(
+                    "WebSocket server thread still alive after %.1fs join; "
+                    "abandoning daemon thread (cleanup may be incomplete)",
+                    3.0,
+                )
         # 5) 落盘合并窗口里尚未写出的房间配置。schedule_save_rooms 有 1s 去抖，
         #    关停前 1s 内的增删/排序若不冲刷就静默丢失（rooms.json 是 P0 持久化）。
         #    放在 handler/manager 关停之后：此时不会再有新的 schedule 投递。
@@ -462,6 +560,11 @@ class LSCWebSocketBackend:
             # 捕获面刻意宽于 OSError：这是 stop() 的最后一步，抛出去只会把
             # "退出"变成"退出 + 一条看不懂的 traceback"，落盘结果并不会更好。
             _log.error("房间配置最终落盘异常: %s", exc, exc_info=True)
+        # 6) 释放数据目录实例锁（崩溃残留由下一轮 acquire 的死 PID 检测回收）
+        try:
+            release_instance_lock()
+        except Exception as exc:
+            _log.debug("release_instance_lock failed: %s", exc)
         _log.info("LSC Electron backend stopped")
 
 

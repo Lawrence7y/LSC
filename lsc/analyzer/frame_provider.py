@@ -195,6 +195,21 @@ class FrameProvider:
 
                     if isinstance(exc, FFmpegCancelled):
                         raise
+                    from lsc.analyzer.valorant_ocr_rounds import (
+                        FrameExtractionTruncatedError,
+                    )
+
+                    if isinstance(exc, FrameExtractionTruncatedError):
+                        # 截断/解码损坏的残缺帧集已被 extractor 拒绝；这里
+                        # 绝不能登记 coverage，否则缺失区间将永远不再解码。
+                        _log.warning(
+                            "FrameProvider extraction truncated for %.1f-%.1f, "
+                            "coverage not registered: %s",
+                            gap_start,
+                            gap_end,
+                            exc,
+                        )
+                        continue
                     _log.warning("FrameProvider extraction failed for %.1f-%.1f: %s", gap_start, gap_end, exc)
                     continue
                 with self._lock:

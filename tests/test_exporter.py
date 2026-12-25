@@ -71,33 +71,56 @@ class TestExporterIO:
         assert "short" in result.error.lower()
 
     def test_export_ffmpeg_timeout(self, exporter, tmp_path, monkeypatch):
-        # 这条用例全局 patch 了 subprocess.run，而导出路径会做本机硬件探测
-        # （nvenc/d3d11va 都是起子进程）⇒ 探测会被 mock 连带打断，报的是
-        # "Command 'ffmpeg' timed out" 之类与用例意图无关的错。
-        # 这里把硬解参数钉成空：本用例守的是 FFmpeg 超时的错误处理。
+        # 导出路径现在统一通过 Popen + spawn_slot + note_child/forget_child 派生 FFmpeg，
+        # 因此超时测试 patch Popen 而非 subprocess.run。
         import lsc.exporter.clip as clip_mod
 
         monkeypatch.setattr(clip_mod, "input_hwaccel_args", lambda **kwargs: [])
         dummy = tmp_path / "video.mp4"
         dummy.write_bytes(b"fake")
-        with patch('subprocess.run') as mock_run:
-            mock_run.side_effect = subprocess.TimeoutExpired(cmd="ffmpeg", timeout=300)
+
+        class _TimeoutProc:
+            pid = 987654
+            stderr = MagicMock()
+            stdout = MagicMock()
+
+            def communicate(self, timeout=None):
+                raise subprocess.TimeoutExpired(cmd="ffmpeg", timeout=timeout or 300)
+
+            def wait(self, timeout=None):
+                raise subprocess.TimeoutExpired(cmd="ffmpeg", timeout=timeout or 300)
+
+            def poll(self):
+                return None
+
+        with patch.object(clip_mod.subprocess, "Popen", side_effect=lambda *a, **kw: _TimeoutProc()):
             result = exporter.export_clip(str(dummy), 0, 10, str(tmp_path / "out"))
-            assert not result.success
-            assert "timed out" in result.error.lower()
+        assert not result.success
+        assert "timed out" in result.error.lower()
 
     def test_export_ffmpeg_error(self, exporter, tmp_path, monkeypatch):
-        # 同上：钉住硬解探测，避免被 patch('subprocess.run') 连带打断。
         import lsc.exporter.clip as clip_mod
 
         monkeypatch.setattr(clip_mod, "input_hwaccel_args", lambda **kwargs: [])
         dummy = tmp_path / "video.mp4"
         dummy.write_bytes(b"fake")
-        with patch('subprocess.run') as mock_run:
-            mock_run.return_value = MagicMock(returncode=1, stderr="ffmpeg error")
+
+        class _FailProc:
+            pid = 987655
+            stderr = MagicMock()
+            stdout = MagicMock()
+
+            def communicate(self, timeout=None):
+                return ("", "ffmpeg error")
+
+            @property
+            def returncode(self):
+                return 1
+
+        with patch.object(clip_mod.subprocess, "Popen", side_effect=lambda *a, **kw: _FailProc()):
             result = exporter.export_clip(str(dummy), 0, 10, str(tmp_path / "out"))
-            assert not result.success
-            assert "ffmpeg error" in result.error
+        assert not result.success
+        assert "ffmpeg error" in result.error
 
 
 def test_parse_ffmpeg_progress_line_extracts_out_time_ms() -> None:

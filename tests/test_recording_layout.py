@@ -416,10 +416,12 @@ def test_startup_heals_orphan_recordings() -> None:
     from pathlib import Path as _Path
 
     source = (_Path(__file__).resolve().parents[1] / "python-backend/main.py").read_text(encoding="utf-8")
-    assert "_heal_orphan_recordings(self.manager)" in source
+    # RISK-016：自愈已收口到三个入口共用的 bootstrap_runtime（调用形参为 manager）
+    assert "def bootstrap_runtime(" in source
+    assert "healed = _heal_orphan_recordings(manager)" in source
     assert "heal_stale_in_progress_recordings" in source
     # 自愈失败不得拦住启动
-    call_site = source.split("heal_orphan_recordings(self.manager)", 1)[1][:400]
+    call_site = source.split("healed = _heal_orphan_recordings(manager)", 1)[1][:400]
     assert "except Exception" in call_site
 
 

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import subprocess
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -722,7 +721,11 @@ def test_replace_upstream_preflight_adopts_only_after_first_ts_packet(monkeypatc
     old_upstream = _FakeProcess(pid=1101)
     new_upstream = _FakeProcess(
         pid=2101,
-        stdout_chunks=[b"\x47" + b"x" * (TS_PACKET_SIZE - 1)],
+        # 严格 TS 同步校验要求连续两个 188 字节对齐的 0x47。
+        stdout_chunks=[
+            b"\x47" + b"x" * (TS_PACKET_SIZE - 1)
+            + b"\x47" + b"x" * (TS_PACKET_SIZE - 1)
+        ],
     )
     recording = _FakeProcess(pid=1102)
     ingest = SharedRoomIngest("room-a", "https://old.example/live.flv")
@@ -1183,13 +1186,20 @@ def test_hot_failover_merge_joins_segments_and_restores_original(tmp_path, monke
 
     captured: list[list[str]] = []
 
-    def fake_run(command, **_kwargs):
-        captured.append(list(command))
-        output = Path(command[-1])
-        output.write_bytes(b"merged")
-        return subprocess.CompletedProcess(command, 0, "", "")
+    class _FakeMergePopen:
+        def __init__(self, command, **_kwargs):
+            captured.append(list(command))
+            Path(command[-1]).write_bytes(b"merged")
+            self.pid = 987_654
+            self.returncode = 0
 
-    monkeypatch.setattr(shared_ingest_mod.subprocess, "run", fake_run)
+        def communicate(self, timeout=None):
+            return ("", "")
+
+        def poll(self):
+            return self.returncode
+
+    monkeypatch.setattr(shared_ingest_mod.subprocess, "Popen", _FakeMergePopen)
 
     result = ingest._merge_hot_failover_recording()
 

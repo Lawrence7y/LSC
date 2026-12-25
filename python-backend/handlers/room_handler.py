@@ -25,6 +25,7 @@ from uuid import uuid4
 _LSC_ROOT = os.path.join(os.path.dirname(__file__), '..', '..')
 if _LSC_ROOT not in sys.path:
     sys.path.insert(0, _LSC_ROOT)
+from broadcast_hub import PreRedactedBroadcast
 from continuous_finalization import (
     FinalizationJob,
     boundary_quality_reason_code,
@@ -35,14 +36,19 @@ from continuous_finalization import (
 )
 from persistence import (
     archive_finalization_job,
+    load_recording_history,
     save_analysis_results,
     save_finalization_job,
     save_rooms,
+)
+from persistence import (
+    save_recording_history as _persist_save_recording_history,
 )
 
 from handlers.timeline_handlers import (
     register_timeline_handlers,
 )
+from lsc.analyzer.ocr_accel import get_ocr_accel_status
 from lsc.config import (
     is_platform_pipeline_component_enabled,
     is_platform_v2_hard_blocked,
@@ -302,16 +308,9 @@ _PERSISTENCE_DIR = os.environ.get('LSC_DATA_DIR') or os.path.join(os.path.dirnam
 SETTINGS_FILE = os.path.join(_PERSISTENCE_DIR, 'settings.json')
 RECORDING_HISTORY_FILE = os.path.join(_PERSISTENCE_DIR, 'recording_history.json')
 def _load_recording_history() -> list[dict[str, Any]]:
-    """从文件加载录制历史，失败返回空列表。"""
-    try:
-        with open(RECORDING_HISTORY_FILE, encoding='utf-8') as f:
-            data = json.load(f)
-        if isinstance(data, list):
-            # 裁剪至上限，防止历史文件已膨胀（#18）
-            return data[-_MAX_RECORDING_HISTORY:]
-    except Exception as exc:
-        _log.warning("加载录制历史失败，使用空列表: %s", exc)
-    return []
+    """从文件加载录制历史，失败返回空列表（主文件损坏时经 .bak 恢复）。"""
+    return load_recording_history(RECORDING_HISTORY_FILE, max_entries=_MAX_RECORDING_HISTORY)
+
 def _atomic_write_json(file_path: str, data: Any) -> None:
     """原子写入 JSON 文件：先写 .tmp 再 replace，防止断电损坏。"""
     tmp_path = file_path + '.tmp'
@@ -319,11 +318,13 @@ def _atomic_write_json(file_path: str, data: Any) -> None:
         json.dump(data, f, ensure_ascii=False, indent=2)
     os.replace(tmp_path, file_path)
 def _save_recording_history(history: list[dict[str, Any]]) -> None:
-    """持久化录制历史到文件（原子写入），失败时打印日志。"""
-    try:
-        _atomic_write_json(RECORDING_HISTORY_FILE, history)
-    except Exception as exc:
-        _log.error("保存录制历史失败: %s", exc)
+    """持久化录制历史：委托 persistence（tmp + .bak + 原子替换 + 独立锁）。
+
+    RISK-016：与 rooms.json 同口径的耐久度。异步调用方（recording_handlers）
+    必须经 executor 调本函数，不要在事件循环内同步 json.dump。
+    """
+    if not _persist_save_recording_history(history, RECORDING_HISTORY_FILE):
+        _log.error("保存录制历史失败: %s", RECORDING_HISTORY_FILE)
 # 录制历史上限：防止 24x7 长期运行时 JSON 无限膨胀（#18）
 # 必须在 _load_recording_history() 之前定义，因为该函数在模块加载时即调用
 _MAX_RECORDING_HISTORY = 500
@@ -1143,7 +1144,7 @@ async def _degrade_preview_offline(
         return False
     bridge.queue_broadcast({
         "type": "rooms_updated",
-        "data": {"rooms": _rooms_list(mgr)},
+        "data": _pre_redacted_rooms_updated(mgr),
     })
     await srv.broadcast("preview_phase", {"room_id": room_id, "phase": "idle"})
     _log.info(
@@ -1167,6 +1168,12 @@ def _set_preview_epoch(room: Any, epoch_id: str) -> None:
     """切换预览 epoch，并同步清除旧录制轴→预览轴映射。"""
     room.preview_epoch_id = epoch_id
     _clear_preview_clock(room)
+    # RISK-017（后端侧）：epoch 轮换（预览重启 / 重连换代）必须同步清掉上一条
+    # 流遗留的 MSE backpressure 暂停，否则旧 pause 会把新流的 media 段静默丢掉
+    # （最多 20s：旧流只发 init、新流永远等不到 resume）。本函数是全部 5 处
+    # preview_epoch_id 轮换的唯一收口，清一次即可覆盖。线程安全：
+    # _clear_mse_push_paused 自带锁，可从编排线程调用。
+    _clear_mse_push_paused(str(getattr(room, 'room_id', '') or ''))
 # 专用线程池：录制操作（HTTP 刷新 + FFmpeg 启动）可阻塞 30s+，独立线程池避免饿死快操作
 _recording_executor = ThreadPoolExecutor(max_workers=6, thread_name_prefix='rec')
 # 快操作线程池：disconnect/mute/seek 等 orchestrator.call 操作，预期 <1s 完成
@@ -2938,6 +2945,18 @@ def _build_continuous_status_payload(
     sample_fps = round(1.0 / sample_interval, 2)
     provider = task.get("provider") or model_telemetry.get("provider")
     provider_warning = task.get("provider_warning") or model_telemetry.get("provider_warning")
+    ocr_accel_status = get_ocr_accel_status()
+    if ocr_accel_status.get("fallback_active"):
+        ocr_warning = (
+            "OCR accel fallback: requested "
+            f"{ocr_accel_status.get('requested_accel')}, running on "
+            f"{ocr_accel_status.get('effective_accel')} "
+            f"({ocr_accel_status.get('fallback_reason') or 'unknown reason'})"
+        )
+        if not provider_warning:
+            provider_warning = ocr_warning
+        elif ocr_warning not in str(provider_warning):
+            provider_warning = f"{provider_warning}; {ocr_warning}"
     # pending_rounds 已包含尚未完成 broadcast audit 的候选，不能再把
     # audit_queue_depth 直接相加，否则 UI 会把同一个候选计数两次。
     pending_review_count = max(
@@ -3092,6 +3111,7 @@ def _build_continuous_status_payload(
         "model_version": task.get("model_version") or model_telemetry.get("model_version"),
         "provider": provider,
         "provider_warning": provider_warning,
+        "ocr_accel_status": ocr_accel_status,
         "last_model_inference_frames": int(
             model_telemetry.get("last_model_inference_frames", 0) or 0
         ),
@@ -3151,6 +3171,8 @@ def _build_continuous_status_payload(
             "model_infer_ms_p50",
             "model_infer_ms_p90",
         ):
+            if _key == "provider_warning" and ocr_accel_status.get("fallback_active"):
+                continue
             payload.pop(_key, None)
     if task.get("shadow_mode"):
         payload["shadow_mode"] = True
@@ -4843,6 +4865,33 @@ async def _ensure_export_queue():
 # handler location: ``async def handle_export_clip`` now lives in
 # ``handlers.export_handlers``.  Its payload continues to carry
 # ``content_offset`` through the delegated ``queue_export`` signature.
+def _emit_rooms_updated_safe(emit: Callable[[], None], *, context: str = "rooms_updated") -> None:
+    """带兜底地执行一次 rooms_updated 广播构造（RISK-006 桥接侧）。
+
+    `_broadcast_rooms` 会经由 `loop.call_soon_threadsafe` 在事件循环线程同步
+    调用 `manager.list_rooms()` 等编排入口；编排线程被慢解析 / 热备合并 / 慢盘
+    IO 卡住超过 10s 时 `Orchestrator.call` 抛 TimeoutError —— 决不能让它作为
+    `Exception in callback _broadcast_rooms()` 逃逸事件循环（生产日志 3 次实证）。
+    跳过本次广播是安全的：rooms_updated 是 last-value 合并的整表快照，下一条
+    成功的广播自然补齐状态。
+    """
+    try:
+        emit()
+    except TimeoutError as exc:
+        _log.warning("%s skipped: orchestrator busy (call timed out): %s", context, exc)
+    except Exception:
+        _log.exception("%s failed (swallowed to protect the event loop)", context)
+
+def _pre_redacted_rooms_updated(manager: RoomOrchestrator) -> dict[str, Any]:
+    """构造已完整脱敏的 rooms_updated 载荷（OPT-02 单次脱敏）。
+
+    `_room_to_dict(redact_sensitive=True)` 已对每处敏感字符串就地脱敏
+    （room_url/stream_url → redact_url；streamer_name/stream_title/last_error
+    与 pipeline_health.error → redact_text），其余字段是应用生成的标识符/路径/
+    数值。打上 PreRedactedBroadcast 标记后，server 端广播不再对整棵树二次
+    redact_mapping；任何**未**打标的消息仍走全量脱敏，零缺口。
+    """
+    return PreRedactedBroadcast({'rooms': _rooms_list(manager)})
 def register_room_handlers(server, bridge):
     manager: RoomOrchestrator = bridge.manager
     # 启动时把 settings.json 的共享进样开关灌入运行时配置
@@ -4858,46 +4907,54 @@ def register_room_handlers(server, bridge):
     _rooms_throttle = _RoomsThrottle()
     _rooms_throttle_task: asyncio.Task | None = None
     def _broadcast_rooms(*, force: bool = False):
-        """广播 rooms_updated。统一走 bridge.queue_broadcast，由 drain_merge_broadcasts 做 last-value coalesce。"""
+        """广播 rooms_updated。统一走 bridge.queue_broadcast，由 drain_merge_broadcasts 做 last-value coalesce。
+
+        RISK-006：整个构造+投递路径套 _emit_rooms_updated_safe 兜底 —— 本函数
+        经 loop.call_soon_threadsafe 在事件循环线程同步跑，编排线程阻塞超时
+        （TimeoutError）绝不逃逸为 `Exception in callback`。
+        """
         nonlocal _rooms_throttle_task
-        if force:
-            _rooms_throttle._pending = False
-            _rooms_throttle._last_send_time = time.monotonic()
-            # 取消待发的 _flush task，防止 force 发送后 _flush 再发一遍（#103）
-            if _rooms_throttle_task is not None and not _rooms_throttle_task.done():
-                _rooms_throttle_task.cancel()
-                _rooms_throttle_task = None
-            bridge.queue_broadcast({
-                'type': 'rooms_updated',
-                'data': {'rooms': _rooms_list(manager)},
-            })
-            return
-        if _rooms_throttle.should_send_immediate():
-            # 取消待发的 _flush task，防止立即发送后 _flush 再发一遍（#103）
-            if _rooms_throttle_task is not None and not _rooms_throttle_task.done():
-                _rooms_throttle_task.cancel()
-                _rooms_throttle_task = None
-            bridge.queue_broadcast({
-                'type': 'rooms_updated',
-                'data': {'rooms': _rooms_list(manager)},
-            })
-            return
-        if _rooms_throttle_task is not None and not _rooms_throttle_task.done():
-            return
-        async def _flush():
-            try:
-                await asyncio.sleep(_RoomsThrottle._MERGE_WINDOW_SEC)
-            except asyncio.CancelledError:
-                return
-            if _rooms_throttle.has_pending:
+        def _emit():
+            nonlocal _rooms_throttle_task
+            if force:
                 _rooms_throttle._pending = False
                 _rooms_throttle._last_send_time = time.monotonic()
+                # 取消待发的 _flush task，防止 force 发送后 _flush 再发一遍（#103）
+                if _rooms_throttle_task is not None and not _rooms_throttle_task.done():
+                    _rooms_throttle_task.cancel()
+                    _rooms_throttle_task = None
                 bridge.queue_broadcast({
                     'type': 'rooms_updated',
-                    'data': {'rooms': _rooms_list(manager)},
+                    'data': _pre_redacted_rooms_updated(manager),
                 })
-            _rooms_throttle_task = None
-        _rooms_throttle_task = asyncio.create_task(_flush())
+                return
+            if _rooms_throttle.should_send_immediate():
+                # 取消待发的 _flush task，防止立即发送后 _flush 再发一遍（#103）
+                if _rooms_throttle_task is not None and not _rooms_throttle_task.done():
+                    _rooms_throttle_task.cancel()
+                    _rooms_throttle_task = None
+                bridge.queue_broadcast({
+                    'type': 'rooms_updated',
+                    'data': _pre_redacted_rooms_updated(manager),
+                })
+                return
+            if _rooms_throttle_task is not None and not _rooms_throttle_task.done():
+                return
+            async def _flush():
+                try:
+                    await asyncio.sleep(_RoomsThrottle._MERGE_WINDOW_SEC)
+                except asyncio.CancelledError:
+                    return
+                if _rooms_throttle.has_pending:
+                    _rooms_throttle._pending = False
+                    _rooms_throttle._last_send_time = time.monotonic()
+                    bridge.queue_broadcast({
+                        'type': 'rooms_updated',
+                        'data': _pre_redacted_rooms_updated(manager),
+                    })
+                _rooms_throttle_task = None
+            _rooms_throttle_task = asyncio.create_task(_flush())
+        _emit_rooms_updated_safe(_emit)
     async def _shared_mse_on_error(room_id: str, err: str, loop) -> None:
         """共享进样预览出错后自动重连：刷新 CDN URL 并重启预览。
         旧逻辑只广播 mse_error 并清理，前端会立刻把 preview_enabled 置 false，
@@ -5000,7 +5057,7 @@ def register_room_handlers(server, bridge):
                 _log.error("Shared MSE error cleanup failed: %s", exc)
             bridge.queue_broadcast({
                 'type': 'rooms_updated',
-                'data': {'rooms': _rooms_list(manager)},
+                'data': _pre_redacted_rooms_updated(manager),
             })
         def _peek_reconnect_platform():
             room = manager.get_room(room_id)
@@ -5340,7 +5397,7 @@ def register_room_handlers(server, bridge):
         # WS loop 尚未就绪时降级直发（仍由 drain_merge 做 last-value coalesce）
         bridge.queue_broadcast({
             'type': 'rooms_updated',
-            'data': {'rooms': _rooms_list(manager)},
+            'data': _pre_redacted_rooms_updated(manager),
         })
     def _queue_recording_size_patches(*_args, **_kwargs):
         """中频 tick：仅对录制中房间推送增量 room_updated，避免全量 rooms_updated。"""
@@ -6882,7 +6939,7 @@ def register_room_handlers(server, bridge):
                             _log.error("MSE error cleanup failed: %s", exc)
                         bridge.queue_broadcast({
                             'type': 'rooms_updated',
-                            'data': {'rooms': _rooms_list(mgr)},
+                            'data': _pre_redacted_rooms_updated(mgr),
                         })
                     def _peek_reconnect_platform():
                         room = mgr.get_room(room_id)
@@ -11030,6 +11087,8 @@ def register_room_handlers(server, bridge):
         load_settings=load_settings,
         expand_user_path=_expand_user_path,
         reattach_shared_preview=_reattach_shared_preview_after_recording_start,
+        # RISK-017（后端侧）：新录制 epoch 开跑时清除旧流遗留的 MSE 背压暂停
+        clear_mse_push_paused=_clear_mse_push_paused,
     )
     from handlers.export_handlers import get_queue_export, register_export_handlers
     register_export_handlers(

@@ -22,8 +22,11 @@ if _backend_dir not in sys.path:
 
 from persistence import (  # noqa: E402
     _analysis_json_path,
+    _analysis_lock,
     _ensure_dir,
-    _persist_lock,
+    _history_lock,
+    _rooms_lock,
+    _settings_lock,
     is_analysis_stale,
     load_analysis_results,
     load_rooms,
@@ -34,17 +37,27 @@ from persistence import (  # noqa: E402
 
 
 class TestPersistLockGuards:
-    """H1c: persistence writes are guarded by a process-wide lock."""
+    """RISK-016：持久化按目标文件拆分锁 —— 不同目标文件互不阻塞。"""
 
-    def test_persist_lock_exists(self):
-        assert isinstance(_persist_lock, type(threading.Lock()))
+    def test_per_target_locks_exist(self):
+        for lock in (_rooms_lock, _settings_lock, _analysis_lock, _history_lock):
+            assert isinstance(lock, type(threading.Lock()))
 
-    def test_save_functions_use_persist_lock(self):
+    def test_save_functions_use_per_target_locks(self):
         mod = importlib.import_module("persistence")
+        expected = {
+            "save_rooms": "_rooms_lock",
+            "save_settings": "_settings_lock",
+            "save_analysis_results": "_analysis_lock",
+            "save_recording_history": "_history_lock",
+        }
+        for name, lock_name in expected.items():
+            source = inspect.getsource(getattr(mod, name))
+            assert f"with {lock_name}" in source, f"{name} must hold {lock_name}"
+        # 旧的单把全局锁必须已删除：任何函数再引用它都意味着拆分被回退
         for name in ("save_rooms", "save_settings", "save_analysis_results"):
             source = inspect.getsource(getattr(mod, name))
-            assert "_persist_lock" in source
-            assert "with _persist_lock" in source
+            assert "_persist_lock" not in source, f"{name} 仍在使用旧全局锁 _persist_lock"
 
 
 class TestSaveSettings:

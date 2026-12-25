@@ -765,8 +765,6 @@ class StreamCapture:
         with self._lock:
             proc = self._process
             self._process = None
-            if proc is not None:
-                forget_child(proc)
         if proc:
             pid = proc.pid
             try:
@@ -794,6 +792,8 @@ class StreamCapture:
                                 pipe.close()
                         except Exception as exc:
                             _log.warning("Force-kill pipe close failed pipe=%s: %s", pipe_name, exc)
+                # 中央账（§7.4）：确认 terminate/kill/wait 流程结束后才注销。
+                forget_child(proc)
                 self._release_stderr_executor_once()
 
     def check_health(self) -> str:

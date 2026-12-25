@@ -124,10 +124,14 @@ def test_stop_handler_uses_the_recheck_instead_of_returning_failure() -> None:
 
     src = inspect.getsource(recording_handlers)
     assert "stopped = await wait_recording_stopped(" in src
-    # 回查失败才答失败；回查通过则按成功继续
+    # 回查失败才答失败；回查通过则按成功继续。
+    # RISK-006：超时分支必须回 pending 态（结果未知 ≠ 未执行），且回查自身
+    # 的二次异常不得覆盖原始异常。
     assert "if not stopped:" in src
-    assert 'return {\'success\': False, \'error\': humanize_error(str(exc))}' in src
-    assert 'success = True' in src
+    assert "'success': False," in src
+    assert "response['pending'] = True" in src
+    assert "isinstance(exc, TimeoutError)" in src
+    assert "success = True" in src
 
 
 @pytest.mark.parametrize('bad', [object(), 'not-a-dict', 7])

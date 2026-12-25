@@ -4,6 +4,7 @@ import {
   MIN_PLAYBACK_BUFFER_SECONDS,
   REPLAY_TRIM_HEADROOM_SECONDS,
 } from '@/utils/replaySettings'
+import { toUint8ArrayView } from '@/utils/mseBinary'
 
 export type MsePlayerState = 'idle' | 'loading' | 'playing' | 'paused' | 'error'
 
@@ -116,6 +117,9 @@ export class MsePlayer {
   // 标记是否正在执行 SourceBuffer trim（remove）：trim 完成触发的 updateend
   // 不再递归进入 trim 分支，仅处理 _pendingSegments，避免链式 updateend 卡死
   private _isTrimming = false
+  // QuotaExceededError 发生时若 SourceBuffer 正忙（updating=true）或暂时无法驱逐，
+  // 置位此标记，下一次 updateend 先执行紧急驱逐再重试失败分段，绝不吞掉驱逐。
+  private _pendingEmergencyEvict = false
   // 最大待处理分段数：超出时丢弃最旧的，避免主线程卡顿时无限堆积
   private readonly _maxPendingSegments = 20
   private readonly _backpressurePauseAt = 10
@@ -137,6 +141,16 @@ export class MsePlayer {
   private _lastFrozenWarnAtMs = 0
   private _lastStallTime = 0
   private _lastStallPosition = 0
+  // 最近一次观测到的播放头位置（用于 currentTime 真实前进才清零恢复预算）
+  private _lastObservedCt = 0
+  // 跨空洞跳变最近一次执行时刻（限流，避免每次 updateend/tick 重复 seek）
+  private _lastGapSeekAt = 0
+  private _lastGapSeekTargetStart = 0
+  private _gapSeekAttempts = 0
+  // 页面可见性跟踪：后台标签 Chromium 节流定时器期间暂停 stall/watchdog 计时
+  private _pageHidden = false
+  private _hiddenStartedAt = 0
+  private _visibilityHandler: (() => void) | null = null
   // 数据饥饿检测：记录 buffer 末端最后增长时间，超过阈值判定为流中断
   private _lastBufferEnd = 0
   private _lastBufferEndTime = 0
@@ -198,6 +212,49 @@ export class MsePlayer {
       options.replayBufferSeconds ?? DEFAULT_TIMELINE_REPLAY_SECONDS,
     )
     this._replayBufferSeconds = this._configuredReplaySeconds
+    this._syncPageVisibility()
+  }
+
+  /** 当前文档是否处于后台隐藏态（测试可直接覆盖 `_pageHidden` 或 mock document.hidden）。 */
+  private _isPageHidden(): boolean {
+    return this._pageHidden || (typeof document !== 'undefined' && document.hidden === true)
+  }
+
+  private _syncPageVisibility(): void {
+    if (typeof document === 'undefined' || this._visibilityHandler) return
+    this._pageHidden = document.hidden === true
+    if (this._pageHidden && this._hiddenStartedAt === 0) this._hiddenStartedAt = Date.now()
+    const handler = () => {
+      const hidden = document.hidden === true
+      const now = Date.now()
+      if (hidden) {
+        if (this._hiddenStartedAt === 0) this._hiddenStartedAt = now
+        this._lastStallTime = 0
+      } else {
+        // 恢复前台：给一段保护窗并把缓冲时间基准平移到恢复时刻，避免把后台墙钟时长算成断流时长
+        const hiddenDuration = this._hiddenStartedAt > 0 ? now - this._hiddenStartedAt : 0
+        this._hiddenStartedAt = 0
+        if (this._lastBufferEndTime > 0) {
+          this._lastBufferEndTime = now
+          if (this._lastBufferEndTime - this._lastSeekTime < 0) this._lastSeekTime = 0
+        }
+        this._lastStallTime = 0
+        this._lastStallPosition = this._video?.currentTime ?? 0
+        this._lastObservedCt = this._lastStallPosition
+        this._lastSeekTime = Math.max(this._lastSeekTime, now)
+        this._log(`Visibility restored after ${hiddenDuration}ms hidden: stall timers re-armed`)
+      }
+      this._pageHidden = hidden
+    }
+    this._visibilityHandler = handler
+    document.addEventListener('visibilitychange', handler)
+  }
+
+  private _teardownVisibilityListener(): void {
+    if (this._visibilityHandler && typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', this._visibilityHandler)
+    }
+    this._visibilityHandler = null
   }
 
   get state(): MsePlayerState {
@@ -255,6 +312,7 @@ export class MsePlayer {
     this._lastBufferEnd = 0
     this._lastBufferEndTime = 0
     this._isTrimming = false
+    this._pendingEmergencyEvict = false
     this._stallRecoveryCount = 0
     this._playExhausted = false
     this._forcedSeekRecoveryCount = 0
@@ -278,9 +336,9 @@ export class MsePlayer {
    *
    * @param data - init segment 的原始二进制数据（ArrayBuffer）
    */
-  feedInit(data: ArrayBuffer): void {
+  feedInit(data: ArrayBuffer | Uint8Array): void {
     const isError = this._state === 'error'
-    const newBytes = new Uint8Array(data)
+    const newBytes = toUint8ArrayView(data)
     let isDifferent = false
     if (this._initSegment && this._initSegment.byteLength === newBytes.byteLength) {
       for (let i = 0; i < newBytes.byteLength; i++) {
@@ -314,7 +372,7 @@ export class MsePlayer {
       this._createSourceBuffer()
     }
 
-    if (this._sourceBuffer && !this._sourceBuffer.updating) {
+    if (this._sourceBuffer && !this._sourceBuffer.updating && !this._isTrimming && !this._pendingEmergencyEvict) {
       this._appendInitSegment()
     } else {
       // Buffer not ready yet：init 段缓存在 _initSegment，等 _flushPending 补 append
@@ -333,10 +391,10 @@ export class MsePlayer {
    */
   private _appendInitSegment(): boolean {
     if (!this._initSegment || this._initAppended) return false
-    if (!this._sourceBuffer || this._sourceBuffer.updating) return false
+    if (!this._sourceBuffer || this._sourceBuffer.updating || this._isTrimming || this._pendingEmergencyEvict) return false
     try {
       const seg = this._initSegment
-      this._sourceBuffer.appendBuffer(seg.buffer.slice(seg.byteOffset, seg.byteOffset + seg.byteLength) as ArrayBuffer)
+      this._sourceBuffer.appendBuffer(toUint8ArrayView(seg))
       this._initAppended = true
       this._log(`Init segment appended (${seg.byteLength} bytes)`)
       return true
@@ -355,14 +413,14 @@ export class MsePlayer {
    *
    * @param data - media segment 的原始二进制数据（ArrayBuffer）
    */
-  feedMedia(data: ArrayBuffer): void {
+  feedMedia(data: ArrayBuffer | Uint8Array): void {
     if (this._state === 'error') return
     // 直播用户暂停时不追赶直播沿；文件回看必须继续接收有限分片，
     // 否则暂停期间文件流走完后再播放会找不到连续的 SourceBuffer 数据。
     if (this._userPaused && !this._isFile) return
 
-    const seg = new Uint8Array(data)
-    if (!this._initAppended || (this._sourceBuffer && this._sourceBuffer.updating)) {
+    const seg = toUint8ArrayView(data)
+    if (!this._initAppended || this._sourceBuffer?.updating || this._isTrimming || this._pendingEmergencyEvict) {
       this._pendingSegments.push(seg)
       if (this._pendingSegments.length > this._maxPendingSegments) {
         // 保留最新的分段，丢弃最旧的（直播流丢弃旧帧优于堆积）
@@ -370,24 +428,14 @@ export class MsePlayer {
         this._log(`Dropping oldest segment (pending > ${this._maxPendingSegments})`)
       }
       this._maybeEmitBackpressure()
+      // 若只是源缓冲忙则由 updateend 驱动；若无 buffer 或正在忙，_flushPending 内部自守。
+      this._flushPending()
       return
     }
 
-    if (this._sourceBuffer && !this._sourceBuffer.updating) {
-      try {
-        this._sourceBuffer.appendBuffer(seg.buffer.slice(seg.byteOffset, seg.byteOffset + seg.byteLength) as ArrayBuffer)
-        this._log(`Media segment appended (${data.byteLength} bytes)`)
-        this._quotaRetryCount = 0
-        // 持续收到媒体分段说明流正在播放，确保状态为 playing。
-        this._markPlaying()
-        this._maybeEmitBackpressure()
-      } catch (e) {
-        this._handleAppendError(e, seg, 'Media segment append')
-      }
-    } else {
-      this._pendingSegments.push(seg)
-      this._maybeEmitBackpressure()
-    }
+    // 所有 append 统一收口到 _flushPending（单一 updateend 状态机），避免旁路并发 append。
+    this._pendingSegments.push(seg)
+    this._flushPending()
   }
 
   private _maybeEmitBackpressure(): void {
@@ -629,6 +677,9 @@ export class MsePlayer {
       this._video.load()
     }
     this._cleanup()
+    this._teardownVisibilityListener()
+    this._isTrimming = false
+    this._pendingEmergencyEvict = false
     this._pendingSegments = []
     this._initReceived = false
     this._initSegment = null
@@ -684,6 +735,9 @@ export class MsePlayer {
       }, { signal })
 
       this._mediaSource.addEventListener('sourceclose', () => {
+        // MediaSource 关闭时 SourceBuffer 被销毁，绝不会再有 updateend 到达：必须复位状态机标志
+        this._isTrimming = false
+        this._pendingEmergencyEvict = false
         this._log('MediaSource closed')
       }, { signal })
 
@@ -712,40 +766,53 @@ export class MsePlayer {
    * - feedInit / feedMedia（数据到达时尝试直接 append）
    */
   private _flushPending(): void {
+    // 跨空洞断裂检测放在 updating 守卫之前：即便 SourceBuffer 卡在 updating，
+    // 只要播放头钉死在非末尾 range 末端且后方新段持续增长，也应主动跨空洞 seek 或重建。
+    this._checkDiscontinuousBufferedRanges()
+
     if (!this._sourceBuffer || this._sourceBuffer.updating) return
 
-    // 记录进入时是否为 trim 触发的 updateend（_isTrimming=true 表示上一次
-    // remove() 刚完成）。若为 true 则本次仅处理 _pendingSegments，跳过 trim
-    // 分支，避免 trim 的 updateend 链式递归导致 SourceBuffer 卡在 updating=true。
+    // 上一次 remove() 触发的 updateend 回来：先清除 _isTrimming 标记
     const wasTrimming = this._isTrimming
+    if (wasTrimming) {
+      this._isTrimming = false
+    }
+
+    // 紧急驱逐优先于一切 append：QuotaExceededError 在 updating=true 期间发生时置位
+    // _pendingEmergencyEvict，updateend 必须先腾出空间再重试失败分段。
+    if (this._pendingEmergencyEvict) {
+      this._pendingEmergencyEvict = false
+      if (!this._emergencyEvict()) {
+        this._handleEvictionFallback()
+      }
+      return
+    }
 
     // init 段优先：init 未 append 前不消费 media 队列。
-    // append 是异步的（updating 置位），media 段等下一次 updateend。
     if (!this._initAppended) {
       this._appendInitSegment()
       return
     }
 
-    // 修复：每次只 append 一个 segment，不使用 while 循环。
-    // Chromium 可能在下一个微任务才设置 sourceBuffer.updating=true，
-    // while 循环中多次 append 会触发 InvalidStateError。
-    // 下一个 updateend 事件会继续消费 pending 队列。
+    // 每次只 append 一个 segment，append 后若 updating 立即退出，等待下一次 updateend。
     if (this._pendingSegments.length > 0) {
       const seg = this._pendingSegments.shift()!
       try {
-        this._sourceBuffer.appendBuffer(seg.buffer.slice(seg.byteOffset, seg.byteOffset + seg.byteLength) as ArrayBuffer)
+        this._sourceBuffer.appendBuffer(toUint8ArrayView(seg))
         this._log(`Flushed pending segment (${seg.byteLength} bytes)`)
         this._quotaRetryCount = 0
+        this._markPlaying()
         this._maybeEmitBackpressure()
+        return
       } catch (e) {
         this._handleAppendError(e, seg, 'Pending segment append')
+        return
       }
     }
 
     // Trim SourceBuffer to prevent memory leak.
-    // 保留时长由用户设置（如 300s/600s）；额外留出少量 headroom，避免每个分片都触发 remove。
-    // 内存保护由 QuotaExceededError 机制自适应兜底，不人为硬编码截断用户设置。
-    if (!wasTrimming && this._sourceBuffer && !this._sourceBuffer.updating && this._video) {
+    // 绝不删除播放头当前位置及前方的未来帧：removeEnd 严格 ≤ curTime - safetyMargin。
+    if (!this._sourceBuffer.updating && this._video && !this._isPageHidden()) {
       const buffered = this._video.buffered
       if (buffered.length > 0) {
         const bufStart = buffered.start(0)
@@ -753,16 +820,11 @@ export class MsePlayer {
         const bufDuration = bufEnd - bufStart
         const targetReplaySeconds = Math.max(MIN_PLAYBACK_BUFFER_SECONDS, this._replayBufferSeconds)
         const trimThreshold = targetReplaySeconds + REPLAY_TRIM_HEADROOM_SECONDS
+        const curTime = this._video.currentTime
         if (bufDuration > trimThreshold) {
           let removeEnd = bufEnd - targetReplaySeconds
-          // 保护当前播放头：绝不能移除当前播放头前至少 20 秒的数据。
-          const curTime = this._video.currentTime
-          if (curTime >= bufStart && curTime < bufEnd) {
-            removeEnd = Math.min(
-              removeEnd,
-              Math.max(bufStart, curTime - REPLAY_TRIM_HEADROOM_SECONDS),
-            )
-          }
+          const safetyMargin = REPLAY_TRIM_HEADROOM_SECONDS
+          removeEnd = Math.min(removeEnd, curTime - safetyMargin)
           if (removeEnd > bufStart + 5) {
             try {
               this._isTrimming = true
@@ -774,11 +836,105 @@ export class MsePlayer {
         }
       }
     }
+  }
 
-    // trim 触发的 updateend 已处理完 _pendingSegments，重置标志，后续 updateend 可正常 trim
-    if (wasTrimming) {
-      this._isTrimming = false
+  /**
+   * RISK-005：检测 buffered 区间断裂（播放头落在非末尾 range 且 bufEnd - ct > 30s）。
+   * 命中时主动 seek 到最新 range 起点（+0.05s 安全边距）；若 seek 无效则触发管线重建。
+   * 返回 true 表示已采取跨空洞恢复动作。
+   */
+  private _checkDiscontinuousBufferedRanges(): boolean {
+    if (!this._video || this._eofReached) return false
+    // 文件回看 / review 通道不跨空洞追直播沿（文件内可能存在多段不连续片段或用户正在回看）；
+    // 仅直播通道执行跨空洞跳最新 range 恢复。
+    if (this._isFile || this.channel === 'review') return false
+    if (this._userPaused) return false
+    if (this._isPageHidden()) return false
+    const buffered = this._video.buffered
+    if (!buffered || buffered.length < 2) return false
+
+    const now = Date.now()
+    if (now - this._lastSeekTime < 1000 && this._lastGapSeekAt < now) {
+      // 普通 seek 保护期内仍允许首轮断裂恢复（初始 _lastSeekTime=0）
+      if (this._lastGapSeekAt !== 0) return false
     }
+
+    const ranges = this.getBufferedRanges()
+    if (ranges.length < 2) return false
+    const curTime = this._video.currentTime
+    const bufEnd = ranges[ranges.length - 1].end
+    const latestRange = ranges[ranges.length - 1]
+
+    const currentRangeIdx = ranges.findIndex((range) => curTime >= range.start - 0.05 && curTime <= range.end + 0.01)
+    const inNonFinalRange = currentRangeIdx >= 0 && currentRangeIdx < ranges.length - 1
+    const outsideAllRanges = currentRangeIdx === -1 && curTime < latestRange.start
+    if ((!inNonFinalRange && !outsideAllRanges) || bufEnd - curTime <= 30) return false
+
+    // 节流：1s 内最多一次跨空洞 seek
+    if (now - this._lastGapSeekAt < 1000) return false
+    this._lastGapSeekAt = now
+
+    // 若已连续多次跳到同一区间但播放头仍被拉回旧 range（原地自跳），直接触发管线重建
+    if (this._lastGapSeekTargetStart > 0 && Math.abs(this._lastGapSeekTargetStart - latestRange.start) < 1) {
+      this._gapSeekAttempts += 1
+    } else {
+      this._gapSeekAttempts = 1
+      this._lastGapSeekTargetStart = latestRange.start
+    }
+    if (this._gapSeekAttempts > 3) {
+      this._gapSeekAttempts = 0
+      this._lastGapSeekTargetStart = 0
+      this._log('Discontinuous buffered range seek not sticking, rebuilding pipeline')
+      return this._tryHardResetRecovery('discontinuous range seek ineffective')
+    }
+
+    const target = latestRange.start + 0.05
+    this._log(`Discontinuous buffered ranges detected (ranges=${ranges.length}, ct=${curTime.toFixed(2)}, bufEnd=${bufEnd.toFixed(2)}): seeking to ${target.toFixed(2)}`)
+    try {
+      this._lastSeekTime = now
+      this._video.currentTime = target
+      this._lastObservedCt = target
+      this._liveEdgeAligned = false
+      this._lastStallTime = 0
+      this._playExhausted = false
+      if (!this._userPaused) this._tryPlay(0)
+      return true
+    } catch (e) {
+      this._log(`Gap jump seek failed: ${e}, falling back to pipeline rebuild`)
+      return this._tryHardResetRecovery('discontinuous buffered range seek failed')
+    }
+  }
+
+  /**
+   * 紧急驱逐无法进行时（例如播放头紧贴缓冲左缘、前方没有可删历史帧）的回退处理：
+   * 绝不删除播放头前方的未来帧，改为安全跳到最新直播沿或触发硬重建。
+   */
+  private _handleEvictionFallback(): void {
+    if (!this._sourceBuffer) {
+      this._pendingEmergencyEvict = false
+      return
+    }
+    const ranges = this.getBufferedRanges()
+    if (ranges.length === 0 || this._isFile || this.channel === 'review') {
+      this._pendingEmergencyEvict = false
+      if (this._tryHardResetRecovery('emergency eviction unavailable')) return
+      return
+    }
+    // 直播通道且非用户主动回看：跳到最新 range 的 live 沿，后续 trim 可自然清理旧段
+    const latest = ranges[ranges.length - 1]
+    const ct = this._video.currentTime
+    if (ct < latest.end - 1) {
+      const target = Math.max(latest.start, latest.end - 0.3)
+      this._pendingEmergencyEvict = false
+      this._lastSeekTime = Date.now()
+      this._lastGapSeekAt = Date.now()
+      this._video.currentTime = target
+      this._log(`Emergency eviction skipped ahead of playhead: jumped to live edge ${target.toFixed(2)}`)
+      this._tryPlay(0)
+      return
+    }
+    // 无法安全驱逐且无法安全跳转：放弃本次驱逐重试，避免死循环
+    this._pendingEmergencyEvict = false
   }
 
   /**
@@ -940,6 +1096,8 @@ export class MsePlayer {
    * 3. 将 _sourceBuffer 和 _mediaSource 置 null，等待下次 start() 重新初始化。
    */
   private _cleanup(): void {
+    this._isTrimming = false
+    this._pendingEmergencyEvict = false
     this._abortController?.abort()
     this._abortController = null
     if (this._sourceBuffer) {
@@ -1073,52 +1231,54 @@ export class MsePlayer {
     this._pendingSegments.unshift(seg)
 
     // 自适应缩减保留时长：配额紧张时逐步减半，最低保留 MIN_PLAYBACK_BUFFER_SECONDS。
-    // 该缩容会通过 getReplayBufferStatus().degraded 暴露给 UI（否则用户只会看到
-    // "设置 5 分钟、实际 2 分钟"却查不到原因）。
     this._replayBufferSeconds = Math.max(
       MIN_PLAYBACK_BUFFER_SECONDS,
       Math.floor(this._replayBufferSeconds * 0.6),
     )
     this._log(`QuotaExceededError handled: buffer target reduced to ${this._replayBufferSeconds}s, triggering emergency eviction`)
 
-    // 立即执行紧急驱逐腾出空间
-    this._emergencyEvict()
+    // 立即执行紧急驱逐腾出空间；若 SourceBuffer 正在 updating 导致无法立即 remove，
+    // 标记 _pendingEmergencyEvict，下一次 updateend 必须先驱逐再重试失败段，绝不吞掉驱逐。
+    const evictStarted = this._emergencyEvict()
+    if (!evictStarted) {
+      this._pendingEmergencyEvict = true
+      if (this._sourceBuffer && !this._sourceBuffer.updating) {
+        this._pendingEmergencyEvict = false
+        this._handleEvictionFallback()
+      }
+    }
   }
 
   /**
-   * 紧急驱逐：当发生 QuotaExceededError 时，立刻释放当前播放头安全范围之外的所有缓冲。
+   * 紧急驱逐：当发生 QuotaExceededError 时，只释放当前播放头之前的安全历史缓冲。
+   * 严格禁止删除播放头及前方的未来帧（end 必须 ≤ currentTime - safetyMargin）。
    */
   private _emergencyEvict(): boolean {
-    if (!this._sourceBuffer || this._sourceBuffer.updating || !this._video) {
+    if (!this._sourceBuffer || this._sourceBuffer.updating || this._isTrimming || !this._video) {
       return false
     }
     const buffered = this._video.buffered
     if (buffered.length === 0) return false
 
-    const bufStart = buffered.start(0)
-    const bufEnd = buffered.end(buffered.length - 1)
+    // 逐段检查：优先删最老 range 中严格位于 currentTime 之前的部分
+    const safetyMargin = 10
     const curTime = this._video.currentTime
-
-    // 优先清除当前播放头 10 秒之前的历史数据
-    let removeStart = bufStart
-    let removeEnd = Math.max(bufStart, curTime - 10)
-
-    // 如果播放头正好在最左端（回看中），则清除当前播放头 15 秒之后的未来数据
-    if (removeEnd <= bufStart + 2 && bufEnd > curTime + 15) {
-      removeStart = curTime + 15
-      removeEnd = bufEnd
-    }
-
-    if (removeEnd > removeStart + 1) {
-      try {
-        this._isTrimming = true
-        this._log(`Emergency eviction: removing range [${removeStart.toFixed(1)}, ${removeEnd.toFixed(1)}]`)
-        this._sourceBuffer.remove(removeStart, removeEnd)
-        return true
-      } catch (err) {
-        this._isTrimming = false
-        this._log(`Emergency eviction failed: ${err}`)
-        return false
+    for (let i = 0; i < buffered.length; i += 1) {
+      const start = buffered.start(i)
+      const end = buffered.end(i)
+      const removeStart = start
+      const removeEnd = Math.min(end, curTime - safetyMargin)
+      if (removeEnd > removeStart + 1) {
+        try {
+          this._isTrimming = true
+          this._log(`Emergency eviction: removing range [${removeStart.toFixed(1)}, ${removeEnd.toFixed(1)}]`)
+          this._sourceBuffer.remove(removeStart, removeEnd)
+          return true
+        } catch (err) {
+          this._isTrimming = false
+          this._log(`Emergency eviction failed: ${err}`)
+          return false
+        }
       }
     }
     return false
@@ -1286,6 +1446,8 @@ export class MsePlayer {
   }
 
   private _handleError(msg: string): void {
+    this._isTrimming = false
+    this._pendingEmergencyEvict = false
     // 错误必须无条件可见：_log 受 debug 开关控制（生产 debug:false），
     // 现场只有这条 console.error 能进 debug.log（main.ts 放行 [MsePlayer] 的 WARN/ERROR）。
     try {
@@ -1327,31 +1489,68 @@ export class MsePlayer {
    */
   private _startStallDetection(): void {
     this._stopStallDetection()
+    this._syncPageVisibility()
+    this._lastObservedCt = this._video?.currentTime ?? 0
     this._stallCheckTimer = setInterval(() => {
       if (this._state !== 'playing') return
+      if (this._userPaused || this._video?.paused) return
+
+      // 页面隐藏（后台标签/最小化）：Chromium 节流定时器期间暂停 stall/watchdog 累计，
+      // 防止恢复前台瞬间把后台墙钟时间算成断流/卡死时长触发误报与 sink 重建。
+      if (this._isPageHidden()) {
+        this._pageHidden = true
+        if (this._hiddenStartedAt === 0) this._hiddenStartedAt = Date.now()
+        this._lastStallTime = 0
+        this._lastBufferEndTime = Date.now()
+        this._lastStallPosition = this._video?.currentTime ?? 0
+        this._lastObservedCt = this._lastStallPosition
+        return
+      }
+      if (this._hiddenStartedAt !== 0) {
+        const now = Date.now()
+        this._hiddenStartedAt = 0
+        this._lastStallTime = 0
+        this._lastBufferEndTime = now
+        this._lastStallPosition = this._video?.currentTime ?? 0
+        this._lastObservedCt = this._lastStallPosition
+        this._lastSeekTime = now // 给 3s 前台恢复保护窗
+        this._pageHidden = false
+        return
+      }
+
       // 用户主动 seek 保护期（3 秒）：给解码器加载与渲染时间，暂停强制跳回直播沿
       if (Date.now() - this._lastSeekTime < 3000) {
+        this._lastObservedCt = this._video?.currentTime ?? 0
         return
       }
       const ct = this._video?.currentTime ?? 0
 
-      // 数据饥饿检测：若 buffer 末端长时间不增长，判定流中断
+      // RISK-005：先检查跨 range 断裂（播放头钉死在旧 range 末端且后方新 range 持续增长）。
+      // 该路径 1s 内即可生效，不等常规 1.5s stall 计时与 3s 保护期。
+      if (this._checkDiscontinuousBufferedRanges()) {
+        return
+      }
+
+      // 数据饥饿检测：记录 buffer 末端增长时间（仅用于区分 data-starved / render-frozen 与断流超时）。
+      // 注意：_stallRecoveryCount 绝不在此处清零！只有 currentTime 真实前进才允许清零，
+      // 否则「新 range 持续增长 + 播放头冻结」会把恢复预算不断清零形成死锁。
       if (this._video && this._video.buffered.length > 0) {
         const bufEnd = this._video.buffered.end(this._video.buffered.length - 1)
         if (bufEnd > this._lastBufferEnd) {
           this._lastBufferEnd = bufEnd
           this._lastBufferEndTime = Date.now()
-          if (this._stallRecoveryCount > 0) {
-            this._stallRecoveryCount = 0
-            this._log('Buffer resumed growth, reset recovery count')
-          }
         }
       }
 
-      if (Math.abs(ct - this._lastStallPosition) > 0.1) {
+      if (Math.abs(ct - this._lastObservedCt) > 0.01) {
+        // currentTime 真实前进（位移 > 0.01s）：播放恢复正常，重置恢复计数与冻结标志
+        this._lastObservedCt = ct
         this._lastStallPosition = ct
         this._lastStallTime = 0
-        // currentTime 真实前进：播放恢复正常，重置强制 seek 计数与冻结标志
+        if (this._stallRecoveryCount > 0) {
+          this._log('Playback position advanced, reset recovery count')
+        }
+        this._stallRecoveryCount = 0
         this._forcedSeekRecoveryCount = 0
         this._playExhausted = false
         this._frozenSinceMs = 0
@@ -1415,16 +1614,19 @@ export class MsePlayer {
       const bufEnd = bufferedRanges[bufferedRanges.length - 1]?.end ?? video.buffered.end(video.buffered.length - 1)
       const bufStart = bufferedRanges[0]?.start ?? video.buffered.start(0)
       const currentRange = bufferedRanges.find(range => ct >= range.start && ct <= range.end)
+      const currentRangeIdx = currentRange ? bufferedRanges.indexOf(currentRange) : -1
+      const inNonFinalRange = currentRangeIdx >= 0 && currentRangeIdx < bufferedRanges.length - 1
 
       // 强制 seek 恢复：currentTime 出界，或 media clock 冻结（play() 重试耗尽仍不动）。
       // 回看时保持当前连续 range；文件流出界则回到文件缓冲起点，直播才回 live edge。
-      if (!currentRange || ct < bufStart || ct > bufEnd - 0.3 || this._playExhausted) {
-        const isReviewing = Boolean(currentRange && bufEnd - ct > 3.0)
-        const target = isReviewing
-          ? Math.max(currentRange!.start, ct)
-          : this._isFile
-            ? Math.min(bufEnd, bufStart + 0.3)
-            : Math.max(bufStart, bufEnd - 0.3)
+      if (!currentRange || inNonFinalRange || ct < bufStart || ct > bufEnd - 0.3 || this._playExhausted) {
+        const target = inNonFinalRange && bufferedRanges[bufferedRanges.length - 1].start + 0.05 < bufEnd
+          ? bufferedRanges[bufferedRanges.length - 1].start + 0.05
+          : Boolean(currentRange && bufEnd - ct > 3.0)
+            ? Math.max(currentRange!.start, ct)
+            : this._isFile
+              ? Math.min(bufEnd, bufStart + 0.3)
+              : Math.max(bufStart, bufEnd - 0.3)
         this._log(`Stall recovery: force seek ${ct.toFixed(2)} -> ${target.toFixed(2)} (buffered ${bufStart.toFixed(2)}-${bufEnd.toFixed(2)})`)
         // 强制 seek 独立限流：不受 buffer 增长重置（否则"buffer 持续增长 + media clock 冻结"会无限循环）
         this._forcedSeekRecoveryCount++
@@ -1437,6 +1639,7 @@ export class MsePlayer {
         }
         try {
           video.currentTime = target
+          this._lastObservedCt = target
         } catch {}
         this._liveEdgeAligned = false
         this._playExhausted = false

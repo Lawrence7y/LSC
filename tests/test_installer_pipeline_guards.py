@@ -438,9 +438,14 @@ def test_extra_resources_exclude_model_backups_and_nvidia_dirt() -> None:
         item["to"]: item
         for item in json.loads(_read(ELECTRON / "package.json"))["build"]["extraResources"]
     }
-    assert "!analyzer/models/backups/**" in resources["lsc"]["filter"]
-    # 模型本体不能顺手排除掉（\":\" 排除 backups 时很容易连带写错）。
+    # RISK-012：../lsc 整目录排除 analyzer/models/**，再由独立条目按 5 文件白名单重新包含。
+    assert "!analyzer/models/**" in resources["lsc"]["filter"]
+    assert "!analyzer/models/backups/**" not in resources["lsc"]["filter"]
     assert all("backups" not in item for item in resources["lsc"]["filter"] if not item.startswith("!"))
+    models_entry = resources.get("lsc/analyzer/models")
+    assert models_entry is not None, "缺少 lsc/analyzer/models 5 文件白名单条目"
+    assert models_entry["from"] == "../lsc/analyzer/models"
+    assert all(not item.startswith("!") and "**/*" not in item for item in models_entry["filter"])
     assert "!NVIDIA Corporation/**" in resources["ffmpeg"]["filter"]
 
 

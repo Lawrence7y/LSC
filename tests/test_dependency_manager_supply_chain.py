@@ -377,7 +377,9 @@ def test_requirements_ai_pins_onnxruntime_explicitly() -> None:
         if line.strip() and not line.strip().startswith("#")
     ]
     normalized = [line.replace(" ", "").lower() for line in active]
-    assert "onnxruntime>=1.18,<2" in normalized, normalized
+    # RISK-020: Windows 走 onnxruntime-directml，非 Windows 走 CPU onnxruntime，防止同机覆盖污染。
+    assert "onnxruntime-directml>=1.18,<2;sys_platform=='win32'" in normalized, normalized
+    assert "onnxruntime>=1.18,<2;sys_platform!='win32'" in normalized, normalized
     # headless 与 <5 上界必须保留（同时装 opencv-python 会撞烂 cv2/）。
     assert any(line.startswith("opencv-python-headless>=4.8,<5") for line in normalized), normalized
 

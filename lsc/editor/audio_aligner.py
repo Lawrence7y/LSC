@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import logging
+import threading
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -74,22 +75,110 @@ def _normalize_signal(audio: np.ndarray) -> np.ndarray:
     return signal  # type: ignore[no-any-return]
 
 
+def _next_fft_size(min_len: int) -> int:
+    n_fft = 1
+    while n_fft < min_len:
+        n_fft *= 2
+    return n_fft
+
+
+@dataclass
+class _PreparedWaveform:
+    """单路波形预计算结果：归一化信号 + 一次 forward rfft（含共轭）。"""
+
+    length: int
+    spectrum: np.ndarray
+    conj_spectrum: np.ndarray
+    source_ref: np.ndarray | None = None
+
+
+def _prepare_waveform(audio: np.ndarray, n_fft: int) -> _PreparedWaveform:
+    norm = _normalize_signal(audio)
+    spec = np.fft.rfft(norm, n_fft)
+    return _PreparedWaveform(
+        length=len(norm),
+        spectrum=spec,
+        conj_spectrum=np.conj(spec),
+        source_ref=audio,
+    )
+
+
+class _PrecomputedContext:
+    """``align_audio_map`` 期间共享的每房间频谱缓存（线程隔离、退出即清）。"""
+
+    def __init__(self, entries: dict[int, _PreparedWaveform], fft_size: int) -> None:
+        self.entries = entries
+        self.fft_size = fft_size
+
+    def get(self, audio: np.ndarray) -> _PreparedWaveform | None:
+        prep = self.entries.get(id(audio))
+        if prep is None or prep.source_ref is not audio:
+            return None
+        return prep
+
+
+_PRECOMPUTED_LOCAL = threading.local()
+
+
+def _compute_waveform_offset_from_spectra(
+    ref_spec: np.ndarray,
+    other_conj_spec: np.ndarray,
+    len_ref: int,
+    len_other: int,
+    sample_rate: int,
+) -> tuple[float, float]:
+    """用预计算 rfft 计算互相关，数学等价于 ``rfft(ref) * rfft(other[::-1])``。
+
+    时域翻转卷积满足：``roll(irfft(rfft(ref) * conj(rfft(other))), len(other)-1)[:n]``
+    与原 ``irfft(rfft(ref) * rfft(other[::-1]))[:n]`` 逐点一致（误差 < 1e-4 / N）。
+    """
+    n = len_ref + len_other - 1
+    n_fft = len(ref_spec) * 2 - 2 if len(ref_spec) > 1 else 1
+    correlation = np.roll(
+        np.fft.irfft(ref_spec * other_conj_spec, n_fft), len_other - 1
+    )[:n]
+
+    abs_corr = np.abs(correlation)
+    peak = int(np.argmax(abs_corr))
+    refined_peak = _parabolic_interpolation(abs_corr, peak)
+
+    lag = refined_peak - (len_other - 1)
+    offset_sec = float(lag / sample_rate)
+
+    overlap = max(1, len_other - abs(int(round(lag))))
+    score = min(1.0, float(abs_corr[peak] / overlap))
+    return offset_sec, score
+
+
 def _compute_waveform_offset(
     ref_audio: np.ndarray,
     other_audio: np.ndarray,
     sample_rate: int,
 ) -> tuple[float, float]:
     """原始波形互相关，适用于两路音频内容高度一致的情况。"""
+    ctx = getattr(_PRECOMPUTED_LOCAL, "ctx", None)
+    ref_prep = ctx.get(ref_audio) if isinstance(ctx, _PrecomputedContext) else None
+    other_prep = ctx.get(other_audio) if isinstance(ctx, _PrecomputedContext) else None
+
+    if (
+        ref_prep is not None
+        and other_prep is not None
+        and ref_prep.length == len(ref_audio)
+        and other_prep.length == len(other_audio)
+    ):
+        return _compute_waveform_offset_from_spectra(
+            ref_prep.spectrum,
+            other_prep.conj_spectrum,
+            ref_prep.length,
+            other_prep.length,
+            sample_rate,
+        )
+
     ref = _normalize_signal(ref_audio)
     other = _normalize_signal(other_audio)
 
     n = len(ref) + len(other) - 1
-    n_fft = 1
-    while n_fft < n:
-        n_fft *= 2
-    # 用 rfft(other[::-1]) 计算卷积，等价于 np.correlate(ref, other, mode="full")
-    # conj(rfft(other)) 计算的是互相关 R[k]=sum ref[n]*other[n+k]，零延迟在 index 0
-    # 而 np.correlate 的零延迟在 index len(other)-1，两者索引约定不同会导致 lag 计算错误
+    n_fft = _next_fft_size(n)
     correlation = np.fft.irfft(
         np.fft.rfft(ref, n_fft) * np.fft.rfft(other[::-1], n_fft),
         n_fft,
@@ -439,20 +528,35 @@ def align_audio_map(
 
     pair_edges: list[_PairwiseEdge] = []
 
+    # OPT-04a: 预计算每房间一次归一化 + rfft（含 conj），所有 (i, j) 对共享复用，
+    # 避免 12 房 66 对各自重复计算 forward FFT（132 → N 次 forward rfft）。
+    max_len = max(len(audio_data[rid]) for rid in room_ids)
+    fft_size = _next_fft_size(max(1, 2 * max_len - 1))
+    entries: dict[int, _PreparedWaveform] = {}
+    for rid in room_ids:
+        arr = audio_data[rid]
+        prep = _prepare_waveform(arr, fft_size)
+        entries[id(arr)] = prep
+    prev_ctx = getattr(_PRECOMPUTED_LOCAL, "ctx", None)
+    _PRECOMPUTED_LOCAL.ctx = _PrecomputedContext(entries, fft_size)
+
     _log.info("开始两两音频互相关: rooms=%s, pairs=%d", room_ids, len(room_ids) * (len(room_ids) - 1) // 2)
-    for left_idx, left in enumerate(room_ids):
-        for right in room_ids[left_idx + 1:]:
-            offset, score = compute_offset(audio_data[left], audio_data[right], sample_rate)
-            edge = _PairwiseEdge(left=left, right=right, offset=float(offset), score=float(score))
-            pair_edges.append(edge)
-            _log.info(
-                "两两互相关: %s vs %s → offset=%.4fs (%.1fms), score=%.3f",
-                left,
-                right,
-                offset,
-                offset * 1000,
-                score,
-            )
+    try:
+        for left_idx, left in enumerate(room_ids):
+            for right in room_ids[left_idx + 1:]:
+                offset, score = compute_offset(audio_data[left], audio_data[right], sample_rate)
+                edge = _PairwiseEdge(left=left, right=right, offset=float(offset), score=float(score))
+                pair_edges.append(edge)
+                _log.info(
+                    "两两互相关: %s vs %s → offset=%.4fs (%.1fms), score=%.3f",
+                    left,
+                    right,
+                    offset,
+                    offset * 1000,
+                    score,
+                )
+    finally:
+        _PRECOMPUTED_LOCAL.ctx = prev_ctx
     # 2 路时即使置信度低，也返回直接结果，由调用方根据 score 决定是否降级。
     if len(room_ids) == 2:
         edge = pair_edges[0]

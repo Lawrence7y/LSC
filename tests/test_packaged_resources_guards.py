@@ -77,3 +77,64 @@ def test_every_runtime_scripts_reference_is_packaged() -> None:
         "下列脚本被运行时引用但不在打包白名单里（用户机器上会 FileNotFoundError）："
         + json.dumps(missing, ensure_ascii=False)
     )
+
+# ── RISK-012：5 文件运行时模型白名单与 <= 20 MiB 预算 ───────────────────
+
+EXPECTED_RUNTIME_MODELS = (
+    "valorant_phase_v1.onnx",
+    "valorant_phase_v1.json",
+    "valorant_phase_broadcast_finetune_v4_fused_20260907/valorant_phase_v1.onnx",
+    "valorant_phase_broadcast_finetune_v4_fused_20260907/valorant_phase_v1.json",
+    "valorant_phase_broadcast_finetune_v4_fused_20260907/valorant_marker_v1.onnx",
+)
+MODELS_BUDGET_BYTES = 20 * 1024 * 1024
+
+
+def _models_resource() -> dict:
+    for item in _package_json()["build"]["extraResources"]:
+        if item.get("to") == "lsc/analyzer/models":
+            return item
+    raise AssertionError("extraResources 里没有 lsc/analyzer/models 白名单条目（RISK-012）")
+
+
+def test_lsc_resource_excludes_all_analyzer_models_before_whitelist() -> None:
+    """../lsc 整目录必须排除 analyzer/models/**，再由独立白名单条目重新包含。"""
+    for item in _package_json()["build"]["extraResources"]:
+        if item.get("from") == "../lsc":
+            assert "!analyzer/models/**" in item["filter"]
+            return
+    raise AssertionError("找不到 ../lsc extraResources 条目")
+
+
+def test_runtime_model_whitelist_is_exact_and_budgeted() -> None:
+    resource = _models_resource()
+    assert resource["from"] == "../lsc/analyzer/models"
+    assert resource["filter"] == list(EXPECTED_RUNTIME_MODELS)
+    assert all(not item.startswith("!") for item in resource["filter"])
+    assert "**/*" not in resource["filter"]
+
+    models_dir = ROOT / "lsc" / "analyzer" / "models"
+    total = 0
+    for rel in EXPECTED_RUNTIME_MODELS:
+        path = models_dir / rel
+        assert path.is_file(), f"白名单模型缺失：{rel}"
+        total += path.stat().st_size
+    assert total <= MODELS_BUDGET_BYTES, (
+        f"运行时模型总量 {total} 超过 20 MiB 预算（RISK-012）"
+    )
+    assert not any(
+        "backups" in rel or rel.endswith(".bak") for rel in EXPECTED_RUNTIME_MODELS
+    )
+    # valorant_marker_v1.json 运行时不被 marker_roi_branch 读取（只读 .onnx）。
+    assert "valorant_marker_v1.json" not in EXPECTED_RUNTIME_MODELS
+
+
+def test_verify_artifact_enforces_model_whitelist_and_budget() -> None:
+    script = (ELECTRON / "scripts" / "verify-artifact.mjs").read_text(encoding="utf-8")
+    assert "REQUIRED_MODEL_FILES" in script
+    assert "MODELS_SIZE_BUDGET_BYTES" in script
+    assert "20 * 1024 * 1024" in script
+    assert "lsc/analyzer/models" in script
+    for rel in EXPECTED_RUNTIME_MODELS:
+        assert rel in script, f"verify-artifact.mjs 没有校验运行时模型 {rel}"
+    assert "process.exit(1)" in script

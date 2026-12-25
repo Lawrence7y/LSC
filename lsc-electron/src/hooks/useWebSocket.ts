@@ -63,7 +63,7 @@ function _isStaleRuntimeEvent(payload: RuntimeEventPayload): boolean {
 function _applyRuntimeEvent(payload: RuntimeEventPayload): void {
   if (_isStaleRuntimeEvent(payload)) return
   const store = useAppStore.getState()
-  const room = store.rooms.find((item) => item.room_id === payload.room_id)
+  const room = store.roomsById[payload.room_id] ?? store.rooms.find((item) => item.room_id === payload.room_id)
   if (!room) return
 
   const previous = room.pipeline_health
@@ -137,6 +137,26 @@ const _MSE_WATCHDOG_RECOVERY_COOLDOWN_MS = 15000
 // 防止挂机时对死流房间每 15s 无限重发 enable_preview（后端反复启停 FFmpeg）
 const _MSE_WATCHDOG_MAX_FAILS = 3
 let _mseWatchdogTimer: ReturnType<typeof setInterval> | null = null
+// RISK-021：页面隐藏/后台节流期间暂停 watchdog 累计，恢复前台给保护窗
+let _wsPageHidden = typeof document !== 'undefined' ? document.hidden === true : false
+let _wsWatchdogLastTickAt = Date.now()
+let _wsVisibilityListenerAttached = false
+function _ensureWsVisibilityListener(): void {
+  if (_wsVisibilityListenerAttached || typeof document === 'undefined') return
+  _wsVisibilityListenerAttached = true
+  document.addEventListener('visibilitychange', () => {
+    const hidden = document.hidden === true
+    _wsPageHidden = hidden
+    _wsWatchdogLastTickAt = Date.now()
+    if (!hidden) {
+      // 恢复前台：把每个房间的 lastRecv 向前平移，避免一次性触发假 stall
+      _lastMseSegmentTimePerRoom.forEach((_ts, roomId) => {
+        _lastMseSegmentTimePerRoom.set(roomId, Date.now())
+      })
+    }
+  })
+}
+_ensureWsVisibilityListener()
 
 // 模块级 MSE media 段缓存：消除 mse_segment 早于 VideoPreview 挂载到达的竞态；
 // player 注册时会回放缓存，避免初始几秒丢帧导致黑屏。
@@ -218,9 +238,15 @@ function _decodeBase64Segment(b64Data: string): ArrayBuffer {
   return Uint8Array.from(atob(b64Data), (c) => c.charCodeAt(0)).buffer
 }
 
-function _coerceMsePayload(data: ArrayBuffer | string): ArrayBuffer {
+function _coerceMsePayload(data: ArrayBuffer | Uint8Array | string): ArrayBuffer {
   if (typeof data === 'string') {
     return _decodeBase64Segment(data)
+  }
+  if (data instanceof Uint8Array) {
+    if (data.byteOffset === 0 && data.byteLength === data.buffer.byteLength) {
+      return data.buffer as ArrayBuffer
+    }
+    return data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) as ArrayBuffer
   }
   return data
 }
@@ -228,17 +254,15 @@ function _coerceMsePayload(data: ArrayBuffer | string): ArrayBuffer {
 /**
  * 直播 MSE 分片投递。方案 A 起回看不再经 WebSocket 通道（元数据/会话/频道字段全部移除），
  * 因此这里只处理直播流：命中 registry.live，未注册时缓存以消除竞态。
+ * 直通路径（player 已就绪）直接把 Uint8Array 视图交给 MsePlayer，避免 slice 复制。
  */
 function _feedMseSegment(
   roomId: string,
-  data: ArrayBuffer | string,
+  data: ArrayBuffer | Uint8Array | string,
   type: 'init' | 'segment',
 ): void {
   try {
-    const buffer = _coerceMsePayload(data)
-    if (type === 'init') {
-      _cacheMseInit(roomId, buffer)
-    }
+    const directPayload = typeof data === 'string' ? _decodeBase64Segment(data) : data
 
     const registry = window.__msePlayers as Record<string, any> | undefined
     const entry = registry?.[roomId]
@@ -246,15 +270,25 @@ function _feedMseSegment(
     const targetPlayer: any = entry ? (entry.live ?? entry.player) : undefined
 
     if (!targetPlayer) {
-      // player 未注册时缓存 media 段，避免初始几秒丢帧
-      if (type === 'segment') _cacheMseSegment(roomId, buffer)
+      // player 未注册时缓存 media 段，避免初始几秒丢帧（仅缓存路径做一次精确切片）
+      const cacheBuffer = directPayload instanceof Uint8Array
+        ? (directPayload.byteOffset === 0 && directPayload.byteLength === directPayload.buffer.byteLength
+            ? (directPayload.buffer as ArrayBuffer)
+            : (directPayload.buffer.slice(directPayload.byteOffset, directPayload.byteOffset + directPayload.byteLength) as ArrayBuffer))
+        : directPayload
+      if (type === 'init') {
+        _cacheMseInit(roomId, cacheBuffer)
+      } else {
+        _cacheMseSegment(roomId, cacheBuffer)
+      }
       return
     }
 
     if (type === 'init') {
-      targetPlayer.feedInit(buffer)
+      _cacheMseInit(roomId, _coerceMsePayload(directPayload))
+      targetPlayer.feedInit(directPayload)
     } else {
-      targetPlayer.feedMedia(buffer)
+      targetPlayer.feedMedia(directPayload)
     }
   } catch (e) {
     console.warn(`MSE ${type} decode failed for ${roomId}:`, e)
@@ -509,7 +543,7 @@ function _attachSharedWebSocketHandlers(): () => void {
 
   const unsubMseInit = wsClient.on('mse_init', (data: {
     room_id: string
-    data: ArrayBuffer | string
+    data: ArrayBuffer | Uint8Array | string
   }) => {
     if (data?.room_id && data?.data) {
       _feedMseSegment(data.room_id, data.data, 'init')
@@ -518,7 +552,7 @@ function _attachSharedWebSocketHandlers(): () => void {
 
   const unsubMseSegment = wsClient.on('mse_segment', (data: {
     room_id: string
-    data: ArrayBuffer | string
+    data: ArrayBuffer | Uint8Array | string
   }) => {
     if (data?.room_id && data?.data) {
       _lastMseSegmentTimePerRoom.set(data.room_id, Date.now())
@@ -666,10 +700,30 @@ function _attachSharedWebSocketHandlers(): () => void {
   })
 
   // mse_segment 接收 watchdog：按房间检查，排除 refreshing_url/probing 阶段与暂停预览
+  _ensureWsVisibilityListener()
+  _wsWatchdogLastTickAt = Date.now()
   _mseWatchdogTimer = setInterval(() => {
+    const now = Date.now()
+    const elapsedSinceTick = now - _wsWatchdogLastTickAt
+    _wsWatchdogLastTickAt = now
+    if (typeof document !== 'undefined' && document.hidden) {
+      _wsPageHidden = true
+      return
+    }
+    if (_wsPageHidden) {
+      _wsPageHidden = false
+      // 恢复前台保护：平移各房间最近收片时刻，给正常收流留一个完整超时窗口
+      _lastMseSegmentTimePerRoom.forEach((_ts, roomId) => {
+        _lastMseSegmentTimePerRoom.set(roomId, now)
+      })
+      return
+    }
+    // Chromium 后台节流导致单次 tick 间隔远超 5s 轮询周期时，本 tick 不计入 stall 墙钟
+    if (elapsedSinceTick > 2 * 5000) {
+      return
+    }
     if (!wsClient.connected) return
     _pruneExpiredMseCache()
-    const now = Date.now()
     const currentStore = useAppStore.getState()
     const rooms = currentStore.rooms
     for (const r of rooms) {
